@@ -1,0 +1,101 @@
+# ==============================================================================
+# RC Autonomous Simulator - Tekil Yapılandırma Dosyası
+# Tüm modeller, kamera intrinsics, araç geometrisi, sensörler, hız limitleri,
+# takip/asenkron çıkarım ve semantik durum makinesi parametreleri buradadır.
+# ==============================================================================
+
+models:
+  # Kanonik, Colab'da 27.000+ görüntüyle eğitilmiş nihai modeller.
+  detector: models/best_detector.onnx        # 14 sınıflı ana dedektör (768x768)
+  classifier: models/best_sign_cls.onnx      # 10 sınıflı tabela/ışık doğrulayıcı (128x128)
+  detector_imgsz: 768
+  classifier_imgsz: 128
+  confidence_threshold: 0.35
+  iou_threshold: 0.45
+
+camera:
+  width: 640
+  height: 640
+  hfov_deg: 87.0
+  fx: 337.14
+  fy: 337.14
+  cx: 320.0
+  cy: 320.0
+  mount_height_m: 0.15
+  pitch_deg: -6.5
+
+vehicle:
+  wheelbase_m: 0.32
+  width_m: 0.28
+  length_m: 0.46
+  radius_m: 0.18
+  max_steer_deg: 26.0
+  max_speed_mps: 10.0
+  max_accel_mps2: 4.5
+  max_decel_mps2: 8.5
+  max_steer_rate_dps: 160.0
+
+lidar:
+  fov_deg: 270.0
+  num_rays: 270
+  max_range_m: 12.0
+
+track:
+  width_m: 28.5
+  height_m: 11.0
+  lane_width_m: 2.4
+
+control:
+  v_min_mps: 1.2
+  v_max_mps: 6.5
+  max_speed_mps: 6.5
+  max_steer_deg: 26.0
+  safety_margin_m: 0.08
+  disparity_thresh_m: 0.30
+  ttc_brake_sec: 0.28
+  k_steer: 2.4
+  lookahead_m: 4.5
+  throttle_max: 0.50
+  base_max_speed_mps: 6.5
+
+perception:
+  async_inference: true
+  stale_after_ms: 650
+  tracking:
+    enabled: true
+    iou_threshold: 0.30
+    max_age_frames: 8
+    min_hits: 2
+    bbox_ema_alpha: 0.55
+    distance_ema_alpha: 0.45
+    class_history: 7
+
+semantics:
+  stop_distance_m: 1.8
+  stop_hold_sec: 3.0
+  stop_cooldown_sec: 5.0
+  pedestrian_stop_distance_m: 2.2
+  red_light_stop_distance_m: 2.2
+  red_light_clear_sec: 1.2
+  crosswalk_slow_distance_m: 2.5
+  crosswalk_slow_sec: 1.5
+  crosswalk_speed_multiplier: 0.40
+  highway_entry_distance_m: 3.5
+  highway_entry_throttle: 0.85
+  highway_exit_distance_m: 3.5
+  highway_exit_throttle: 0.50
+  priority_distance_m: 3.2
+  priority_min_speed_mps: 4.2
+  priority_hold_sec: 3.0
+  no_entry_distance_m: 3.8
+  parking_distance_m: 3.0
+  parking_hold_sec: 3.0
+  parking_cooldown_sec: 8.0
+  parking_bay_depth_m: 0.95
+
+server:
+  web_port: 8080
+
+evaluation:
+  dt_sec: 0.02
+  max_seconds: 60.0

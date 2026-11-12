@@ -1,0 +1,22 @@
+# Python önbellekleri
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Sürüm kontrolü
+.git/
+.gitignore
+
+# Kaydedilen veri seti kareleri (imaja gerekmez)
+dataset/images/
+dataset/labels/
+dataset/*.zip
+
+# Geçici / büyük ikili dosyalar
+DonkeySimLinux/
+*.zip
+*.log
+web/*.bak
+
+# NOT: models/*.onnx ve assets/ ASLA dışlanmaz.
+# Kanonik modeller imaja kopyalanmalıdır.

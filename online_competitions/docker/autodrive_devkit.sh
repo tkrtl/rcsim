@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# AUTODRIVE SIM RACING LEAGUE (ICRA / IROS) - DOCKER & DEVKIT ENTRYPOINT SCRIPT
+# ==============================================================================
+# IMPORTANT COMPETITION RULE COMPLIANCE:
+#   AutoDRIVE competition rules strictly prohibit putting node launch commands
+#   inside `~/.bashrc`. All ROS 2 workspace sourcing and autonomous driver node
+#   startup commands MUST live inside this `autodrive_devkit.sh` entrypoint.
+# ==============================================================================
+
+set -eo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ONLINE_COMP_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PROJECT_ROOT="$(cd "${ONLINE_COMP_DIR}/.." && pwd)"
+
+# 1. Source ROS 2 Humble base installation if available inside container/host
+if [ -f "/opt/ros/humble/setup.bash" ]; then
+    # shellcheck disable=SC1091
+    source "/opt/ros/humble/setup.bash"
+elif [ -f "/opt/ros/foxy/setup.bash" ]; then
+    # shellcheck disable=SC1091
+    source "/opt/ros/foxy/setup.bash"
+fi
+
+# 2. Source AutoDRIVE Devkit workspace overlay if present
+if [ -f "/home/autodrive_devkit/install/setup.bash" ]; then
+    # shellcheck disable=SC1091
+    source "/home/autodrive_devkit/install/setup.bash"
+elif [ -f "${PROJECT_ROOT}/install/setup.bash" ]; then
+    # shellcheck disable=SC1091
+    source "${PROJECT_ROOT}/install/setup.bash"
+fi
+
+# 3. Select Python interpreter (prefer ai_env if available on host, else python3)
+if [ -x "/home/taha/ai_env/bin/python" ]; then
+    PYTHON_BIN="/home/taha/ai_env/bin/python"
+else
+    PYTHON_BIN="$(command -v python3)"
+fi
+
+export PYTHONPATH="${PROJECT_ROOT}:${ONLINE_COMP_DIR}:${PYTHONPATH:-}"
+export PYTHONUNBUFFERED=1
+
+echo "=============================================================================="
+echo " [AutoDRIVE Devkit Entrypoint] Starting Autonomous RoboRacer Driver"
+echo " Project Root : ${PROJECT_ROOT}"
+echo " Python Bin   : ${PYTHON_BIN}"
+echo " Detector     : ${PROJECT_ROOT}/models/best_detector.onnx"
+echo " Sign Cls     : ${PROJECT_ROOT}/models/best_sign_cls.onnx"
+echo "=============================================================================="
+
+# Optional ROS 2 bridge bringup if running inside the official AutoDRIVE container
+if [ "${AUTODRIVE_LAUNCH_BRIDGE:-0}" = "1" ] && command -v ros2 >/dev/null 2>&1; then
+    echo "[AutoDRIVE Devkit] Launching ros2 autodrive_roboracer bringup in background..."
+    ros2 launch autodrive_roboracer bringup_headless.launch.py &
+    BRIDGE_PID=$!
+    trap 'kill "${BRIDGE_PID}" 2>/dev/null || true' EXIT
+    sleep 2
+fi
+
+# 4. Launch the AutoDRIVE RoboRacer ROS 2 node
+exec "${PYTHON_BIN}" "${ONLINE_COMP_DIR}/autodrive_roboracer_node.py" \
+    --detector "${PROJECT_ROOT}/models/best_detector.onnx" \
+    --classifier "${PROJECT_ROOT}/models/best_sign_cls.onnx" \
+    "$@"

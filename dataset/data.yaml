@@ -1,0 +1,18 @@
+path: ./dataset
+train: images/train
+val: images/train
+names:
+  0: rc_car
+  1: box_obstacle
+  2: traffic_cone
+  3: pedestrian
+  4: sign_stop
+  5: sign_crosswalk
+  6: sign_parking
+  7: sign_priority
+  8: sign_highway_entry
+  9: sign_highway_exit
+  10: sign_no_entry
+  11: traffic_light
+  12: road_line_marking
+  13: zebra_crossing
