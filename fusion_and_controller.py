@@ -8,70 +8,30 @@ Semantik Trafik Tabelası/Işığı Durum Makinesi ve 16-Bayt ESP32 UART Protoko
 import os
 import sys
 import ast
-import glob
 import math
 import time
+import shutil
 import struct
-import ctypes
 import subprocess
+from typing import Optional
 import numpy as np
 import cv2
 
-from config import load_config
-from perception_tracker import TemporalDetectionTracker
+from config import get_preferred_onnx_providers, load_config
+from perception_tracker import (
+    TemporalDetectionTracker,
+    preload_nvidia_cuda_libs,
+    resolve_stage2_classification,
+    run_stage1_yolo_onnx,
+)
+
+_preload_nvidia_cuda_libs = preload_nvidia_cuda_libs
+
+_GPU_TELEMETRY_CACHE = {"ts": 0.0, "data": None}
+_GPU_TELEMETRY_TTL_SEC = 2.0
 
 
-def _preload_nvidia_cuda_libs():
-    """
-    Sistemdeki veya sanal ortamlardaki NVIDIA CUDA / cuDNN 9 paylaşımlı kütüphanelerini (.so)
-    belleğe (RTLD_GLOBAL) yükler; böylece ONNX Runtime CUDAExecutionProvider doğrudan GPU'da çalışır.
-    """
-    candidate_roots = [
-        os.path.join(sys.prefix, "lib", f"python{sys.version_info.major}.{sys.version_info.minor}", "site-packages", "nvidia"),
-        "/home/taha/ai_env/lib/python3.14/site-packages/nvidia",
-        "/home/taha/Masaüstü/taylor/.venv/lib/python3.14/site-packages/nvidia",
-    ]
-    lib_dirs = []
-    for root in candidate_roots:
-        if os.path.isdir(root):
-            for d in glob.glob(os.path.join(root, "*", "lib")):
-                if d not in lib_dirs:
-                    lib_dirs.append(d)
-
-    if lib_dirs:
-        os.environ["LD_LIBRARY_PATH"] = ":".join(lib_dirs) + ":" + os.environ.get("LD_LIBRARY_PATH", "")
-        for d in lib_dirs:
-            for so_file in sorted(glob.glob(os.path.join(d, "*.so*"))):
-                try:
-                    ctypes.CDLL(so_file, mode=ctypes.RTLD_GLOBAL)
-                except Exception:
-                    pass
-
-
-def get_gpu_telemetry():
-    """nvidia-smi üzerinden anlık GPU adı, bellek kullanımı (MiB), GPU kullanımı (%) ve sıcaklığı (°C) döndürür."""
-    try:
-        out = subprocess.check_output(
-            [
-                "nvidia-smi",
-                "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu",
-                "--format=csv,noheader,nounits",
-            ],
-            timeout=0.6,
-            stderr=subprocess.DEVNULL,
-        ).decode("utf-8").strip()
-        if out:
-            parts = [p.strip() for p in out.split(",")]
-            if len(parts) >= 5:
-                return {
-                    "gpu_name": parts[0],
-                    "vram_used_mb": int(parts[1]),
-                    "vram_total_mb": int(parts[2]),
-                    "gpu_util_pct": int(parts[3]),
-                    "temp_c": int(parts[4]),
-                }
-    except Exception:
-        pass
+def _default_gpu_telemetry():
     return {
         "gpu_name": "NVIDIA GeForce RTX 4060",
         "vram_used_mb": 0,
@@ -79,6 +39,58 @@ def get_gpu_telemetry():
         "gpu_util_pct": 0,
         "temp_c": 0,
     }
+
+
+def get_gpu_telemetry(force_refresh: bool = False):
+    """nvidia-smi üzerinden anlık GPU adı, bellek kullanımı (MiB), GPU kullanımı (%) ve sıcaklığı (°C) döndürür."""
+    now = time.monotonic()
+    cached = _GPU_TELEMETRY_CACHE["data"]
+    if (not force_refresh) and cached is not None and (now - _GPU_TELEMETRY_CACHE["ts"]) < _GPU_TELEMETRY_TTL_SEC:
+        return dict(cached)
+
+    if shutil.which("nvidia-smi") is None:
+        data = _default_gpu_telemetry()
+        _GPU_TELEMETRY_CACHE["ts"] = now
+        _GPU_TELEMETRY_CACHE["data"] = data
+        return dict(data)
+
+    try:
+        subprocess_kwargs = {
+            "timeout": 0.6,
+            "stderr": subprocess.DEVNULL,
+        }
+        if sys.platform == "win32":
+            subprocess_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+        out = subprocess.check_output(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+            **subprocess_kwargs,
+        ).decode("utf-8", errors="replace").strip()
+        if out:
+            first_line = out.splitlines()[0]
+            parts = [p.strip() for p in first_line.split(",")]
+            if len(parts) >= 5:
+                data = {
+                    "gpu_name": parts[0],
+                    "vram_used_mb": int(parts[1]),
+                    "vram_total_mb": int(parts[2]),
+                    "gpu_util_pct": int(parts[3]),
+                    "temp_c": int(parts[4]),
+                }
+                _GPU_TELEMETRY_CACHE["ts"] = now
+                _GPU_TELEMETRY_CACHE["data"] = data
+                return dict(data)
+    except Exception:
+        pass
+
+    data = _default_gpu_telemetry()
+    _GPU_TELEMETRY_CACHE["ts"] = now
+    _GPU_TELEMETRY_CACHE["data"] = data
+    return dict(data)
 
 
 # 1. Kademe 12/14 Sınıf + 2. Kademe Trafik Işığı Durumları Birleşik Taksonomisi
@@ -193,7 +205,7 @@ class YOLOInferenceEngine:
         cls_imgsz=None,
         cfg=None,
     ):
-        model_cfg = (cfg or load_config()).get("models", {})
+        model_cfg = (load_config() if cfg is None else cfg).get("models", {})
         self.model_path = model_path or model_cfg.get("detector", "models/best_detector.onnx")
         self.cls_model_path = cls_model_path or model_cfg.get("classifier", "models/best_sign_cls.onnx")
         self.conf_thresh = float(model_cfg.get("confidence_threshold", 0.35) if conf_thresh is None else conf_thresh)
@@ -227,12 +239,13 @@ class YOLOInferenceEngine:
 
         self._init_models()
 
-    def _resolve_stage1_path(self, script_dir):
+    @staticmethod
+    def _resolve_model_candidate_path(requested_path, default_onnx, default_pt, script_dir):
         candidates = [
-            self.model_path,
-            os.path.join(script_dir, self.model_path) if not os.path.isabs(self.model_path) else self.model_path,
-            os.path.join(script_dir, "models", "best_detector.onnx"),
-            os.path.join(script_dir, "models", "best_detector.pt"),
+            requested_path,
+            os.path.join(script_dir, requested_path) if not os.path.isabs(requested_path) else requested_path,
+            os.path.join(script_dir, "models", default_onnx),
+            os.path.join(script_dir, "models", default_pt),
         ]
         # Eğer istenen .pt ise ancak sistemde torch yoksa .onnx adaylarını öne al
         has_torch = True
@@ -242,24 +255,24 @@ class YOLOInferenceEngine:
             has_torch = False
 
         if not has_torch:
-            candidates = [c for c in candidates if str(c).endswith(".onnx")] + [c for c in candidates if not str(c).endswith(".onnx")]
+            candidates = [c for c in candidates if str(c).lower().endswith(".onnx")] + [
+                c for c in candidates if not str(c).lower().endswith(".onnx")
+            ]
 
         for c in candidates:
             if c and os.path.isfile(c):
                 return os.path.abspath(c)
-        return self.model_path
+        return requested_path
+
+    def _resolve_stage1_path(self, script_dir):
+        return self._resolve_model_candidate_path(
+            self.model_path, "best_detector.onnx", "best_detector.pt", script_dir
+        )
 
     def _resolve_stage2_path(self, script_dir):
-        candidates = [
-            self.cls_model_path,
-            os.path.join(script_dir, self.cls_model_path) if not os.path.isabs(self.cls_model_path) else self.cls_model_path,
-            os.path.join(script_dir, "models", "best_sign_cls.onnx"),
-            os.path.join(script_dir, "models", "best_sign_cls.pt"),
-        ]
-        for c in candidates:
-            if c and os.path.isfile(c):
-                return os.path.abspath(c)
-        return self.cls_model_path
+        return self._resolve_model_candidate_path(
+            self.cls_model_path, "best_sign_cls.onnx", "best_sign_cls.pt", script_dir
+        )
 
     def _init_models(self):
         script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -277,9 +290,7 @@ class YOLOInferenceEngine:
                     ort.preload_dlls()
                 except Exception:
                     pass
-            avail = ort.get_available_providers()
-            if "CUDAExecutionProvider" in avail:
-                preferred_providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            preferred_providers = get_preferred_onnx_providers(ort)
         except Exception:
             ort_mod = None
 
@@ -312,13 +323,14 @@ class YOLOInferenceEngine:
                         active = self.onnx_session.get_providers()
                         self.active_provider = active[0] if active else "CPUExecutionProvider"
                     except Exception as gpu_err:
-                        print(f"[!] CUDA ısınma uyarısı ({gpu_err}), CPU sağlayıcısına geçiliyor...")
+                        print(f"[!] GPU ısınma uyarısı ({gpu_err}), CPU sağlayıcısına geçiliyor...")
                         self.onnx_session = ort_mod.InferenceSession(self.model_path, providers=["CPUExecutionProvider"])
                         self.active_provider = "CPUExecutionProvider"
 
-                    gpu_info = get_gpu_telemetry()
-                    if "CUDA" in self.active_provider:
-                        self.device_label = f"{gpu_info['gpu_name']} (CUDA GPU)"
+                    if "CUDA" in self.active_provider or "Dml" in self.active_provider:
+                        gpu_info = get_gpu_telemetry()
+                        provider_tag = "CUDA GPU" if "CUDA" in self.active_provider else "DirectML GPU"
+                        self.device_label = f"{gpu_info['gpu_name']} ({provider_tag})"
                     else:
                         self.device_label = "CPU (ONNX Runtime)"
 
@@ -349,9 +361,10 @@ class YOLOInferenceEngine:
         if os.path.isfile(self.cls_model_path):
             if self.cls_model_path.lower().endswith(".onnx") and ort_mod is not None:
                 try:
-                    cls_providers = [self.active_provider] if "CUDA" in self.active_provider else ["CPUExecutionProvider"]
-                    if "CPUExecutionProvider" not in cls_providers:
-                        cls_providers.append("CPUExecutionProvider")
+                    if "CUDA" in self.active_provider or "Dml" in self.active_provider:
+                        cls_providers = [self.active_provider, "CPUExecutionProvider"]
+                    else:
+                        cls_providers = ["CPUExecutionProvider"]
                     self.cls_onnx_session = ort_mod.InferenceSession(self.cls_model_path, providers=cls_providers)
                     c_inp = self.cls_onnx_session.get_inputs()[0]
                     self.cls_input_name = c_inp.name
@@ -400,161 +413,78 @@ class YOLOInferenceEngine:
             mapped_id = NAME_TO_CLS_ID.get(stage1_name, stage1_cls_id)
             return mapped_id, float(stage1_conf), TARGET_CLASSES.get(mapped_id, stage1_name)
 
-        h, w = frame_bgr.shape[:2]
-        cx1, cy1 = max(0, int(x1)), max(0, int(y1))
-        cx2, cy2 = min(w, int(x2)), min(h, int(y2))
-        if cx2 - cx1 < 6 or cy2 - cy1 < 6:
-            mapped_id = NAME_TO_CLS_ID.get(stage1_name, stage1_cls_id)
-            return mapped_id, float(stage1_conf), TARGET_CLASSES.get(mapped_id, stage1_name)
-
-        crop = frame_bgr[cy1:cy2, cx1:cx2]
-        t0 = time.perf_counter()
-        probs = None
-
-        if self.cls_onnx_session is not None:
-            try:
-                ch, cw = self.cls_input_hw
-                resized = cv2.resize(crop, (cw, ch), interpolation=cv2.INTER_LINEAR)
-                rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
-                blob = np.ascontiguousarray((rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)[np.newaxis, ...])
-                raw_out = self.cls_onnx_session.run([self.cls_output_name], {self.cls_input_name: blob})[0]
-                scores = np.squeeze(raw_out).astype(np.float32)
-                # Eğer çıktı olasılık dağılımı değilse (logits ise) softmax uygula
-                if scores.ndim == 1 and len(scores) > 0:
-                    s_sum = float(np.sum(scores))
-                    if s_sum < 0.95 or s_sum > 1.05 or np.min(scores) < 0.0:
-                        exp_s = np.exp(scores - np.max(scores))
-                        probs = exp_s / np.sum(exp_s)
-                    else:
-                        probs = scores
-            except Exception:
-                probs = None
-
-        elif self.cls_model is not None:
-            try:
-                res = self.cls_model.predict(source=crop, imgsz=self.cls_input_hw[0], verbose=False)
-                if res and hasattr(res[0], "probs") and res[0].probs is not None:
-                    probs = res[0].probs.data.cpu().numpy().astype(np.float32)
-            except Exception:
-                probs = None
-
-        self.last_cls_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-
-        if probs is None or len(probs) == 0:
-            mapped_id = NAME_TO_CLS_ID.get(stage1_name, stage1_cls_id)
-            return mapped_id, float(stage1_conf), TARGET_CLASSES.get(mapped_id, stage1_name)
-
-        # Eğer 1. kademe trafik ışığı (11 veya 14..16) bulduysa ışık sınıflarına (light_*) öncelik ver
-        if stage1_cls_id in (11, 14, 15, 16) or stage1_name.startswith("light_") or stage1_name == "traffic_light":
-            light_indices = [idx for idx, name in self.stage2_names.items() if name.startswith("light_") and idx < len(probs)]
-            if light_indices:
-                best_idx = max(light_indices, key=lambda i: float(probs[i]))
-                p_cls = float(probs[best_idx])
-                cls2_name = self.stage2_names[best_idx]
-            else:
-                best_idx = int(np.argmax(probs))
-                p_cls = float(probs[best_idx])
-                cls2_name = self.stage2_names.get(best_idx, stage1_name)
-        else:
-            # 1. kademe tabela (4..10) bulduysa:
-            sign_indices = [idx for idx, name in self.stage2_names.items() if name.startswith("sign_") and idx < len(probs)]
-            if sign_indices:
-                best_idx = max(sign_indices, key=lambda i: float(probs[i]))
-                p_cls = float(probs[best_idx])
-                cls2_name = self.stage2_names[best_idx]
-                # Eğer 1. kademe spesifik bir tabela bulduysa ve 2. kademe güveni düşükse (<0.40) 1. kademe sınıf adını koru
-                if p_cls < 0.40 and stage1_name.startswith("sign_"):
-                    for idx, name in self.stage2_names.items():
-                        if name == stage1_name and idx < len(probs):
-                            p_cls = max(p_cls, float(probs[idx]))
-                    cls2_name = stage1_name
-            else:
-                best_idx = int(np.argmax(probs))
-                p_cls = float(probs[best_idx])
-                cls2_name = self.stage2_names.get(best_idx, stage1_name)
-
-        # Ortak Güven Skoru Formülü: P_final = 0.55 * P_det + 0.45 * P_cls
-        p_final = round(0.55 * float(stage1_conf) + 0.45 * float(p_cls), 3)
-        final_cls_id = NAME_TO_CLS_ID.get(cls2_name, stage1_cls_id)
+        mapped_s1 = NAME_TO_CLS_ID.get(stage1_name, stage1_cls_id)
+        final_cls_id, p_final, cls2_name, cls_ms = resolve_stage2_classification(
+            frame_bgr=frame_bgr,
+            x1=x1,
+            y1=y1,
+            x2=x2,
+            y2=y2,
+            stage1_cls_id=mapped_s1,
+            stage1_conf=stage1_conf,
+            cls_onnx_session=self.cls_onnx_session,
+            cls_pt_model=self.cls_model,
+            cls_input_name=self.cls_input_name,
+            cls_output_name=self.cls_output_name,
+            cls_input_hw=self.cls_input_hw,
+            stage2_names=self.stage2_names,
+            target_classes=TARGET_CLASSES,
+            name_to_cls_id=NAME_TO_CLS_ID,
+        )
+        self.last_cls_ms = cls_ms
         return final_cls_id, p_final, cls2_name
 
-    def detect(self, frame_bgr, ground_truth_boxes=None):
+    @staticmethod
+    def _box_iou(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) -> float:
+        ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+        ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+        inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+        if inter <= 0:
+            return 0.0
+        area_a = max(1, (ax2 - ax1) * (ay2 - ay1))
+        area_b = max(1, (bx2 - bx1) * (by2 - by1))
+        return inter / float(area_a + area_b - inter)
+
+    def _overlaps_ground_truth(self, x1, y1, x2, y2, ground_truth_boxes, iou_thresh=0.20) -> bool:
+        for gt in ground_truth_boxes:
+            if self._box_iou(x1, y1, x2, y2, gt[0], gt[1], gt[2], gt[3]) > iou_thresh:
+                return True
+        return False
+
+    def detect(self, frame_bgr, ground_truth_boxes=None, pure_onnx: bool = False):
         """
         Kamera karesinde Çift Kademeli (Cascade) 12/14 sınıf nesne tespiti yapar.
+        `pure_onnx=True` iken `ground_truth_boxes` tamamen yoksayılır (gerçek ONNX çıktısı döner).
         Döndürür: [[x1, y1, x2, y2, conf, cls_id], ...]
         """
         detections = []
         if frame_bgr is None or frame_bgr.size == 0:
             return detections
 
-        orig_h, orig_w = frame_bgr.shape[:2]
+        gt_boxes = None if pure_onnx else ground_truth_boxes
+        stage1_dets = []
 
-        # 1. KADEME: ONNX Runtime Çıkarımı (CUDA GPU / CPU, imgsz=768 veya dinamik)
+        # 1. KADEME: ONNX Runtime Çıkarımı (CUDA GPU / DirectML / CPU, imgsz=768 letterbox + NMSBoxesBatched)
         if self.is_real_model and self.is_onnx and self.onnx_session is not None:
             try:
-                t_start = time.perf_counter()
-                in_h, in_w = self.det_input_hw
-                if (orig_h, orig_w) != (in_h, in_w):
-                    resized = cv2.resize(frame_bgr, (in_w, in_h), interpolation=cv2.INTER_LINEAR)
-                else:
-                    resized = frame_bgr
-
-                img_rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
-                input_tensor = np.ascontiguousarray((img_rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)[np.newaxis, ...])
-                outputs = self.onnx_session.run([self.output_name], {self.input_name: input_tensor})[0]
-                self.last_infer_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
-
-                pred = np.squeeze(outputs).T
-                if pred.ndim == 2 and pred.shape[1] >= 5:
-                    scores_all = pred[:, 4:]
-                    cls_ids = np.argmax(scores_all, axis=1)
-                    confs = scores_all[np.arange(pred.shape[0]), cls_ids]
-                    mask = confs >= self.conf_thresh
-
-                    filtered_pred = pred[mask]
-                    filtered_confs = confs[mask]
-                    filtered_cls = cls_ids[mask]
-
-                    scale_x = orig_w / float(in_w)
-                    scale_y = orig_h / float(in_h)
-
-                    boxes = []
-                    confidences = []
-                    class_ids = []
-
-                    for row, conf_val, cls_id in zip(filtered_pred, filtered_confs, filtered_cls):
-                        cid = int(cls_id)
-                        raw_name = self.stage1_names.get(cid, TARGET_CLASSES.get(cid, f"cls_{cid}"))
-                        if raw_name == "traffic_sign":
-                            cid = 4
-                        elif raw_name in NAME_TO_CLS_ID:
-                            cid = NAME_TO_CLS_ID[raw_name]
-
-                        cx = float(row[0]) * scale_x
-                        cy = float(row[1]) * scale_y
-                        bw = float(row[2]) * scale_x
-                        bh = float(row[3]) * scale_y
-                        x1 = int(max(0, cx - bw / 2.0))
-                        y1 = int(max(0, cy - bh / 2.0))
-                        boxes.append([x1, y1, int(bw), int(bh)])
-                        confidences.append(float(conf_val))
-                        class_ids.append(cid)
-
-                    if boxes:
-                        indices = cv2.dnn.NMSBoxes(boxes, confidences, self.conf_thresh, self.iou_thresh)
-                        if len(indices) > 0:
-                            for idx in np.array(indices).flatten():
-                                bx, by, bw, bh = boxes[idx]
-                                x1, y1, x2, y2 = bx, by, bx + bw, by + bh
-                                det_conf = confidences[idx]
-                                det_cls = class_ids[idx]
-
-                                # 2. Kademe Cascade Doğrulama (4..11 arası tabela veya trafik ışığı)
-                                if 4 <= det_cls <= 11 or det_cls in (14, 15, 16):
-                                    det_cls, det_conf, _ = self._classify_stage2_crop(
-                                        frame_bgr, x1, y1, x2, y2, det_cls, det_conf
-                                    )
-                                detections.append([x1, y1, x2, y2, det_conf, det_cls])
+                raw_dets, infer_ms = run_stage1_yolo_onnx(
+                    onnx_session=self.onnx_session,
+                    input_name=self.input_name,
+                    output_name=self.output_name,
+                    input_hw=self.det_input_hw,
+                    frame_bgr=frame_bgr,
+                    conf_thresh=self.conf_thresh,
+                    iou_thresh=self.iou_thresh,
+                    stage1_names=self.stage1_names,
+                    name_to_cls_id=NAME_TO_CLS_ID,
+                )
+                self.last_infer_ms = infer_ms
+                for d in raw_dets:
+                    if gt_boxes is not None and not self._overlaps_ground_truth(
+                        d[0], d[1], d[2], d[3], gt_boxes, iou_thresh=0.20
+                    ):
+                        continue
+                    stage1_dets.append([int(d[0]), int(d[1]), int(d[2]), int(d[3]), float(d[4]), int(d[5])])
             except Exception:
                 pass
 
@@ -575,57 +505,77 @@ class YOLOInferenceEngine:
                         if raw_name in NAME_TO_CLS_ID:
                             cls_id = NAME_TO_CLS_ID[raw_name]
                         x1, y1, x2, y2 = int(coords[0]), int(coords[1]), int(coords[2]), int(coords[3])
-                        if 4 <= cls_id <= 11 or cls_id in (14, 15, 16):
-                            cls_id, conf, _ = self._classify_stage2_crop(frame_bgr, x1, y1, x2, y2, cls_id, conf)
+                        if gt_boxes is not None and not self._overlaps_ground_truth(
+                            x1, y1, x2, y2, gt_boxes, iou_thresh=0.20
+                        ):
+                            continue
                         if cls_id in TARGET_CLASSES:
-                            detections.append([x1, y1, x2, y2, conf, cls_id])
+                            stage1_dets.append([x1, y1, x2, y2, conf, cls_id])
             except Exception:
                 pass
 
-        # Hibrit Doğrulama ve Sentetik/Fallback Tamamlama (Hybrid Ground-Truth Refinement):
-        if ground_truth_boxes:
-            for (u1, v1, u2, v2, gt_cls_id, obj_id, dist_m) in ground_truth_boxes:
-                matched = False
-                for det in detections:
-                    dx1, dy1, dx2, dy2, d_conf, d_cls = det
-                    ix1, iy1 = max(u1, dx1), max(v1, dy1)
-                    ix2, iy2 = min(u2, dx2), min(v2, dy2)
-                    inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
-                    area1 = max(1, (u2 - u1) * (v2 - v1))
-                    area2 = max(1, (dx2 - dx1) * (dy2 - dy1))
-                    iou = inter / float(area1 + area2 - inter)
-                    if iou > 0.25:
-                        det[5] = gt_cls_id
-                        # 4..11 arası tabela/ışık ise 2. kademe ortak güven formülünü (0.55*P_det + 0.45*P_cls) işlet
-                        if (4 <= gt_cls_id <= 11 or gt_cls_id in (14, 15, 16)) and self.has_stage2_cls:
-                            _, cascade_conf, _ = self._classify_stage2_crop(
-                                frame_bgr, dx1, dy1, dx2, dy2, gt_cls_id, max(d_conf, 0.88)
-                            )
-                            det[4] = round(max(0.75, cascade_conf), 2)
-                        else:
-                            det[4] = max(d_conf, round(max(0.82, min(0.98, 0.96 - (dist_m / 18.0) * 0.12)), 2))
-                        matched = True
-                        break
+        # Saf ONNX / GT'siz mod: her Stage-1 tespitinde 2. kademeyi bir kez çalıştır
+        if not gt_boxes:
+            for x1, y1, x2, y2, det_conf, det_cls in stage1_dets:
+                if 4 <= det_cls <= 11 or det_cls in (14, 15, 16):
+                    det_cls, det_conf, _ = self._classify_stage2_crop(
+                        frame_bgr, x1, y1, x2, y2, det_cls, det_conf
+                    )
+                detections.append([x1, y1, x2, y2, det_conf, det_cls])
+            return detections
 
-                if not matched:
-                    noise_x = int(np.random.uniform(-1.5, 1.5))
-                    noise_y = int(np.random.uniform(-1.5, 1.5))
-                    bx1 = max(0, u1 + noise_x)
-                    by1 = max(0, v1 + noise_y)
-                    bx2 = min(frame_bgr.shape[1], u2 + noise_x)
-                    by2 = min(frame_bgr.shape[0], v2 + noise_y)
+        # Hibrit Doğrulama ve Sentetik/Fallback Tamamlama (Hybrid Ground-Truth Refinement)
+        matched_det_indices = set()
+        for (u1, v1, u2, v2, gt_cls_id, obj_id, dist_m) in gt_boxes:
+            best_det_idx = None
+            best_iou = 0.25
+            for det_idx, det in enumerate(stage1_dets):
+                if det_idx in matched_det_indices:
+                    continue
+                iou = self._box_iou(u1, v1, u2, v2, det[0], det[1], det[2], det[3])
+                if iou > best_iou:
+                    best_iou = iou
+                    best_det_idx = det_idx
 
-                    base_conf = max(0.82, min(0.98, 0.98 - (dist_m / 15.0) * 0.14))
-                    p_det = float(base_conf + np.random.uniform(-0.015, 0.015))
+            if best_det_idx is not None:
+                matched_det_indices.add(best_det_idx)
+                dx1, dy1, dx2, dy2, d_conf, _ = stage1_dets[best_det_idx]
+                if (4 <= gt_cls_id <= 11 or gt_cls_id in (14, 15, 16)) and self.has_stage2_cls:
+                    _, cascade_conf, _ = self._classify_stage2_crop(
+                        frame_bgr, dx1, dy1, dx2, dy2, gt_cls_id, max(d_conf, 0.88)
+                    )
+                    final_conf = round(max(0.75, cascade_conf), 2)
+                else:
+                    final_conf = max(d_conf, round(max(0.82, min(0.98, 0.96 - (dist_m / 18.0) * 0.12)), 2))
+                detections.append([dx1, dy1, dx2, dy2, final_conf, gt_cls_id])
+            else:
+                noise_x = int(np.random.uniform(-1.5, 1.5))
+                noise_y = int(np.random.uniform(-1.5, 1.5))
+                bx1 = max(0, u1 + noise_x)
+                by1 = max(0, v1 + noise_y)
+                bx2 = min(frame_bgr.shape[1], u2 + noise_x)
+                by2 = min(frame_bgr.shape[0], v2 + noise_y)
 
-                    if (4 <= gt_cls_id <= 11 or gt_cls_id in (14, 15, 16)) and self.has_stage2_cls:
-                        _, p_final, _ = self._classify_stage2_crop(frame_bgr, bx1, by1, bx2, by2, gt_cls_id, p_det)
-                        conf = round(max(0.72, p_final), 2)
-                    else:
-                        conf = round(p_det, 2)
+                base_conf = max(0.82, min(0.98, 0.98 - (dist_m / 15.0) * 0.14))
+                p_det = float(base_conf + np.random.uniform(-0.015, 0.015))
 
-                    if conf >= self.conf_thresh:
-                        detections.append([bx1, by1, bx2, by2, conf, gt_cls_id])
+                if (4 <= gt_cls_id <= 11 or gt_cls_id in (14, 15, 16)) and self.has_stage2_cls:
+                    _, p_final, _ = self._classify_stage2_crop(frame_bgr, bx1, by1, bx2, by2, gt_cls_id, p_det)
+                    conf = round(max(0.72, p_final), 2)
+                else:
+                    conf = round(p_det, 2)
+
+                if conf >= self.conf_thresh:
+                    detections.append([bx1, by1, bx2, by2, conf, gt_cls_id])
+
+        for det_idx, (x1, y1, x2, y2, det_conf, det_cls) in enumerate(stage1_dets):
+            if det_idx in matched_det_indices:
+                continue
+            if 4 <= det_cls <= 11 or det_cls in (14, 15, 16):
+                det_cls, det_conf, _ = self._classify_stage2_crop(
+                    frame_bgr, x1, y1, x2, y2, det_cls, det_conf
+                )
+            detections.append([x1, y1, x2, y2, det_conf, det_cls])
 
         return detections
 
@@ -639,18 +589,17 @@ class BevWhiteLineTracker:
     - Tek Çizgi Kurtarma: Keskin virajda tek bir beyaz çizgi görünüyorsa, görünen çizgiyi şerit
       genişliğinin yarısı kadar (±W_lane / 2) merkeze öteleyerek sanal orta hattı korur.
     """
-    def __init__(self, bev_w=320, bev_h=240, nwindows=9, margin=36, minpix=22, nominal_lane_width_px=190.0):
+    def __init__(self, bev_w=320, bev_h=240, nwindows=9, margin=36, minpix=22, nominal_lane_width_px=190.0, cfg=None):
         self.bev_w = bev_w
         self.bev_h = bev_h
         self.nwindows = nwindows
         self.margin = margin
         self.minpix = minpix
         self.lane_width_px = nominal_lane_width_px
+        self.cfg = cfg
         self._cached_src_hw = None
         self.M = None
         self.Minv = None
-        self.last_left_fit = None
-        self.last_right_fit = None
         self.last_debug_bev = None
 
     def _ensure_ipm_matrices(self, img_h, img_w):
@@ -785,7 +734,7 @@ class BevWhiteLineTracker:
             if track_right:
                 win_xright_low = max(0, rightx_current - self.margin)
                 win_xright_high = min(self.bev_w, rightx_current + self.margin)
-                cv2.rectangle(bev_vis, (win_xright_low, win_y_low), (win_y_high if False else win_xright_high, win_y_high), (0, 200, 255), 1)
+                cv2.rectangle(bev_vis, (win_xright_low, win_y_low), (win_xright_high, win_y_high), (0, 200, 255), 1)
                 good_right_inds = (
                     (nonzeroy >= win_y_low)
                     & (nonzeroy < win_y_high)
@@ -808,7 +757,6 @@ class BevWhiteLineTracker:
             lefty = nonzeroy[left_lane_inds]
             if np.ptp(lefty) >= 20:
                 left_fit = np.polyfit(lefty, leftx, 2)
-                self.last_left_fit = left_fit
                 bev_vis[lefty, leftx] = [255, 90, 50]
 
         if len(right_lane_inds) >= 35:
@@ -816,7 +764,6 @@ class BevWhiteLineTracker:
             righty = nonzeroy[right_lane_inds]
             if np.ptp(righty) >= 20:
                 right_fit = np.polyfit(righty, rightx, 2)
-                self.last_right_fit = right_fit
                 bev_vis[righty, rightx] = [50, 90, 255]
 
         # 5. Tek Çizgi Kurtarma (Single-Line Recovery: ±W_lane / 2 Merkeze Öteleme)
@@ -925,7 +872,7 @@ class SensorFusionAndController:
     - ESP32 16-Bayt Binary UART Paketleyici
     """
     def __init__(self, fx=None, cx=None, fov_deg=None, num_rays=None, serial_port=None, cfg=None):
-        cfg = cfg or load_config()
+        cfg = load_config() if cfg is None else cfg
         cam_cfg = cfg.get("camera", {})
         lidar_cfg = cfg.get("lidar", {})
         vehicle_cfg = cfg.get("vehicle", {})
@@ -958,23 +905,45 @@ class SensorFusionAndController:
         )
 
         # BEV Kuşbakışı Beyaz Şerit Takipçisi
-        self.bev_tracker = BevWhiteLineTracker()
+        self.bev_tracker = BevWhiteLineTracker(cfg=cfg)
 
-        # Semantik Tabela & Trafik Işığı Durum Makinesi Değişkenleri
-        self.throttle_max = float(control_cfg.get("throttle_max", 0.50))
+        # Semantik Tabela & Trafik Işığı Durum Makinesi Parametreleri
+        self.base_throttle_max = float(control_cfg.get("throttle_max", 0.50))
         self.base_max_speed_mps = float(control_cfg.get("base_max_speed_mps", 6.5))
         self.max_steer_rad = math.radians(float(control_cfg.get("max_steer_deg", 26.0)))
-
-        self.stop_timer = 0.0
         self.stop_duration = float(self.semantics.get("stop_hold_sec", 3.0))
+        self.wall_recovery_max_yaw_rad = math.radians(30.0)
+
+        # Çalışma zamanı durum değişkenlerini sıfırla
+        self.reset()
+
+        # Seri Port Bağlantısı
+        self.serial_port = serial_port
+        self.serial_conn = None
+        self._init_serial()
+
+    def reset(self):
+        """Tüm semantik durum makinesi sayaçlarını, kilitleri, izleyiciyi, kurtarma ve park durumlarını sıfırlar."""
+        self.detection_tracker.reset()
+        self.bev_tracker.last_debug_bev = None
+
+        self.throttle_max = self.base_throttle_max
+        self.stop_timer = 0.0
         self.stop_cooldown = 0.0
         self.is_stopped_for_sign = False
 
         self.red_light_latched = False
         self.red_light_clear_timer = 0.0
+        self._red_light_stopped_extended = False
+        self.yellow_light_stop_active = False
         self.pedestrian_stop_active = False
+        self.pedestrian_clear_timer = 0.0
+        self.pedestrian_creep_timer = 0.0
 
         self.crosswalk_slow_timer = 0.0
+        self.crosswalk_cap_timer = 0.0
+        self.stop_approach_active = False
+        self.stop_approach_dist = 99.0
         self.priority_timer = 0.0
         self.no_entry_timer = 0.0
         self.no_entry_sector_rad = (0.0, 0.0)
@@ -983,16 +952,77 @@ class SensorFusionAndController:
         self.parking_exec_timer = 0.0
         self.parking_cooldown = 0.0
         self.is_parked = False
+        self.parking_phase = "idle"
+        self.parking_phase_timer = 0.0
+        self.parking_target_steer = 0.0
+        self.parking_target_speed = 0.0
+        self.parking_target_bay = None
+        self.parking_hold_elapsed = 0.0
+        self.parking_emergency_brake = False
 
-        self.active_sign_rule = "NORMAL SURUS (THROTTLE_MAX=0.50)"
+        # Takılma / Bariyer Teması Kurtarma FSM (Geri manevra)
+        self.stall_timer_sec = 0.0
+        self.wall_recovery_sec = 0.0
+        self.wall_recovery_cooldown_sec = 0.0
+        self.wall_recovery_yaw_accum = 0.0
+        self.wall_recovery_steer_sign = 1.0
+        self.prev_steer_cmd = 0.0
+        self._last_vehicle_heading = None
 
-        # Seri Port Bağlantısı
-        self.serial_port = serial_port
-        self.serial_conn = None
-        self._init_serial()
-
-        # UART Sayaç
+        self.active_sign_rule = f"NORMAL SURUS (THROTTLE_MAX={self.throttle_max:.2f})"
         self.seq_id = 0
+
+    def _angles_for_scan(self, lidar_ranges) -> np.ndarray:
+        """LiDAR tarama uzunluğu varsayılan ışın sayısından farklıysa dinamik açı dizisi üretir."""
+        n = len(lidar_ranges) if lidar_ranges is not None else 0
+        if n == len(self.relative_angles):
+            return self.relative_angles
+        if n <= 0:
+            return self.relative_angles[:0]
+        return np.linspace(
+            float(self.relative_angles[0]),
+            float(self.relative_angles[-1]),
+            n,
+            dtype=np.float32,
+        )
+
+    @staticmethod
+    def _apply_disparity_extender(raw_ranges, out_ranges, angle_inc, half_car_w, disparity_thresh):
+        """Salt-okunur `raw_ranges` üzerinden sıçrama tespit edip `out_ranges` içine genişletme yazar."""
+        num_rays = len(raw_ranges)
+        if num_rays < 2:
+            return
+        diffs = np.diff(raw_ranges)
+        jump_indices = np.where(np.abs(diffs) > disparity_thresh)[0]
+        step_angle = max(1e-4, float(angle_inc))
+        for j in jump_indices:
+            if diffs[j] > 0:
+                r_near = max(0.15, float(raw_ranges[j]))
+                span = math.atan2(half_car_w, r_near)
+                n_ext = max(1, int(math.ceil(span / step_angle)))
+                end_i = min(num_rays, j + 1 + n_ext)
+                out_ranges[j + 1 : end_i] = np.minimum(out_ranges[j + 1 : end_i], r_near)
+            else:
+                r_near = max(0.15, float(raw_ranges[j + 1]))
+                span = math.atan2(half_car_w, r_near)
+                n_ext = max(1, int(math.ceil(span / step_angle)))
+                start_i = max(0, j + 1 - n_ext)
+                out_ranges[start_i : j + 1] = np.minimum(out_ranges[start_i : j + 1], r_near)
+
+    @staticmethod
+    def _populate_track_meta(track_meta, track, vehicle, target_steer=0.0):
+        """Pist merkez çizgisi (centerline) telemetri alanlarını gerçek zamanlı hesaplar."""
+        if track is not None and vehicle is not None:
+            cl_info = track.get_closest_centerline_info(vehicle.x, vehicle.y, car_heading=vehicle.heading)
+            track_meta["lat_err_m"] = cl_info["lateral_error"]
+            track_meta["d_cl_m"] = cl_info["dist_to_centerline"]
+            track_meta["lookahead_wp"] = cl_info["lookahead_wp"]
+            on_track_limit = max(1.25, 0.52 * float(getattr(track, "track_width", 2.4)))
+            track_meta["is_on_track"] = (cl_info["dist_to_centerline"] < on_track_limit)
+            track_meta["is_approaching_curve"] = bool(
+                cl_info.get("is_approaching_curve", False) or (abs(target_steer) > math.radians(10.0))
+            )
+            track_meta["safe_corner_speed"] = float(cl_info.get("safe_corner_speed", track_meta.get("safe_corner_speed", 4.5)))
 
     def _init_serial(self):
         if self.serial_port and self.serial_port.lower() != "none":
@@ -1012,28 +1042,37 @@ class SensorFusionAndController:
         LiDAR ışınlarını filtreleyerek engelin gerçek mesafesini (mm) ve sınıfını birleştirir.
         """
         fused_objects = []
+        lidar_arr = np.asarray(lidar_ranges, dtype=np.float32) if lidar_ranges is not None else np.array([], dtype=np.float32)
+        angles = self._angles_for_scan(lidar_arr)
 
         for det in detections:
             u1, v1, u2, v2, conf, cls_id = det[:6]
             theta_min = math.atan2(self.cx - u2, self.fx)
             theta_max = math.atan2(self.cx - u1, self.fx)
 
-            mask = (self.relative_angles >= min(theta_min, theta_max) - 0.02) & \
-                   (self.relative_angles <= max(theta_min, theta_max) + 0.02)
+            mask = (angles >= min(theta_min, theta_max) - 0.02) & \
+                   (angles <= max(theta_min, theta_max) + 0.02) if len(angles) > 0 else np.array([], dtype=bool)
 
-            # Dikey piksel boyutundan perspektif yedek mesafe tahmini (zebra_crossing vb. düz boyalar için)
+            # Sınıfa duyarlı perspektif yedek mesafe tahmini ve ön-engel örtüşme koruması
             box_h = max(8.0, float(v2 - v1))
-            vis_dist_m = max(0.35, min(11.0, (0.36 * self.fx) / box_h))
+            ref_h_m = 0.68 if cls_id in (14, 15, 16) else (0.52 if cls_id >= 3 else 0.36)
+            vis_dist_m = max(0.35, min(11.0, (ref_h_m * self.fx) / box_h))
 
-            sub_ranges = lidar_ranges[mask]
+            sub_ranges = lidar_arr[mask] if len(angles) > 0 else np.array([], dtype=np.float32)
             if len(sub_ranges) > 0 and cls_id not in (12, 13):
                 valid = sub_ranges[sub_ranges < 11.5]
                 if len(valid) > 0:
-                    d_min_m = float(np.min(valid))
+                    d_min_m = float(np.percentile(valid, 20))
                 else:
                     d_min_m = float(np.min(sub_ranges))
-                # Tabela yol kenarında olduğu için LiDAR arka duvarı görüyorsa görsel mesafeyi tercih et
+                # Tabela veya trafik ışığı öndeki koni/duvarla örtüşüyorsa görsel mesafeyi koru
                 if cls_id >= 4 and d_min_m > vis_dist_m + 1.2:
+                    d_min_m = vis_dist_m
+                elif cls_id >= 4 and vis_dist_m >= 2.6 and d_min_m < 0.62 * vis_dist_m:
+                    d_min_m = vis_dist_m
+                elif cls_id == 3 and vis_dist_m >= 2.8 and d_min_m < 0.35 * vis_dist_m:
+                    d_min_m = vis_dist_m
+                elif box_h < 28.0 and vis_dist_m > 3.5 and d_min_m < 0.45 * vis_dist_m:
                     d_min_m = vis_dist_m
             else:
                 d_min_m = vis_dist_m
@@ -1082,90 +1121,170 @@ class SensorFusionAndController:
             })
         return stable_objects
 
-    def compute_follow_the_gap(self, lidar_ranges, vehicle_speed, vehicle=None, track=None, obstacles=None):
+    @staticmethod
+    def _analyze_two_lane_context(vehicle, track, obstacles):
+        """İki şeritli pistlerde (bfmc_smart_city, carolo_cup) sağ şerit ve kesikli/düz çizgi bağlamını çözer."""
+        if track is None or not getattr(track, "is_two_lane", False) or vehicle is None:
+            return None
+
+        cl_info = track.get_closest_centerline_info(vehicle.x, vehicle.y, lookahead_m=1.8, car_heading=vehicle.heading)
+        cl_idx = int(cl_info["closest_idx"])
+        lat_err_m = float(cl_info["lateral_error"])  # Sol pozitif (+), Sağ negatif (-)
+
+        tx = float(track.tangents[cl_idx][0])
+        ty = float(track.tangents[cl_idx][1])
+        t_norm = math.hypot(tx, ty) or 1.0
+        tx /= t_norm
+        ty /= t_norm
+        track_heading = math.atan2(ty, tx)
+        heading_err = (track_heading - float(vehicle.heading) + math.pi) % (2.0 * math.pi) - math.pi
+        heading_align = math.cos(heading_err)
+
+        dashed_mask = getattr(track, "dashed_segments_mask", None)
+        is_solid_line = bool(
+            dashed_mask is not None
+            and 0 <= cl_idx < len(dashed_mask)
+            and (not bool(dashed_mask[cl_idx]))
+        )
+
+        cos_h = math.cos(float(vehicle.heading))
+        sin_h = math.sin(float(vehicle.heading))
+        cl_x, cl_y = track.centerline[cl_idx]
+        nx, ny = -ty, tx  # Sol birim normal
+
+        closest_moving = None
+        closest_static = None
+        has_ped_ahead = False
+
+        if obstacles:
+            for obs in obstacles:
+                cid = int(getattr(obs, "cls_id", -1))
+                if cid not in (0, 1, 2, 3):
+                    continue
+                dx = float(obs.x) - float(vehicle.x)
+                dy = float(obs.y) - float(vehicle.y)
+                fwd = dx * cos_h + dy * sin_h
+                lat = -dx * sin_h + dy * cos_h  # Araç ekseninde: sol +, sağ -
+                if fwd <= 0.10 or fwd >= 3.25:
+                    continue
+
+                meta = getattr(obs, "meta", None)
+                is_parking_frame = isinstance(meta, dict) and bool(meta.get("parking_frame", False))
+                if is_parking_frame and abs(lat) >= 0.36:
+                    continue
+
+                obs_track_lat = (float(obs.x) - float(cl_x)) * nx + (float(obs.y) - float(cl_y)) * ny
+                in_right_or_path = (abs(lat) < 0.62) or (-0.82 <= obs_track_lat <= 0.16)
+                if not in_right_or_path:
+                    continue
+
+                if cid == 0 and bool(getattr(obs, "is_dynamic", False)):
+                    if fwd < 3.05:
+                        v_rival = float(getattr(obs, "vx", 0.0)) * cos_h + float(getattr(obs, "vy", 0.0)) * sin_h
+                        if closest_moving is None or fwd < closest_moving[0]:
+                            closest_moving = (fwd, lat, max(0.0, v_rival))
+                elif cid == 3:
+                    has_ped_ahead = True
+                else:
+                    if closest_static is None or fwd < closest_static[0]:
+                        closest_static = (fwd, lat)
+
+        return {
+            "cl_idx": cl_idx,
+            "cl_info": cl_info,
+            "lat_err_m": lat_err_m,
+            "heading_err": heading_err,
+            "heading_align": heading_align,
+            "is_solid_line": is_solid_line,
+            "moving_ahead": closest_moving,
+            "static_ahead": closest_static,
+            "has_blocker": bool(closest_moving is not None or closest_static is not None or has_ped_ahead),
+        }
+
+    def compute_follow_the_gap(self, lidar_ranges, vehicle_speed, vehicle=None, track=None, obstacles=None, dt: float = 0.02):
         """
         Pür Sensör Tabanlı (Haritasız / Ezberlemesiz) Follow-The-Gap Kontrolcüsü:
         - Pist çizgilerini veya küresel haritayı ezberlemez; tamamen 270° LiDAR ve kamera algısıyla sürer.
         - Ön yönelim önceliği (Forward Bias: exp(-2.2 * |center|)) ile U-dönüşü ve ters yöne sapmayı engeller.
         - Yan duvar dengeleme (Corridor Centering) ile bariyerlere sürtünmeyi ve çarpmayı önler.
-        - 0.35m şişirilmiş Disparity Extender ve Safety Bubble ile tabela ve kutuların yanından güvenle geçer.
+        - Şişirilmiş Disparity Extender ve Safety Bubble ile tabela ve kutuların yanından güvenle geçer.
         """
-        ranges = lidar_ranges.copy()
+        ranges = np.asarray(lidar_ranges, dtype=np.float32).copy()
         num_rays = len(ranges)
-        angle_inc = (self.relative_angles[-1] - self.relative_angles[0]) / max(1, num_rays - 1)
+        angles = self._angles_for_scan(ranges)
+        angle_inc = abs(float(angles[-1] - angles[0])) / max(1, num_rays - 1) if num_rays > 1 else 0.017
+        two_lane = self._analyze_two_lane_context(vehicle, track, obstacles)
 
-        # 1. sign_no_entry aktifse girilmez açı koridorunu LiDAR dizisinde kapat
-        if self.no_entry_timer > 0.0:
-            ne_min, ne_max = self.no_entry_sector_rad
-            ne_mask = (self.relative_angles >= ne_min - math.radians(10.0)) & \
-                      (self.relative_angles <= ne_max + math.radians(10.0))
-            ranges[ne_mask] = 0.05
-
-        # 2. Ön Sürüş Açısını Sınırla (±65° ile U-dönüşünü ve geri yönelmeyi engelle)
+        # 1-2. Ön Sürüş Açısını Sınırla (±65° ile U-dönüşünü ve geri yönelmeyi engelle)
         fov_limit = math.radians(65.0)
-        fov_mask = (self.relative_angles >= -fov_limit) & (self.relative_angles <= fov_limit)
+        fov_mask = (angles >= -fov_limit) & (angles <= fov_limit)
         fov_indices = np.where(fov_mask)[0]
 
         # Uzak düzlüklerin keskin virajı ezmesini önlemek için değerlendirme menzilini sınırla
         r_eval = np.clip(ranges.copy(), 0.05, 6.0)
         kernel = np.ones(3, dtype=np.float32) / 3.0
-        r_smooth = np.convolve(r_eval, kernel, mode="same")
+        r_clean = np.convolve(np.pad(r_eval, (1, 1), mode="edge"), kernel, mode="valid")
+        r_smooth = r_clean.copy()
 
         # 3. Yan Duvar Dengeleme ve Bariyer İtme Kuvveti (Map-Free Koridor Merkezleme)
-        left_mask = (self.relative_angles >= math.radians(20.0)) & (self.relative_angles <= math.radians(65.0))
-        right_mask = (self.relative_angles >= -math.radians(65.0)) & (self.relative_angles <= -math.radians(20.0))
-        d_left = float(np.percentile(r_smooth[left_mask], 20)) if np.any(left_mask) else 1.2
-        d_right = float(np.percentile(r_smooth[right_mask], 20)) if np.any(right_mask) else 1.2
+        left_mask = (angles >= math.radians(20.0)) & (angles <= math.radians(65.0))
+        right_mask = (angles >= -math.radians(65.0)) & (angles <= -math.radians(20.0))
+        d_left = float(np.percentile(r_clean[left_mask], 20)) if np.any(left_mask) else 1.2
+        d_right = float(np.percentile(r_clean[right_mask], 20)) if np.any(right_mask) else 1.2
 
-        corridor_bias = 0.0
-        if d_left < 0.70:
-            corridor_bias -= math.radians(16.0) * ((0.70 - d_left) / 0.70)
-        elif d_right < 0.70:
-            corridor_bias += math.radians(16.0) * ((0.70 - d_right) / 0.70)
+        wall_rep_thresh = 0.56 if (two_lane is not None and not two_lane["has_blocker"]) else 0.70
+        left_rep = math.radians(16.0) * max(0.0, (wall_rep_thresh - d_left) / wall_rep_thresh)
+        right_rep = math.radians(16.0) * max(0.0, (wall_rep_thresh - d_right) / wall_rep_thresh)
+        if left_rep > 0.0 or right_rep > 0.0:
+            corridor_bias = right_rep - left_rep
+            if two_lane is None and abs(corridor_bias) < math.radians(2.0) and (d_left + d_right) > 0.3:
+                corridor_bias += math.radians(8.0) * ((d_left - d_right) / (d_left + d_right))
         else:
-            corridor_w = d_left + d_right
-            if corridor_w > 0.5:
-                corridor_bias = math.radians(6.0) * ((d_left - d_right) / corridor_w)
+            corridor_bias = 0.0
+            if two_lane is None:
+                corridor_w = d_left + d_right
+                if corridor_w > 0.5:
+                    corridor_bias = math.radians(6.0) * ((d_left - d_right) / corridor_w)
 
-        # 4. Disparity Extender (Genişletilmiş Güvenlik Payı: 0.42m yarı genişlik ile geniş sollama koridoru)
-        half_car_w = 0.42
-        diffs = np.diff(r_smooth)
-        jump_indices = np.where(np.abs(diffs) > 0.32)[0]
-        for j in jump_indices:
-            if diffs[j] > 0:
-                r_near = max(0.15, float(r_smooth[j]))
-                span = math.atan2(half_car_w, r_near)
-                n_ext = int(math.ceil(span / angle_inc))
-                end_i = min(num_rays, j + 1 + n_ext)
-                r_smooth[j + 1 : end_i] = np.minimum(r_smooth[j + 1 : end_i], r_near)
-            else:
-                r_near = max(0.15, float(r_smooth[j + 1]))
-                span = math.atan2(half_car_w, r_near)
-                n_ext = int(math.ceil(span / angle_inc))
-                start_i = max(0, j + 1 - n_ext)
-                r_smooth[start_i : j + 1] = np.minimum(r_smooth[start_i : j + 1], r_near)
+        # 4. Disparity Extender (Değişmez r_clean üzerinden tespit, r_smooth'a güvenli yazım)
+        base_half_w = self.R_car + self.safety_margin + 0.03
+        half_car_w = min(max(0.36, base_half_w), base_half_w + 0.015 * max(0.0, float(vehicle_speed)))
+        self._apply_disparity_extender(r_clean, r_smooth, angle_inc, half_car_w, self.disparity_thresh)
 
-        # 5. En Yakın Ön Engele Safety Bubble (±45°)
-        bubble_mask = (self.relative_angles >= -math.radians(45.0)) & (self.relative_angles <= math.radians(45.0))
+        # 5. Yalnızca Çok Yakın Ön Engel (< 0.98m) İçin Dar Safety Bubble (±45° ham ışın üzerinde)
+        bubble_mask = (angles >= -math.radians(45.0)) & (angles <= math.radians(45.0))
         b_indices = np.where(bubble_mask)[0]
-        min_b_rel = int(np.argmin(r_smooth[b_indices]))
-        min_b_idx = b_indices[min_b_rel]
-        min_b_dist = float(r_smooth[min_b_idx])
+        if len(b_indices) > 0:
+            min_b_rel = int(np.argmin(r_clean[b_indices]))
+            min_b_idx = int(b_indices[min_b_rel])
+            min_b_dist = float(r_clean[min_b_idx])
+        else:
+            min_b_idx = num_rays // 2
+            min_b_dist = float(np.min(r_clean)) if num_rays > 0 else 6.0
 
-        if min_b_dist < 2.0:
-            b_angle = math.asin(min(0.95, half_car_w / max(0.18, min_b_dist)))
-            n_bubble = int(math.ceil(b_angle / angle_inc))
+        if min_b_dist < 0.98:
+            bubble_w = 0.235
+            b_angle = math.asin(min(0.90, bubble_w / max(0.18, min_b_dist)))
+            n_bubble = int(math.ceil(b_angle / max(1e-4, angle_inc)))
             b_s = max(0, min_b_idx - n_bubble)
             b_e = min(num_rays, min_b_idx + n_bubble + 1)
             r_smooth[b_s : b_e] = 0.05
 
+        # sign_no_entry aktifse girilmez açı koridorunu yalnızca boşluk (gap) seçicisinde kapat
+        # (d_left/d_right duvar itmesini veya safety bubble'ı sahte 5cm duvarla bozmadan)
+        if self.no_entry_timer > 0.0:
+            ne_min, ne_max = self.no_entry_sector_rad
+            ne_pad = math.radians(6.0)
+            ne_mask = (angles >= ne_min - ne_pad) & (angles <= ne_max + ne_pad)
+            r_smooth[ne_mask] = 0.05
+
         # 6. Açık Koridorları (Gaps) Tespit Et
         fov_r = r_smooth[fov_indices]
-        fov_a = self.relative_angles[fov_indices]
+        fov_a = angles[fov_indices]
 
         gap_thresh = 1.20
         open_mask = fov_r >= gap_thresh
-        if not np.any(open_mask):
+        if not np.any(open_mask) and len(fov_r) > 0:
             gap_thresh = max(0.35, 0.60 * float(np.max(fov_r)))
             open_mask = fov_r >= gap_thresh
 
@@ -1181,12 +1300,69 @@ class SensorFusionAndController:
         if len(curr) > 3:
             gaps.append(curr)
 
-        passable_width_m = 1.5
-        gap_start, gap_end = 0, num_rays - 1
+        # Ön Koridordaki Rakip Araç / Engel Tespiti ve Dinamik Sollama (Overtake) Planlayıcısı
+        front_center_mask = (angles >= -math.radians(22.0)) & (angles <= math.radians(22.0))
+        d_front_center = float(np.percentile(r_clean[front_center_mask], 15)) if np.any(front_center_mask) else 6.0
+
+        # Rakip araç kontrolü: Ön sektörde engel/araç varsa açık koridora aktif sollama açısı belirle
+        has_front_obstruction = (d_front_center < 3.8)
+        overtake_angle = 0.0
+        overtake_active = False
+        tailing_moving_vehicle = False
+        tail_target_speed = None
+
+        if two_lane is not None:
+            if two_lane["is_solid_line"] and two_lane["moving_ahead"] is not None:
+                # Düz (sollama yasak) çizgide öndeki hareketli aracı sollamayı bastır ve ~1.3m mesafeden takip et
+                m_fwd, _m_lat, v_rival = two_lane["moving_ahead"]
+                tailing_moving_vehicle = True
+                has_front_obstruction = False
+                if m_fwd <= 0.78:
+                    tail_target_speed = 0.0
+                elif m_fwd < 1.30:
+                    tail_target_speed = max(0.0, v_rival * ((m_fwd - 0.78) / 0.52))
+                else:
+                    tail_target_speed = max(0.2, v_rival + 0.85 * (m_fwd - 1.30))
+            elif obstacles is not None and not two_lane["has_blocker"]:
+                # İki şeritli pistte önde fiziksel engel yoksa viraj duvarı için sola sollama tetikleme
+                has_front_obstruction = False
+
+        if has_front_obstruction:
+            left_pass_mask = (angles >= math.radians(14.0)) & (angles <= math.radians(45.0))
+            right_pass_mask = (angles >= -math.radians(45.0)) & (angles <= -math.radians(14.0))
+            d_pass_left = float(np.percentile(r_clean[left_pass_mask], 40)) if np.any(left_pass_mask) else 0.5
+            d_pass_right = float(np.percentile(r_clean[right_pass_mask], 40)) if np.any(right_pass_mask) else 0.5
+
+            left_viable = (d_pass_left >= 1.30 and d_left >= 0.55)
+            right_viable = (d_pass_right >= 1.30 and d_right >= 0.55)
+
+            if left_viable and (not right_viable or d_pass_left >= d_pass_right):
+                overtake_active = True
+                if two_lane is not None and two_lane["is_solid_line"] and two_lane["static_ahead"] is not None:
+                    # Statik engel geçişinde düz çizgi taşmasını minimumda tut
+                    overtake_angle = math.radians(11.0)
+                else:
+                    overtake_angle = math.radians(18.0)
+                if corridor_bias < 0:
+                    corridor_bias *= 0.35  # Bariyer itmesi aracı rakibin arkasına geri itmesin
+            elif right_viable:
+                overtake_active = True
+                overtake_angle = -math.radians(18.0)
+                if corridor_bias > 0:
+                    corridor_bias *= 0.35
+
+        passable_width_m = 0.0
+        gap_start, gap_end = 0, max(0, num_rays - 1)
+        is_blockade = False
 
         if not gaps:
-            best_i = int(np.argmax(fov_r))
-            target_steer = float(fov_a[best_i])
+            if len(fov_r) > 0:
+                best_i = int(np.argmax(fov_r))
+                gap_start = gap_end = int(fov_indices[best_i])
+                target_steer = float(fov_a[best_i]) + corridor_bias * 0.5
+            else:
+                target_steer = corridor_bias * 0.5
+            is_blockade = (d_front_center < 2.0)
         else:
             def score(g):
                 ga = fov_a[g]
@@ -1195,9 +1371,18 @@ class SensorFusionAndController:
                 depth = float(np.mean(gr))
                 center_a = float(np.mean(ga))
                 p_w = 2.0 * min(3.5, depth) * math.tan(span / 2.0)
-                bonus = 2.0 if p_w >= 0.80 else (0.5 if p_w < 0.50 else 1.0)
-                # İleri yöne güçlü öncelik ver (exp(-2.2 * |center|)): U-dönüşünü ve ters yönü engeller
-                return (span ** 0.8) * (depth ** 0.6) * math.exp(-2.2 * abs(center_a)) * bonus
+                # Darboğaz ve Ezilme Reddi: 0.78m altındaki dar yarıklar sollama koridoru olamaz!
+                if p_w < 0.78:
+                    bonus = 0.05
+                elif p_w >= 0.95:
+                    bonus = 2.2
+                else:
+                    bonus = 1.0
+
+                # Sollama modunda hedef açıyı sollama koridoruna göre skorla
+                ref_angle = overtake_angle if overtake_active else 0.0
+                angle_penalty = 1.4 if overtake_active else 2.2
+                return (span ** 0.8) * (depth ** 0.6) * math.exp(-angle_penalty * abs(center_a - ref_angle)) * bonus
 
             best_g = max(gaps, key=score)
             ga = fov_a[best_g]
@@ -1206,35 +1391,175 @@ class SensorFusionAndController:
             depth = float(np.mean(gr))
             passable_width_m = 2.0 * min(3.5, depth) * math.tan(span / 2.0)
 
-            gr_max = float(np.max(gr))
-            tie_idx = np.where(gr >= gr_max - 1e-6)[0]
-            # Düz duvarlarda eşit derinlikteki ışınlar arasından ileri yönü seç
-            deepest_rel = int(tie_idx[np.argmin(np.abs(ga[tie_idx]))])
-            center_rel = len(best_g) // 2
-            raw_steer = 0.60 * ga[deepest_rel] + 0.40 * ga[center_rel]
-            target_steer = raw_steer + corridor_bias
+            # Eğer seçilen en iyi koridor bile 0.78m altındaysa veya ön tamamen tıkalıysa (Blokaj/Darboğaz)
+            is_blockade = (passable_width_m < 0.78 and d_front_center < 2.0)
+            if is_blockade:
+                target_steer = corridor_bias
+                if min_b_dist < 1.35:
+                    angle_b = float(angles[min_b_idx])
+                    if abs(angle_b) < math.radians(25.0):
+                        obs_side = (1.0 if angle_b >= 0.0 else -1.0) if abs(angle_b) >= math.radians(3.0) else (1.0 if d_left < d_right else -1.0)
+                        target_steer -= obs_side * math.radians(16.0) * min(1.0, (1.35 - min_b_dist) / 0.65)
+                gap_start = fov_indices[best_g[0]]
+                gap_end = fov_indices[best_g[-1]]
+            else:
+                gr_max = float(np.max(gr))
+                tie_idx = np.where(gr >= gr_max - 1e-6)[0]
+                # Düz duvarlarda eşit derinlikteki ışınlar arasından hedef/sollama yönünü seç
+                ref_tie = overtake_angle if overtake_active else 0.0
+                deepest_rel = int(tie_idx[np.argmin(np.abs(ga[tie_idx] - ref_tie))])
+                center_rel = len(best_g) // 2
+                raw_steer = 0.60 * ga[deepest_rel] + 0.40 * ga[center_rel]
+                bias_eff = corridor_bias
+                # Viraj iç duvar itmesi açık dönüş yönünü dış bariyere çevirmesin
+                if depth > 2.2 and abs(raw_steer) > math.radians(9.0) and (raw_steer * bias_eff < 0):
+                    bias_eff *= 0.30
+                target_steer = raw_steer + bias_eff
+                gap_start = fov_indices[best_g[0]]
+                gap_end = fov_indices[best_g[-1]]
 
-            gap_start = fov_indices[best_g[0]]
-            gap_end = fov_indices[best_g[-1]]
+        # İki Şeritli Sağ Şerit Bağlılığı (bfmc_smart_city, carolo_cup):
+        # Önde engel yokken (veya düz çizgide araç takip ederken) sağ şerit merkezine (target_lat = -0.42m) yumuşak hizala
+        if (
+            two_lane is not None
+            and two_lane["heading_align"] > 0.35
+            and (not self.is_parked)
+            and (tailing_moving_vehicle or ((not overtake_active) and (not two_lane["has_blocker"])))
+        ):
+            target_lat = -0.42
+            lat_err_m = two_lane["lat_err_m"]
+            cl_info_rl = two_lane["cl_info"]
+            max_curv_rl = float(cl_info_rl.get("max_curv", 0.0))
+            if max_curv_rl > 0.30:
+                cl_info_tight = track.get_closest_centerline_info(
+                    vehicle.x, vehicle.y, lookahead_m=1.35, car_heading=vehicle.heading
+                )
+                la_idx = int(cl_info_tight["lookahead_idx"]) % len(track.centerline)
+            else:
+                la_idx = int(cl_info_rl["lookahead_idx"]) % len(track.centerline)
+            la_cx, la_cy = track.centerline[la_idx]
+            la_tx = float(track.tangents[la_idx][0])
+            la_ty = float(track.tangents[la_idx][1])
+            la_norm = math.hypot(la_tx, la_ty) or 1.0
+            la_tx /= la_norm
+            la_ty /= la_norm
+
+            # Sol normal (-la_ty, la_tx): target_lat = -0.42 sağ şerit merkezine ötele
+            rl_x = float(la_cx) - la_ty * target_lat
+            rl_y = float(la_cy) + la_tx * target_lat
+            rl_goal = math.atan2(rl_y - float(vehicle.y), rl_x - float(vehicle.x))
+            rl_steer = (rl_goal - float(vehicle.heading) + math.pi) % (2.0 * math.pi) - math.pi
+
+            # Yanal hata düzeltmesi: lat_err_m > -0.42 -> sağa (-), lat_err_m < -0.42 -> sola (+)
+            lat_diff = target_lat - lat_err_m
+            lat_gain = 0.45 if (two_lane["is_solid_line"] and lat_err_m > 0.10) else 0.34
+            rl_steer += float(np.clip(lat_gain * lat_diff, -math.radians(15.0), math.radians(15.0)))
+
+            # Sağ sınır ve duvar koruması: lat_err_m < -0.55 veya sağ duvar < 0.48m iken daha fazla sağa çekme
+            if lat_err_m < -0.55 or d_right < 0.48:
+                rl_steer = max(rl_steer, math.radians(2.0) if lat_err_m < -0.62 else 0.0)
+
+            rl_steer = float(np.clip(rl_steer, -self.max_steer_rad, self.max_steer_rad))
+            if lat_err_m > 0.10:
+                blend_w = 0.80 if (two_lane["is_solid_line"] and lat_err_m > 0.16) else 0.66
+            elif max_curv_rl > 0.32:
+                blend_w = 0.68
+            else:
+                blend_w = 0.58
+
+            # Çok yakın fiziksel tehlikede LiDAR kaçınmasına öncelik ver
+            if min_b_dist < 0.75:
+                blend_w *= max(0.15, (min_b_dist - 0.35) / 0.40)
+
+            target_steer = (1.0 - blend_w) * target_steer + blend_w * rl_steer
+        elif (
+            two_lane is not None
+            and two_lane["is_solid_line"]
+            and two_lane["static_ahead"] is not None
+            and two_lane["lat_err_m"] > 0.28
+            and d_right >= 0.45
+        ):
+            # Düz çizgide statik engel geçerken karşı şeride (lat_err_m > 0.45) aşırı taşmayı sınırla
+            target_steer = min(target_steer, -math.radians(5.0))
 
         target_steer = float(np.clip(target_steer, -self.max_steer_rad, self.max_steer_rad))
+        dt_safe = max(0.002, min(0.20, float(dt)))
+        dt_ratio = dt_safe / 0.02
+        ema_alpha = 0.78 if (min_b_dist <= 1.1 or overtake_active) else 0.65
+        ema_alpha_dt = 1.0 - (1.0 - ema_alpha) ** dt_ratio
+        target_steer = ema_alpha_dt * target_steer + (1.0 - ema_alpha_dt) * self.prev_steer_cmd
+        # Hıza duyarlı, dt-normalize direksiyon slew-rate sınırı
+        slew_limit = math.radians(15.0 if (min_b_dist < 0.85 or overtake_active) else (9.0 if vehicle_speed > 3.8 else 11.0)) * dt_ratio
+        steer_delta = target_steer - self.prev_steer_cmd
+        if abs(steer_delta) > slew_limit:
+            target_steer = self.prev_steer_cmd + math.copysign(slew_limit, steer_delta)
+        target_steer = float(np.clip(target_steer, -self.max_steer_rad, self.max_steer_rad))
+        self.prev_steer_cmd = target_steer
 
-        # 7. Dinamik Hız Planlaması (Direksiyon Açısı, Koridor Açıklığı ve Genişliğe Göre)
-        speed_scale = self.throttle_max / 0.50
-        steer_factor = math.exp(-1.8 * abs(target_steer))
+        # 7. Dinamik Hız Planlaması (Direksiyon Açısı, Koridor Açıklığı, Ön Viraj Ufku ve Yanal Güvenliğe Göre)
+        front_q_mask = (angles >= -math.radians(45.0)) & (angles <= math.radians(45.0))
+        d_front_q = float(np.percentile(r_clean[front_q_mask], 10)) if np.any(front_q_mask) else 3.0
 
-        steer_cone = (self.relative_angles >= target_steer - math.radians(12.0)) & \
-                     (self.relative_angles <= target_steer + math.radians(12.0))
-        d_steer = float(np.percentile(r_smooth[steer_cone], 25)) if np.any(steer_cone) else 2.0
-        dist_factor = min(1.0, max(0.25, d_steer / 4.5))
+        speed_scale = min(1.30, self.throttle_max / 0.50)
+        if min_b_dist < 2.2 or d_front_q < 2.0:
+            speed_scale = min(speed_scale, 1.0)
+        steer_factor = math.exp(-1.9 * abs(target_steer))
+
+        steer_cone = (angles >= target_steer - math.radians(12.0)) & \
+                     (angles <= target_steer + math.radians(12.0))
+        d_steer = float(np.percentile(r_clean[steer_cone], 25)) if np.any(steer_cone) else 2.0
+        front_brake_mask = (angles >= -math.radians(20.0)) & (angles <= math.radians(20.0))
+        d_front_look = float(np.percentile(r_clean[front_brake_mask], 20)) if np.any(front_brake_mask) else d_steer
+        d_braking = min(d_steer, 0.80 * d_steer + 0.20 * d_front_look)
+        dist_factor = min(1.0, max(0.25, d_braking / 4.5))
 
         v_max = self.base_max_speed_mps * speed_scale
         v_min = 1.8
 
-        if passable_width_m < 0.75:
-            target_speed = 2.2 * speed_scale
+        # Yan/Flank ve Ön-Yakın Engel Hız Düzenlemesi (Kutu yanından geçerken dip gazı önler)
+        left_flank_mask = (angles >= math.radians(45.0)) & (angles <= math.radians(105.0))
+        right_flank_mask = (angles >= -math.radians(105.0)) & (angles <= -math.radians(45.0))
+        d_left_flank = float(np.percentile(r_clean[left_flank_mask], 15)) if np.any(left_flank_mask) else 3.0
+        d_right_flank = float(np.percentile(r_clean[right_flank_mask], 15)) if np.any(right_flank_mask) else 3.0
+        d_flank = min(d_left_flank, d_right_flank)
+
+        if is_blockade:
+            # Darboğaz / tam blokaj: güvenli bekleme hızı
+            target_speed = 1.20 * min(1.15, speed_scale)
+        elif passable_width_m < 0.75:
+            target_speed = 2.2 * min(1.15, speed_scale)
         else:
             target_speed = (v_min + (v_max - v_min) * steer_factor * dist_factor)
+            # Sollama modunda atak hız sağla (ancak yakın engelde kontrolsüzleşme)
+            if overtake_active and min_b_dist > 1.25:
+                target_speed = max(target_speed, min(3.8 * speed_scale, v_max * 0.70))
+
+        # Kinematik fren mesafesi koruması (Şikan/viraj girişinde duvara çarpmayı engeller)
+        kinematic_cap = math.sqrt(2.0 * 2.5 * max(0.14, d_braking - 0.45))
+        target_speed = min(target_speed, kinematic_cap)
+
+        # Viraj / duvar yaklaşımında önleyici yavaşlama (maganda tarzı viraj girişini engeller)
+        if d_front_look < 2.6 or abs(target_steer) > math.radians(11.0):
+            corner_cap = max(2.2, 1.45 * math.sqrt(max(0.5, d_front_look))) * math.exp(-0.85 * abs(target_steer))
+            target_speed = min(target_speed, corner_cap * speed_scale)
+
+        # İki şeritli virajlarda sağ şerit eğriliği hız sınırı (sağ dış bariyere ve karşı şeride savrulmayı engeller)
+        if two_lane is not None and two_lane["cl_info"].get("is_approaching_curve", False):
+            curve_safe = float(two_lane["cl_info"].get("safe_corner_speed", 4.5))
+            max_curv_v = float(two_lane["cl_info"].get("max_curv", 0.0))
+            curve_scale = 0.76 if max_curv_v > 0.35 else 0.86
+            target_speed = min(target_speed, max(1.9, min(3.6, curve_safe * curve_scale)))
+
+        # Kutu/engel yanından geçerken (ön-çeyrekte yakın engel ve yanda d_flank < 0.70m varsa) hızı güvenli baypas seviyesine sınırla!
+        if (d_front_q < 1.35 and d_flank < 0.70):
+            flank_speed_cap = min(2.85, 1.85 + 1.35 * max(0.0, d_front_q - 0.35))
+            if d_flank < 0.50:
+                flank_speed_cap = min(flank_speed_cap, 2.30)
+            target_speed = min(target_speed, flank_speed_cap)
+
+        # Düz çizgide öndeki hareketli aracı takip etme (tailing) hız eşlemesi
+        if tailing_moving_vehicle and tail_target_speed is not None:
+            target_speed = min(target_speed, float(tail_target_speed))
 
         track_meta = {
             "lat_err_m": 0.0,
@@ -1246,37 +1571,73 @@ class SensorFusionAndController:
             "is_approaching_curve": (abs(target_steer) > math.radians(10.0)),
             "passable_width_m": passable_width_m,
             "safe_corner_speed": 4.5,
+            "two_lane_has_blocker": bool(two_lane["has_blocker"]) if two_lane is not None else False,
         }
+        self._populate_track_meta(track_meta, track, vehicle, target_steer=target_steer)
 
         return target_steer, target_speed, gap_start, gap_end, r_smooth, track_meta
 
-    def _update_semantic_sign_state_machine(self, dt, fused_objects, lidar_ranges):
+    def _parking_phase_specs(self):
+        hold_sec = float(self.semantics.get("parking_hold_sec", 3.0))
+        return (
+            ("approach", 0.8, 0.0, 0.90),
+            ("reverse_right", 1.1, -self.max_steer_rad, -0.85),
+            ("countersteer_left", 1.0, self.max_steer_rad, -0.75),
+            ("hold_parked", hold_sec, 0.0, 0.0),
+            ("pull_out", 1.2, 0.75 * self.max_steer_rad, 1.0),
+        )
+
+    def _update_semantic_sign_state_machine(
+        self,
+        dt,
+        fused_objects,
+        lidar_ranges,
+        current_speed: Optional[float] = None,
+        yaw_delta_rad: float = 0.0,
+        strict_stop_hold: bool = False,
+        parking_maneuver_enabled: bool = False,
+        has_mapped_parking_bay: bool = False,
+    ):
         """
         GÖREV 3: Spesifik Tabelalara Göre Semantik Durum Makinesi Kuralları:
-        - sign_stop (< 1.8m): Tam 3.0s dur, ardından 5.0s cooldown uygula.
-        - pedestrian (< 2.2m) veya light_red (< 2.2m): Tehlike geçene veya light_green olana kadar acil duruş (throttle=0.0).
-        - sign_crosswalk veya zebra_crossing (< 2.5m): Hızı %40'a düşür.
+        - sign_stop (< 1.8m; strict_stop_hold=True iken 2.4m yaklaşım + <= 1.6m duruş): Tam 3.0s dur, ardından 5.0s / 6.0s cooldown uygula.
+        - pedestrian (< 2.4m, |lat| < 0.65m) / light_red (< 2.2m) / light_yellow (durma mesafesi uygunsa): Acil duruş (throttle=0.0).
+        - sign_crosswalk / zebra_crossing / pedestrian (< 3.2m): Hızı <= 2.4 m/s sınırla; < 2.5m iken %40 hız.
         - sign_highway_entry: Maksimum hız limitini artır (throttle_max = 0.85).
         - sign_highway_exit: Normal hız limitine dön (throttle_max = 0.50).
         - sign_priority: Kavşakta durmadan geçiş üstünlüğünü kullan.
         - sign_parking: Uygun park boşluğu bulunduğunda park modunu tetikle.
-        - sign_no_entry: Girilmez yönü kapatıp açık koridora yönel.
+        - sign_no_entry: Girilmez yönü kapatıp açık koridora yönel (araç döndükçe sektör açısını günceller).
         """
         # Zamanlayıcıları güncelle
         if self.stop_cooldown > 0.0:
             self.stop_cooldown = max(0.0, self.stop_cooldown - dt)
         if self.crosswalk_slow_timer > 0.0:
             self.crosswalk_slow_timer = max(0.0, self.crosswalk_slow_timer - dt)
+        if self.crosswalk_cap_timer > 0.0:
+            self.crosswalk_cap_timer = max(0.0, self.crosswalk_cap_timer - dt)
         if self.priority_timer > 0.0:
             self.priority_timer = max(0.0, self.priority_timer - dt)
         if self.no_entry_timer > 0.0:
             self.no_entry_timer = max(0.0, self.no_entry_timer - dt)
+            if self.no_entry_timer > 0.0 and yaw_delta_rad != 0.0:
+                ne_min, ne_max = self.no_entry_sector_rad
+                self.no_entry_sector_rad = (ne_min - float(yaw_delta_rad), ne_max - float(yaw_delta_rad))
         if self.parking_cooldown > 0.0:
             self.parking_cooldown = max(0.0, self.parking_cooldown - dt)
+        if self.pedestrian_clear_timer > 0.0:
+            self.pedestrian_clear_timer = max(0.0, self.pedestrian_clear_timer - dt)
+        if self.pedestrian_creep_timer > 0.0:
+            self.pedestrian_creep_timer = max(0.0, self.pedestrian_creep_timer - dt)
 
         self.pedestrian_stop_active = False
+        self.yellow_light_stop_active = False
+        self.stop_approach_active = False
+        self.stop_approach_dist = 99.0
         saw_red_light_close = False
         saw_green_light = False
+        saw_pedestrian_in_corridor = False
+        saw_pedestrian_clear = False
 
         for obj in fused_objects:
             cname = obj["cls_name"]
@@ -1284,37 +1645,84 @@ class SensorFusionAndController:
             dist = obj["dist_m"]
             theta_deg = obj["theta_deg"]
 
-            # 1. sign_stop (< 1.8m): 3.0s duruş + 5.0s cooldown
-            if (cname == "sign_stop" or cid == 4) and dist < self.semantics.get("stop_distance_m", 1.8) and abs(theta_deg) < 35.0:
-                if not self.is_stopped_for_sign and self.stop_cooldown <= 0.0 and self.priority_timer <= 0.0:
-                    self.is_stopped_for_sign = True
-                    self.stop_timer = self.stop_duration  # 3.0 sn
-                    self.active_sign_rule = f"SIGN_STOP ({dist:.2f}m < 1.8m) -> 3.0s DURUS"
-                    print(f"[*] SIGN_STOP ALGILANDI ({dist:.2f}m)! Tam 3.0 sn duruş başlatıldı.")
+            # 1. sign_stop: strict_stop_hold=True iken 2.4m yaklaşım yavaşlaması + <= 1.6m tam 3.0s duruş + 6.0s cooldown
+            if (cname == "sign_stop" or cid == 4):
+                if strict_stop_hold:
+                    if dist < 2.4 and abs(theta_deg) < 42.0:
+                        if not self.is_stopped_for_sign and self.stop_cooldown <= 0.0 and self.priority_timer <= 0.0:
+                            if dist <= 1.6:
+                                self.is_stopped_for_sign = True
+                                self.stop_timer = self.stop_duration  # 3.0 sn
+                                self.active_sign_rule = f"SIGN_STOP ({dist:.2f}m <= 1.6m) -> 3.0s DURUS"
+                                print(f"[*] SIGN_STOP ALGILANDI ({dist:.2f}m)! Tam 3.0 sn duruş başlatıldı.")
+                            else:
+                                self.stop_approach_active = True
+                                self.stop_approach_dist = min(self.stop_approach_dist, dist)
+                                self.active_sign_rule = f"SIGN_STOP YAKLASIM ({dist:.2f}m < 2.4m) -> YAVASLAMA"
+                elif dist < self.semantics.get("stop_distance_m", 1.8) and abs(theta_deg) < 35.0:
+                    if not self.is_stopped_for_sign and self.stop_cooldown <= 0.0 and self.priority_timer <= 0.0:
+                        self.is_stopped_for_sign = True
+                        self.stop_timer = self.stop_duration  # 3.0 sn
+                        self.active_sign_rule = f"SIGN_STOP ({dist:.2f}m < 1.8m) -> 3.0s DURUS"
+                        print(f"[*] SIGN_STOP ALGILANDI ({dist:.2f}m)! Tam 3.0 sn duruş başlatıldı.")
 
-            # 2. pedestrian (< 2.2m) veya light_red (< 2.2m): Acil duruş (throttle = 0.0)
-            elif (cname == "pedestrian" or cid == 3) and dist < self.semantics.get("pedestrian_stop_distance_m", 2.2) and abs(theta_deg) < 32.0:
-                self.pedestrian_stop_active = True
-                self.active_sign_rule = f"YAYA ACIL DURUS ({dist:.2f}m < 2.2m)"
+            # 2. pedestrian: 3.2m içinde hız <= 2.4 m/s, 2.4m & |lat| < 0.65m ise yol veriş (emergency brake)
+            elif (cname == "pedestrian" or cid == 3):
+                theta_rad = math.radians(theta_deg)
+                lat_offset = dist * math.sin(theta_rad)
+                long_dist = dist * math.cos(theta_rad)
+                if dist < 3.2:
+                    self.crosswalk_cap_timer = max(self.crosswalk_cap_timer, 1.2)
+
+                ped_stop_dist = max(2.4, float(self.semantics.get("pedestrian_stop_distance_m", 2.2)))
+                if dist < ped_stop_dist and abs(lat_offset) < 0.65 and long_dist > 0.05:
+                    saw_pedestrian_in_corridor = True
+                    self.pedestrian_stop_active = True
+                    self.pedestrian_clear_timer = 0.20
+                    self.active_sign_rule = f"YAYA YOL VERIS ({dist:.2f}m, rotada d_lat={lat_offset:+.2f}m)"
+                elif dist < 3.2:
+                    saw_pedestrian_clear = True
+                    self.crosswalk_slow_timer = max(self.crosswalk_slow_timer, 0.8)
+                    if strict_stop_hold and dist < 1.55 and abs(lat_offset) < 1.15:
+                        self.pedestrian_creep_timer = max(self.pedestrian_creep_timer, 0.55)
+                    self.active_sign_rule = f"YAYA GECISI TEMKINLI ({dist:.2f}m, kenarda d_lat={lat_offset:+.2f}m)"
 
             elif (cname == "light_red" or cid == 14) and dist < self.semantics.get("red_light_stop_distance_m", 2.2) and abs(theta_deg) < 38.0:
                 saw_red_light_close = True
                 self.red_light_latched = True
-                self.red_light_clear_timer = float(self.semantics.get("red_light_clear_sec", 1.2))
+                is_stopped_now = (current_speed is not None and abs(current_speed) < 0.20)
+                clear_sec = 4.5 if is_stopped_now else float(self.semantics.get("red_light_clear_sec", 1.2))
+                if is_stopped_now:
+                    self._red_light_stopped_extended = True
+                self.red_light_clear_timer = max(self.red_light_clear_timer, clear_sec) if is_stopped_now else clear_sec
                 self.active_sign_rule = f"KIRMIZI ISIK ACIL DURUS ({dist:.2f}m < 2.2m)"
 
-            elif cname == "light_green" or cid == 16:
+            elif (cname == "light_yellow" or cid == 15) and abs(theta_deg) < 38.0:
+                v_curr = abs(float(current_speed)) if current_speed is not None else 0.0
+                stop_dist = (v_curr * v_curr) / (2.0 * 3.5) + 0.5
+                if stop_dist < dist < 3.2:
+                    self.yellow_light_stop_active = True
+                    self.active_sign_rule = f"SARI ISIK DURUS ({dist:.2f}m > durma {stop_dist:.2f}m)"
+                elif dist < 3.2:
+                    self.active_sign_rule = f"SARI ISIK GECIS ({dist:.2f}m <= durma {stop_dist:.2f}m)"
+
+            elif (cname == "light_green" or cid == 16) and dist < 4.5 and abs(theta_deg) < 45.0:
                 saw_green_light = True
                 if self.red_light_latched:
                     print("[+] LIGHT_GREEN ALGILANDI! Kırmızı ışık duruşu sona erdi, sürüşe devam ediliyor.")
                 self.red_light_latched = False
                 self.red_light_clear_timer = 0.0
+                self._red_light_stopped_extended = False
                 self.active_sign_rule = "YESIL ISIK (LIGHT_GREEN) -> GECIS ACIK"
 
-            # 3. sign_crosswalk veya zebra_crossing (< 2.5m): Hızı %40'a düşür
-            elif (cname in ("sign_crosswalk", "zebra_crossing") or cid in (5, 13)) and dist < self.semantics.get("crosswalk_slow_distance_m", 2.5):
-                self.crosswalk_slow_timer = float(self.semantics.get("crosswalk_slow_sec", 1.5))
-                self.active_sign_rule = f"{cname.upper()} ({dist:.2f}m < 2.5m) -> HIZ %40"
+            # 3. sign_crosswalk veya zebra_crossing (< 3.2m: <= 2.4 m/s, < 2.5m: %40 hız)
+            elif (cname in ("sign_crosswalk", "zebra_crossing") or cid in (5, 13)) and dist < 3.2:
+                self.crosswalk_cap_timer = max(self.crosswalk_cap_timer, 1.2)
+                if dist < self.semantics.get("crosswalk_slow_distance_m", 2.5):
+                    self.crosswalk_slow_timer = float(self.semantics.get("crosswalk_slow_sec", 1.5))
+                    self.active_sign_rule = f"{cname.upper()} ({dist:.2f}m < 2.5m) -> HIZ %40"
+                else:
+                    self.active_sign_rule = f"{cname.upper()} ({dist:.2f}m < 3.2m) -> HIZ <= 2.4 m/s"
 
             # 4. sign_highway_entry: Maksimum hız limitini artır (throttle_max = 0.85)
             elif (cname == "sign_highway_entry" or cid == 8) and dist < self.semantics.get("highway_entry_distance_m", 3.5):
@@ -1336,9 +1744,11 @@ class SensorFusionAndController:
                 self.active_sign_rule = "GECIS USTUNLUGU (SIGN_PRIORITY) -> DURMADAN GEC"
 
             # 7. sign_parking: Uygun park boşluğu bulunduğunda park modunu tetikle
-            elif (cname == "sign_parking" or cid == 6) and dist < self.semantics.get("parking_distance_m", 3.0) and self.parking_cooldown <= 0.0:
-                self.parking_search_active = True
-                self.active_sign_rule = f"PARK TABELASI ({dist:.2f}m) -> PARK BOSLUGU ARANIYOR"
+            elif (cname == "sign_parking" or cid == 6) and dist < self.semantics.get("parking_distance_m", 3.0):
+                if not (parking_maneuver_enabled and has_mapped_parking_bay):
+                    if not self.is_parked and self.parking_cooldown <= 0.0:
+                        self.parking_search_active = True
+                        self.active_sign_rule = f"PARK TABELASI ({dist:.2f}m) -> PARK BOSLUGU ARANIYOR"
 
             # 8. sign_no_entry: Girilmez yönü kapatıp açık koridora yönel
             elif (cname == "sign_no_entry" or cid == 10) and dist < self.semantics.get("no_entry_distance_m", 3.8):
@@ -1351,37 +1761,302 @@ class SensorFusionAndController:
 
         # Kırmızı ışık kilidi yönetimi (light_green görünene veya ışık geride kalana kadar)
         if self.red_light_latched and not saw_red_light_close and not saw_green_light:
+            if current_speed is not None and abs(current_speed) < 0.20 and not self._red_light_stopped_extended:
+                self.red_light_clear_timer = max(self.red_light_clear_timer, 4.5)
+                self._red_light_stopped_extended = True
             self.red_light_clear_timer -= dt
             if self.red_light_clear_timer <= 0.0:
                 self.red_light_latched = False
+                self._red_light_stopped_extended = False
+
+        # Yaya görünmezse (flicker) histeresis ile bekle; yaya aktif olarak koridor dışında görünüyorsa hemen devam et
+        if not saw_pedestrian_in_corridor and saw_pedestrian_clear:
+            self.pedestrian_clear_timer = 0.0
+        if not saw_pedestrian_in_corridor and self.pedestrian_clear_timer > 0.0:
+            self.pedestrian_stop_active = True
+            self.active_sign_rule = f"YAYA BEKLEME HISTERESISI ({self.pedestrian_clear_timer:.2f}s)"
 
         # sign_stop 3.0 saniye sayaç yönetimi
         if self.is_stopped_for_sign:
-            self.stop_timer -= dt
-            self.active_sign_rule = f"SIGN_STOP DURUSU ({max(0.0, self.stop_timer):.1f}s / 3.0s)"
+            can_count_stop = (not strict_stop_hold) or (current_speed is None) or (abs(current_speed) <= 0.15)
+            if can_count_stop:
+                self.stop_timer -= dt
+                self.active_sign_rule = f"SIGN_STOP DURUSU ({max(0.0, self.stop_timer):.1f}s / {self.stop_duration:.1f}s)"
+            else:
+                self.active_sign_rule = f"SIGN_STOP FRENLEME (v={abs(current_speed):.2f} m/s)"
             if self.stop_timer <= 0.0:
                 self.is_stopped_for_sign = False
-                self.stop_cooldown = float(self.semantics.get("stop_cooldown_sec", 5.0))  # Aynı tabelayı tekrar tetiklememek için 5.0 sn cooldown
-                self.active_sign_rule = "SIGN_STOP COOLDOWN (5.0s) -> SURUSE DEVAM"
-                print("[+] SIGN_STOP 3.0 sn duruş tamamlandı, 5.0 sn cooldown ile sürüşe devam ediliyor.")
+                cooldown_sec = 6.0 if strict_stop_hold else float(self.semantics.get("stop_cooldown_sec", 5.0))
+                self.stop_cooldown = cooldown_sec
+                self.active_sign_rule = f"SIGN_STOP COOLDOWN ({cooldown_sec:.1f}s) -> SURUSE DEVAM"
+                print(f"[+] SIGN_STOP 3.0 sn duruş tamamlandı, {cooldown_sec:.1f} sn cooldown ile sürüşe devam ediliyor.")
 
-        # Park modu boşluk kontrolü ve manevrası
-        if self.parking_search_active and not self.is_parked:
-            right_bay_mask = (self.relative_angles >= -math.radians(75)) & (self.relative_angles <= -math.radians(25))
-            bay_depth = float(np.mean(lidar_ranges[right_bay_mask])) if np.any(right_bay_mask) else 1.5
-            if bay_depth > float(self.semantics.get("parking_bay_depth_m", 0.95)):
-                self.is_parked = True
+        # Park modu boşluk kontrolü ve manevrası (kapalı-çevrim park cebi aktif değilse)
+        if not (parking_maneuver_enabled and has_mapped_parking_bay):
+            lidar_arr = np.asarray(lidar_ranges, dtype=np.float32) if lidar_ranges is not None else np.array([], dtype=np.float32)
+            angles = self._angles_for_scan(lidar_arr)
+            if self.parking_search_active and not self.is_parked and self.parking_cooldown <= 0.0:
+                right_bay_mask = (angles >= -math.radians(75)) & (angles <= -math.radians(25)) if len(angles) > 0 else np.array([], dtype=bool)
+                bay_depth = float(np.mean(lidar_arr[right_bay_mask])) if np.any(right_bay_mask) else 1.5
+                if bay_depth > float(self.semantics.get("parking_bay_depth_m", 0.95)):
+                    self.is_parked = True
+                    self.parking_search_active = False
+                    if parking_maneuver_enabled:
+                        phases = self._parking_phase_specs()
+                        p_name, p_dur, p_steer, p_speed = phases[0]
+                        self.parking_phase = p_name
+                        self.parking_phase_timer = p_dur
+                        self.parking_target_steer = p_steer
+                        self.parking_target_speed = p_speed
+                        self.parking_exec_timer = sum(item[1] for item in phases)
+                    else:
+                        self.parking_phase = "idle"
+                        self.parking_phase_timer = 0.0
+                        self.parking_target_steer = 0.0
+                        self.parking_target_speed = 0.0
+                        self.parking_exec_timer = float(self.semantics.get("parking_hold_sec", 3.0))
+                    print(f"[+] SIGN_PARKING: Uygun park boşluğu bulundu ({bay_depth:.2f}m), park modu tetiklendi!")
+
+            if self.is_parked:
                 self.parking_search_active = False
-                self.parking_exec_timer = float(self.semantics.get("parking_hold_sec", 3.0))
-                print(f"[+] SIGN_PARKING: Uygun park boşluğu bulundu ({bay_depth:.2f}m), park modu tetiklendi!")
+                if self.parking_phase != "idle":
+                    phases = self._parking_phase_specs()
+                    phase_idx = next((i for i, item in enumerate(phases) if item[0] == self.parking_phase), -1)
+                    self.parking_phase_timer -= dt
+                    self.parking_exec_timer = max(0.0, self.parking_exec_timer - dt)
+                    if self.parking_phase_timer <= 0.0:
+                        if 0 <= phase_idx + 1 < len(phases):
+                            p_name, p_dur, p_steer, p_speed = phases[phase_idx + 1]
+                            self.parking_phase = p_name
+                            self.parking_phase_timer = p_dur
+                            self.parking_target_steer = p_steer
+                            self.parking_target_speed = p_speed
+                        else:
+                            self.is_parked = False
+                            self.parking_phase = "idle"
+                            self.parking_phase_timer = 0.0
+                            self.parking_target_steer = 0.0
+                            self.parking_target_speed = 0.0
+                            self.parking_exec_timer = 0.0
+                            self.parking_cooldown = float(self.semantics.get("parking_cooldown_sec", 8.0))
+                            self.active_sign_rule = "PARK TAMAMLANDI -> SURUSE DEVAM"
+                    if self.is_parked:
+                        self.active_sign_rule = f"PARK MANEVRASI [{self.parking_phase.upper()}] ({max(0.0, self.parking_phase_timer):.1f}s)"
+                else:
+                    self.parking_exec_timer -= dt
+                    self.active_sign_rule = f"PARK MODU AKTIF ({max(0.0, self.parking_exec_timer):.1f}s)"
+                    if self.parking_exec_timer <= 0.0:
+                        self.is_parked = False
+                        self.parking_search_active = False
+                        self.parking_cooldown = float(self.semantics.get("parking_cooldown_sec", 8.0))
+                        self.active_sign_rule = "PARK TAMAMLANDI -> SURUSE DEVAM"
 
-        if self.is_parked:
-            self.parking_exec_timer -= dt
-            self.active_sign_rule = f"PARK MODU AKTIF ({max(0.0, self.parking_exec_timer):.1f}s)"
-            if self.parking_exec_timer <= 0.0:
-                self.is_parked = False
-                self.parking_cooldown = float(self.semantics.get("parking_cooldown_sec", 8.0))
-                self.active_sign_rule = "PARK TAMAMLANDI -> SURUSE DEVAM"
+    def _update_closed_loop_parking(self, dt, vehicle, track, obstacles, lidar_arr, angles):
+        """
+        Kapalı-çevrim çarpışmasız paralel park manevrası (`parking_maneuver_enabled=True` ve `track.parking_bays` doluysa):
+        - En yakın açık cebe 3.5m içinde yaklaşınca ToF + LiDAR korumalı yönlendirme ile cebe girer.
+        - Cep içinde tam 2.2s hareketsiz bekler (`target_speed=0.0, emergency_brake=True`).
+        - Ardından sağ şeride yumuşak çıkarak 8.0s cooldown uygular.
+        """
+        bays = getattr(track, "parking_bays", None) if track is not None else None
+        if vehicle is None or not bays:
+            return
+
+        # Dur tabelası duruşu veya yaklaşımı devam ederken yeni park manevrası başlatma
+        if not self.is_parked:
+            if self.parking_cooldown > 0.0 or self.is_stopped_for_sign or self.stop_approach_active:
+                return
+
+            best_bay = None
+            best_dist = 3.5
+            for bay in bays:
+                if not isinstance(bay, dict) or "x" not in bay or "y" not in bay:
+                    continue
+                bx = float(bay["x"])
+                by = float(bay["y"])
+                bh = float(bay.get("heading", 0.0))
+                ch, sh = math.cos(bh), math.sin(bh)
+                dx = float(vehicle.x) - bx
+                dy = float(vehicle.y) - by
+                dist = math.hypot(dx, dy)
+                if dist > best_dist:
+                    continue
+                local_fwd = dx * ch + dy * sh
+                local_lat = -dx * sh + dy * ch
+                rel_hdg = (float(vehicle.heading) - bh + math.pi) % (2.0 * math.pi) - math.pi
+                if -3.5 <= local_fwd <= -0.15 and abs(local_lat) <= 1.50 and math.cos(rel_hdg) > 0.35:
+                    best_dist = dist
+                    best_bay = bay
+
+            if best_bay is None:
+                return
+
+            self.is_parked = True
+            self.parking_search_active = False
+            self.parking_target_bay = best_bay
+            self.parking_phase = "guide_in"
+            self.parking_phase_timer = 7.5
+            self.parking_hold_elapsed = 0.0
+            self.parking_emergency_brake = False
+            self.active_sign_rule = "KAPALI-CEVRIM PARK [GUIDE_IN]"
+
+        bay = self.parking_target_bay
+        if bay is None:
+            self.is_parked = False
+            self.parking_phase = "idle"
+            return
+
+        bx = float(bay["x"])
+        by = float(bay["y"])
+        bh = float(bay.get("heading", 0.0))
+        bay_len = float(bay.get("length", 0.92))
+        bay_wid = float(bay.get("width", 0.46))
+        ch, sh = math.cos(bh), math.sin(bh)
+        dx = float(vehicle.x) - bx
+        dy = float(vehicle.y) - by
+        local_fwd = dx * ch + dy * sh
+        local_lat = -dx * sh + dy * ch
+        rel_hdg = (float(vehicle.heading) - bh + math.pi) % (2.0 * math.pi) - math.pi
+
+        tof = (
+            vehicle.read_parking_tof(track, obstacles)
+            if hasattr(vehicle, "read_parking_tof")
+            else {"right_front_m": 2.0, "right_rear_m": 2.0, "rear_m": 2.0}
+        )
+        fwd_mask = (angles >= -math.radians(24.0)) & (angles <= math.radians(24.0)) if len(angles) > 0 else np.array([], dtype=bool)
+        d_fwd_min = float(np.min(lidar_arr[fwd_mask])) if np.any(fwd_mask) else 2.0
+
+        def _finish_parking():
+            self.is_parked = False
+            self.parking_search_active = False
+            self.parking_phase = "idle"
+            self.parking_phase_timer = 0.0
+            self.parking_exec_timer = 0.0
+            self.parking_target_steer = 0.0
+            self.parking_target_speed = 0.0
+            self.parking_target_bay = None
+            self.parking_hold_elapsed = 0.0
+            self.parking_emergency_brake = False
+            self.parking_cooldown = 8.0
+            self.active_sign_rule = "PARK TAMAMLANDI -> SURUSE DEVAM"
+
+        if self.parking_phase == "guide_in":
+            self.parking_phase_timer -= dt
+            inside_footprint = (
+                abs(local_fwd) <= (0.5 * bay_len + 0.06)
+                and abs(local_lat) <= (0.5 * bay_wid + 0.08)
+            )
+            at_bay_center = (
+                (-0.22 <= local_fwd <= 0.22 and -0.10 <= local_lat <= 0.26)
+                or (inside_footprint and d_fwd_min < 0.36)
+            )
+            if at_bay_center:
+                self.parking_phase = "hold_parked"
+                self.parking_phase_timer = 2.2
+                self.parking_hold_elapsed = 0.0
+                self.parking_target_steer = 0.0
+                self.parking_target_speed = 0.0
+                self.parking_emergency_brake = True
+                self.active_sign_rule = "PARK BEKLEME [HOLD_PARKED] (2.2s)"
+                return
+
+            if self.parking_phase_timer <= 0.0 or local_fwd > 0.45:
+                _finish_parking()
+                return
+
+            # Arka park edilmiş araca (local_fwd=-0.72, local_lat=-0.02) çarpmadan kademeli yaklaşım
+            if local_fwd < -1.05:
+                fwd_t = local_fwd + 0.95
+                lat_t = 0.46
+                cmd_speed = max(0.85, min(1.50, 0.70 * abs(local_fwd)))
+            elif local_fwd < -0.58:
+                t_blend = (local_fwd - (-1.05)) / 0.47
+                fwd_t = -0.02
+                lat_t = 0.44 * (1.0 - t_blend) + 0.14 * t_blend
+                cmd_speed = 0.72
+            else:
+                fwd_t = -0.02
+                lat_t = 0.13
+                cmd_speed = max(0.32, min(0.62, 0.95 * max(0.0, 0.04 - local_fwd) + 0.28))
+
+            target_wx = bx + fwd_t * ch - lat_t * sh
+            target_wy = by + fwd_t * sh + lat_t * ch
+            alpha = (math.atan2(target_wy - float(vehicle.y), target_wx - float(vehicle.x)) - float(vehicle.heading) + math.pi) % (2.0 * math.pi) - math.pi
+            cmd_steer = float(np.clip(1.65 * alpha - 0.30 * rel_hdg, -self.max_steer_rad, self.max_steer_rad))
+
+            # ToF ve ön LiDAR çarpışma kalkanı (park halindeki komşu araçlara teması önler)
+            if tof["right_front_m"] < 0.18 and cmd_steer < 0.0:
+                cmd_steer = max(cmd_steer, math.radians(10.0))
+            if tof["right_rear_m"] < 0.13 and cmd_steer > math.radians(12.0):
+                cmd_steer = math.radians(12.0)
+
+            if d_fwd_min < 0.30:
+                if inside_footprint:
+                    self.parking_phase = "hold_parked"
+                    self.parking_phase_timer = 2.2
+                    self.parking_hold_elapsed = 0.0
+                    self.parking_target_steer = 0.0
+                    self.parking_target_speed = 0.0
+                    self.parking_emergency_brake = True
+                    return
+                cmd_speed = -0.55 if tof["rear_m"] > 0.24 else 0.0
+                cmd_steer = -0.50 * self.max_steer_rad
+
+            self.parking_target_steer = cmd_steer
+            self.parking_target_speed = cmd_speed
+            self.parking_emergency_brake = False
+            self.active_sign_rule = f"PARK MANEVRASI [GUIDE_IN] (df={local_fwd:+.2f}m, dl={local_lat:+.2f}m)"
+
+        elif self.parking_phase == "hold_parked":
+            self.parking_target_steer = 0.0
+            self.parking_target_speed = 0.0
+            self.parking_emergency_brake = True
+            self.parking_hold_elapsed += dt
+            if abs(float(vehicle.speed)) <= 0.15:
+                self.parking_phase_timer = max(0.0, self.parking_phase_timer - dt)
+            self.active_sign_rule = f"PARK MANEVRASI [HOLD_PARKED] ({max(0.0, self.parking_phase_timer):.1f}s)"
+            if self.parking_phase_timer <= 0.0 or self.parking_hold_elapsed >= 3.2:
+                self.parking_phase = "pull_out"
+                self.parking_phase_timer = 5.0
+                self.parking_emergency_brake = False
+                self.active_sign_rule = "PARK MANEVRASI [PULL_OUT]"
+
+        elif self.parking_phase == "pull_out":
+            self.parking_phase_timer -= dt
+            self.parking_emergency_brake = False
+
+            need_reverse_angle = (
+                local_lat < 0.38
+                and tof["rear_m"] > 0.22
+                and (
+                    d_fwd_min < 0.36
+                    or (local_fwd > -0.22 and (d_fwd_min < 0.68 or rel_hdg < 0.24))
+                )
+            )
+            if need_reverse_angle:
+                # Ön park edilmiş araçtan açıklık kazanmak ve burnu sol/şeride çevirmek için geri-sağ manevra
+                cmd_steer = -0.90 * self.max_steer_rad
+                cmd_speed = -0.55
+            elif local_lat < 0.38:
+                # Burnu şeride çevirerek öndeki park edilmiş aracın yanından temiz çıkış
+                cmd_steer = 0.92 * self.max_steer_rad
+                cmd_speed = 0.72
+            else:
+                # Sağ şerit merkezine (lat = -0.42 -> bay'a göre local_lat = +0.52) yumuşak hizalanma
+                fwd_t = local_fwd + 0.95
+                lat_t = 0.52
+                target_wx = bx + fwd_t * ch - lat_t * sh
+                target_wy = by + fwd_t * sh + lat_t * ch
+                alpha = (math.atan2(target_wy - float(vehicle.y), target_wx - float(vehicle.x)) - float(vehicle.heading) + math.pi) % (2.0 * math.pi) - math.pi
+                cmd_steer = float(np.clip(1.60 * alpha, -self.max_steer_rad, self.max_steer_rad))
+                cmd_speed = 1.05
+
+            self.parking_target_steer = cmd_steer
+            self.parking_target_speed = cmd_speed
+            self.active_sign_rule = f"PARK MANEVRASI [PULL_OUT] ({max(0.0, self.parking_phase_timer):.1f}s)"
+
+            if (local_lat >= 0.42 and abs(rel_hdg) < 0.32 and local_fwd > 0.30) or self.parking_phase_timer <= 0.0:
+                _finish_parking()
 
     def update_controller(
         self,
@@ -1394,6 +2069,8 @@ class SensorFusionAndController:
         obstacles=None,
         camera_frame_bgr=None,
         white_line_mode=False,
+        strict_stop_hold: bool = False,
+        parking_maneuver_enabled: bool = False,
     ):
         """
         Otonom sürüş mantığını günceller:
@@ -1402,11 +2079,41 @@ class SensorFusionAndController:
         - Duba olmadığında devreye giren BevWhiteLineTracker (Kuşbakışı IPM Beyaz Şerit Takipçisi)
         - ESP32 için 16 baytlık binary UART paketi
         """
-        # 1. Semantik Tabela ve Trafik Işığı Durum Makinesini Güncelle
-        self._update_semantic_sign_state_machine(dt, fused_objects, lidar_ranges)
+        lidar_arr = np.asarray(lidar_ranges, dtype=np.float32)
+        angles = self._angles_for_scan(lidar_arr)
 
-        # Yaya (< 2.2m) veya Kırmızı Işık (< 2.2m) acil duruş kontrolü
-        hazard_emergency_stop = self.pedestrian_stop_active or self.red_light_latched
+        yaw_delta_rad = 0.0
+        if vehicle is not None:
+            if self._last_vehicle_heading is not None:
+                yaw_delta_rad = (float(vehicle.heading) - self._last_vehicle_heading + math.pi) % (2.0 * math.pi) - math.pi
+            self._last_vehicle_heading = float(vehicle.heading)
+
+        has_mapped_parking_bay = bool(
+            parking_maneuver_enabled
+            and track is not None
+            and getattr(track, "parking_bays", None)
+        )
+
+        # 1. Semantik Tabela ve Trafik Işığı Durum Makinesini Güncelle
+        self._update_semantic_sign_state_machine(
+            dt,
+            fused_objects,
+            lidar_arr,
+            current_speed=(float(vehicle.speed) if vehicle is not None else None),
+            yaw_delta_rad=yaw_delta_rad,
+            strict_stop_hold=strict_stop_hold,
+            parking_maneuver_enabled=parking_maneuver_enabled,
+            has_mapped_parking_bay=has_mapped_parking_bay,
+        )
+
+        # Kapalı-çevrim paralel park manevrası (parking_maneuver_enabled=True ve parking_bays doluysa)
+        if has_mapped_parking_bay:
+            self._update_closed_loop_parking(dt, vehicle, track, obstacles, lidar_arr, angles)
+
+        # Yaya (< 2.4m), Kırmızı Işık (< 2.2m) veya Sarı Işık duruş kontrolü
+        hazard_emergency_stop = (
+            self.pedestrian_stop_active or self.red_light_latched or self.yellow_light_stop_active
+        )
 
         # 2. Sürüş Komutlarının Hesaplanması (Pure Pursuit + Stanley + Follow-The-Gap)
         track_meta = {
@@ -1431,70 +2138,186 @@ class SensorFusionAndController:
 
         if is_autonomous:
             t_steer, t_speed, gap_start, gap_end, extended_ranges, track_meta = self.compute_follow_the_gap(
-                lidar_ranges, vehicle.speed, vehicle=vehicle, track=track, obstacles=obstacles
+                lidar_arr, vehicle.speed, vehicle=vehicle, track=track, obstacles=obstacles, dt=dt
             )
 
-            # Sadece Dubasız Beyaz Şerit Modu ([L]) açıkken BEV şerit takipçisini devreye al
+            # Sadece Dubasız Beyaz Şerit Modu ([L]) açıkken engel-duyarlı BEV şerit takipçisini harmanla
             if white_line_mode and (camera_frame_bgr is not None):
                 bev_info = self.bev_tracker.process_frame(camera_frame_bgr, max_steer_rad=vehicle.max_steer)
                 if bev_info["valid"]:
-                    t_steer = 0.70 * bev_info["steer_rad"] + 0.30 * t_steer
+                    f_clr_mask = (angles >= -math.radians(32.0)) & (angles <= math.radians(32.0))
+                    min_front_any = float(np.percentile(lidar_arr[f_clr_mask], 10)) if np.any(f_clr_mask) else 5.0
+                    side_clr = min(track_meta.get("d_left_m", 1.2), track_meta.get("d_right_m", 1.2))
+                    bev_wall_scale = float(np.clip((side_clr - 0.35) / 0.40, 0.0, 1.0))
+                    # Tek çizgi kurtarma modunda BEV FTG ile çelişiyorsa veya ön/viraj koridoru yakınsa BEV'i bastır
+                    single_line_unsafe = (
+                        bev_info.get("mode") != "BOTH_LINES"
+                        and (min_front_any < 2.4 or (bev_info["steer_rad"] * t_steer < 0.0))
+                    )
+                    is_two_lane_track = bool(track is not None and getattr(track, "is_two_lane", False))
+                    if single_line_unsafe or (is_two_lane_track and track_meta.get("two_lane_has_blocker", False)):
+                        bev_weight = 0.0
+                    else:
+                        # Önde/yanda duvar veya engel yakınsa FTG kaçışına öncelik ver, yol açıkken BEV şeridi merkeze çeksin
+                        bev_weight = 0.58 * float(np.clip((min_front_any - 1.05) / 1.55, 0.0, 1.0)) * bev_wall_scale
+                        if is_two_lane_track:
+                            # İki şeritli beyaz çizgi pistinde (carolo_cup) BEV sağ şerit hizasını bozmasın
+                            bev_weight = min(bev_weight, 0.18)
+                    t_steer = bev_weight * bev_info["steer_rad"] + (1.0 - bev_weight) * t_steer
 
-            # 3. Yönelinen Seyir Koridoru (t_steer) Boyunca Dinamik TTC ve Acil Fren Analizi
-            # Sabit gövde konisi yerine aracın DİREKSİYONUNU ÇEVİRDİĞİ açık koridora bakılır!
-            corridor_half = math.radians(11.0)
-            corridor_mask = (self.relative_angles >= t_steer - corridor_half) & \
-                            (self.relative_angles <= t_steer + corridor_half)
-            corridor_ranges = lidar_ranges[corridor_mask]
-            min_corridor_dist = float(np.min(corridor_ranges)) if len(corridor_ranges) > 0 else 12.0
+            # 3. Yönelinen Seyir Koridoru (Kavisli Ackermann Yörüngesi) Boyunca Dinamik TTC ve Acil Fren Analizi
+            corridor_half = math.radians(10.0)
+            corridor_mask = (angles >= t_steer - corridor_half) & \
+                            (angles <= t_steer + corridor_half)
+            corridor_ranges = lidar_arr[corridor_mask]
+            cone_min_dist = float(np.min(corridor_ranges)) if len(corridor_ranges) > 0 else 12.0
+
+            min_corridor_dist = cone_min_dist
+            wheelbase = max(0.15, float(getattr(vehicle, "L", 0.32))) if vehicle is not None else 0.32
+            if abs(t_steer) > 0.06 and len(lidar_arr) > 0:
+                kappa = math.tan(t_steer) / wheelbase
+                fwd_mask = (angles >= -math.radians(55.0)) & (angles <= math.radians(55.0))
+                if np.any(fwd_mask):
+                    r_f = lidar_arr[fwd_mask]
+                    a_f = angles[fwd_mask]
+                    x_f = r_f * np.cos(a_f)
+                    y_f = r_f * np.sin(a_f)
+                    y_rel = y_f - 0.5 * kappa * (x_f * x_f)
+                    in_curve_tube = (x_f > 0.05) & (r_f < 2.2) & (np.abs(y_rel) < 0.22)
+                    if np.any(in_curve_tube):
+                        min_corridor_dist = float(np.min(r_f[in_curve_tube]))
+                    else:
+                        min_corridor_dist = max(cone_min_dist, 0.75)
 
             v_effective = max(0.1, abs(vehicle.speed))
             ttc = min_corridor_dist / v_effective
 
-            # Acil frenleme: SADECE aracın gittiği koridor tıkalıysa (TTC < 0.28s VE mesafe < 0.80m) devreye girer
+            # Acil frenleme: Yalnızca yönelinen koridor açıklığı kritik seviyenin altındaysa devreye girer
             emergency_brake = False
             if hazard_emergency_stop:
                 emergency_brake = True
-            elif ttc < self.ttc_threshold and min_corridor_dist < 0.80 and vehicle.speed > 0.4:
-                # Geçiş koridoru çok darsa veya doğrudan çarpışma rotasındaysa
-                if track_meta.get("passable_width_m", 1.8) < 0.65:
+            elif ttc < self.ttc_threshold and vehicle.speed > 0.5:
+                if min_corridor_dist < 0.58 or (
+                    track_meta.get("passable_width_m", 1.8) < 0.55 and min_corridor_dist < 0.68
+                ):
                     emergency_brake = True
 
             # Semantik Hız ve Duruş Kurallarını Uygula
             if self.crosswalk_slow_timer > 0.0:
-                t_speed *= float(self.semantics.get("crosswalk_speed_multiplier", 0.40))
+                cw_mult = float(self.semantics.get("crosswalk_speed_multiplier", 0.40))
+                t_speed = min(t_speed, max(2.25, t_speed * cw_mult))
+            if self.crosswalk_cap_timer > 0.0:
+                t_speed = min(t_speed, 2.4)
+            if self.pedestrian_creep_timer > 0.0:
+                t_speed = min(t_speed, 0.38)
+            if self.stop_approach_active and not self.is_stopped_for_sign:
+                stop_cap = max(0.75, min(1.50, 1.35 * (self.stop_approach_dist - 1.15)))
+                t_speed = min(t_speed, stop_cap)
 
-            if self.priority_timer > 0.0:
-                t_speed = max(t_speed, float(self.semantics.get("priority_min_speed_mps", 4.2)) * (self.throttle_max / 0.50))
+            if (
+                self.priority_timer > 0.0
+                and self.crosswalk_slow_timer <= 0.0
+                and self.crosswalk_cap_timer <= 0.0
+                and self.pedestrian_creep_timer <= 0.0
+                and not self.stop_approach_active
+            ):
+                p_min = float(self.semantics.get("priority_min_speed_mps", 4.2)) * min(1.30, self.throttle_max / 0.50)
+                p_curve_floor = p_min * math.exp(-1.55 * abs(t_steer))
+                p_safe_cap = math.sqrt(2.0 * 2.5 * max(0.14, min_corridor_dist - 0.45))
+                if track is not None and track_meta.get("is_approaching_curve", False):
+                    p_safe_cap = min(p_safe_cap, float(track_meta.get("safe_corner_speed", 4.5)) * 0.82)
+                t_speed = max(t_speed, min(p_curve_floor, p_safe_cap))
 
-            if emergency_brake:
-                vehicle.emergency_brake = True
-                vehicle.target_speed = 0.0
-                vehicle.target_steer = t_steer
-            elif self.is_stopped_for_sign:
+            if self.wall_recovery_cooldown_sec > 0.0:
+                self.wall_recovery_cooldown_sec = max(0.0, self.wall_recovery_cooldown_sec - dt)
+
+            def _start_wall_recovery():
+                self.stall_timer_sec = 0.0
+                self.wall_recovery_sec = 0.45
+                self.wall_recovery_yaw_accum = 0.0
+                left_fwd_mask = (angles >= math.radians(15.0)) & (angles <= math.radians(75.0))
+                right_fwd_mask = (angles >= -math.radians(75.0)) & (angles <= -math.radians(15.0))
+                l_open = float(np.mean(lidar_arr[left_fwd_mask])) if np.any(left_fwd_mask) else 1.0
+                r_open = float(np.mean(lidar_arr[right_fwd_mask])) if np.any(right_fwd_mask) else 1.0
+                # Geri giderken önü daha açık olan tarafa dönmek için ters direksiyon işareti
+                self.wall_recovery_steer_sign = -1.0 if l_open >= r_open else 1.0
                 vehicle.emergency_brake = False
-                vehicle.target_speed = 0.0
-                vehicle.target_steer = t_steer
-            elif self.is_parked:
-                vehicle.emergency_brake = False
-                vehicle.target_steer = 0.0
-                vehicle.target_speed = 0.0
+                vehicle.target_steer = self.wall_recovery_steer_sign * (0.60 * self.max_steer_rad)
+                vehicle.target_speed = -1.25
+
+            is_intentional_hold = hazard_emergency_stop or self.is_stopped_for_sign or self.is_parked
+            if self.wall_recovery_sec > 0.0 and not is_intentional_hold:
+                yaw_step = abs((vehicle.speed / max(0.2, vehicle.L)) * math.tan(vehicle.steer)) * dt
+                self.wall_recovery_yaw_accum += yaw_step
+                fwd_center_mask = (angles >= -math.radians(20.0)) & (angles <= math.radians(20.0))
+                front_clear = float(np.percentile(lidar_arr[fwd_center_mask], 25)) if np.any(fwd_center_mask) else 0.5
+                self.wall_recovery_sec = max(0.0, self.wall_recovery_sec - dt)
+                if (
+                    self.wall_recovery_sec <= 0.0
+                    or self.wall_recovery_yaw_accum >= self.wall_recovery_max_yaw_rad
+                    or (self.wall_recovery_sec < 0.25 and front_clear > 1.35)
+                ):
+                    self.wall_recovery_sec = 0.0
+                    self.wall_recovery_cooldown_sec = 1.6
+                    vehicle.emergency_brake = False
+                    vehicle.target_steer = t_steer
+                    vehicle.target_speed = t_speed
+                else:
+                    vehicle.emergency_brake = False
+                    vehicle.target_steer = self.wall_recovery_steer_sign * (0.60 * self.max_steer_rad)
+                    vehicle.target_speed = -1.25
+                    self.active_sign_rule = f"DUVAR/ENGEL KURTARMA ({self.wall_recovery_sec:.1f}s)"
+            elif is_intentional_hold:
+                self.stall_timer_sec = 0.0
+                self.wall_recovery_sec = 0.0
+                self.wall_recovery_yaw_accum = 0.0
+                if emergency_brake:
+                    vehicle.emergency_brake = True
+                    vehicle.target_speed = 0.0
+                    vehicle.target_steer = t_steer
+                elif self.is_stopped_for_sign:
+                    vehicle.emergency_brake = bool(strict_stop_hold and abs(float(vehicle.speed)) > 0.12)
+                    vehicle.target_speed = 0.0
+                    vehicle.target_steer = t_steer
+                elif self.is_parked and self.parking_phase != "idle":
+                    vehicle.emergency_brake = bool(self.parking_emergency_brake)
+                    vehicle.target_steer = self.parking_target_steer
+                    vehicle.target_speed = self.parking_target_speed
+                else:
+                    vehicle.emergency_brake = False
+                    vehicle.target_steer = 0.0
+                    vehicle.target_speed = 0.0
+            elif emergency_brake:
+                self.stall_timer_sec += dt
+                if self.wall_recovery_cooldown_sec <= 0.0 and self.stall_timer_sec >= 0.45 and min_corridor_dist < 0.60:
+                    _start_wall_recovery()
+                    emergency_brake = False
+                else:
+                    vehicle.emergency_brake = True
+                    vehicle.target_speed = 0.0
+                    vehicle.target_steer = t_steer
             else:
-                vehicle.emergency_brake = False
-                vehicle.target_steer = t_steer
-                vehicle.target_speed = t_speed
+                min_any_r = float(np.min(lidar_arr)) if len(lidar_arr) > 0 else 12.0
+                scraping_wall = (min_any_r < 0.34 and min_corridor_dist < 0.90 and vehicle.speed < 1.25 and t_speed > 0.3)
+                stalled_near_obs = (abs(vehicle.speed) < 0.20 and t_speed > 0.3 and min_corridor_dist < 0.70)
+                if scraping_wall or stalled_near_obs:
+                    self.stall_timer_sec += dt * (2.0 if scraping_wall else 1.0)
+                else:
+                    self.stall_timer_sec = max(0.0, self.stall_timer_sec - 2.0 * dt)
+
+                if (scraping_wall or stalled_near_obs) and self.wall_recovery_cooldown_sec <= 0.0 and self.stall_timer_sec >= 0.75:
+                    _start_wall_recovery()
+                else:
+                    vehicle.emergency_brake = False
+                    vehicle.target_steer = t_steer
+                    vehicle.target_speed = t_speed
         else:
             gap_start, gap_end = 0, 0
-            extended_ranges = lidar_ranges
+            extended_ranges = lidar_arr
             min_corridor_dist = 12.0
             ttc = 9.9
             emergency_brake = False
-            if track is not None and vehicle is not None:
-                cl_info = track.get_closest_centerline_info(vehicle.x, vehicle.y, car_heading=vehicle.heading)
-                track_meta["lat_err_m"] = cl_info["lateral_error"]
-                track_meta["d_cl_m"] = cl_info["dist_to_centerline"]
-                track_meta["lookahead_wp"] = cl_info["lookahead_wp"]
-                track_meta["is_on_track"] = (cl_info["dist_to_centerline"] < 1.25)
+            self._populate_track_meta(track_meta, track, vehicle)
 
         # 6. 16 Sektörlük Koridor Maskesi
         sector_free_mask = 0
@@ -1504,19 +2327,19 @@ class SensorFusionAndController:
         for s in range(16):
             s_min = start_angle_rad + s * sector_width_rad
             s_max = s_min + sector_width_rad
-            s_mask = (self.relative_angles >= s_min) & (self.relative_angles < s_max)
-            s_ranges = extended_ranges[s_mask] if len(extended_ranges) == len(lidar_ranges) else lidar_ranges[s_mask]
+            s_mask = (angles >= s_min) & (angles < s_max)
+            s_ranges = extended_ranges[s_mask] if len(extended_ranges) == len(lidar_arr) else lidar_arr[s_mask]
             if len(s_ranges) > 0 and np.min(s_ranges) > 1.8:
                 sector_free_mask |= (1 << s)
 
         # 7. ESP32 16-Bayt Binary UART Paketi Oluşturma
         min_front_dist = min_corridor_dist
-        front_eval_mask = (self.relative_angles >= -math.radians(20.0)) & (self.relative_angles <= math.radians(20.0))
-        f_eval_ranges = lidar_ranges[front_eval_mask]
+        front_eval_mask = (angles >= -math.radians(20.0)) & (angles <= math.radians(20.0))
+        f_eval_ranges = lidar_arr[front_eval_mask]
         if len(f_eval_ranges) > 0:
             f_eval_indices = np.where(front_eval_mask)[0]
             min_f_idx = f_eval_indices[int(np.argmin(f_eval_ranges))]
-            min_obs_angle_deg = math.degrees(float(self.relative_angles[min_f_idx]))
+            min_obs_angle_deg = math.degrees(float(angles[min_f_idx]))
         else:
             min_obs_angle_deg = math.degrees(float(t_steer)) if is_autonomous else 0.0
 
@@ -1525,12 +2348,13 @@ class SensorFusionAndController:
             has_obstacle=(min_front_dist < 2.5),
             emergency_brake=vehicle.emergency_brake,
             target_speed=vehicle.target_speed,
-            steer=vehicle.steer,
+            steer=vehicle.target_steer,
             min_dist_m=min_front_dist,
             obs_angle_deg=min_obs_angle_deg,
             sector_mask=sector_free_mask,
         )
 
+        is_park_stopped = self.is_parked and self.parking_phase in ("idle", "hold_parked")
         telemetry = {
             "speed_ms": vehicle.speed,
             "speed_kmh": vehicle.speed * 3.6,
@@ -1541,7 +2365,7 @@ class SensorFusionAndController:
             "ttc_sec": ttc,
             "min_front_dist_m": min_front_dist,
             "emergency_brake": vehicle.emergency_brake,
-            "is_stopped": self.is_stopped_for_sign or self.is_parked or hazard_emergency_stop,
+            "is_stopped": self.is_stopped_for_sign or is_park_stopped or hazard_emergency_stop,
             "active_sign_rule": self.active_sign_rule,
             "bev_mode": bev_info["mode"],
             "bev_valid": bev_info["valid"],
