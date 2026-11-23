@@ -1,4 +1,4 @@
-#!/home/taha/ai_env/bin/python
+#!/usr/bin/env python3
 """
 ==============================================================================
 AUTODRIVE SIM RACING LEAGUE (ICRA / IROS) - ROS 2 HUMBLE ADAPTER NODE
@@ -41,6 +41,11 @@ from ros2_online_race_node import (
     run_standalone_selftest,
 )
 
+try:
+    from config import configure_windows_console_utf8
+except ImportError:
+    configure_windows_console_utf8 = None
+
 __all__ = [
     "create_ros2_node_class",
     "decode_ros2_image_to_bgr",
@@ -50,7 +55,22 @@ __all__ = [
 ]
 
 
+def _resolve_cli_path(path_str: str, initial_cwd: str) -> str:
+    if not path_str or os.path.isabs(path_str):
+        return path_str
+    cwd_candidate = os.path.abspath(os.path.join(initial_cwd, path_str))
+    if os.path.exists(cwd_candidate):
+        return cwd_candidate
+    root_candidate = os.path.abspath(os.path.join(PROJECT_ROOT, path_str))
+    if os.path.exists(root_candidate):
+        return root_candidate
+    return cwd_candidate
+
+
 def main() -> int:
+    if configure_windows_console_utf8 is not None:
+        configure_windows_console_utf8()
+    initial_cwd = os.getcwd()
     parser = argparse.ArgumentParser(
         description="AutoDRIVE Sim Racing League (ICRA/IROS) ROS 2 Humble Node"
     )
@@ -68,7 +88,10 @@ def main() -> int:
     parser.add_argument(
         "--classifier",
         type=str,
-        default=os.path.join(PROJECT_ROOT, "models", "best_sign_cls.onnx"),
+        default=os.environ.get(
+            "YOLO_CLS_MODEL_PATH",
+            os.path.join(PROJECT_ROOT, "models", "best_sign_cls.onnx"),
+        ),
         help="Stage-2 10-class Sign/Light classifier path (models/best_sign_cls.onnx)",
     )
     parser.add_argument(
@@ -89,6 +112,8 @@ def main() -> int:
         help="Run offline self-test and exit",
     )
     args, ros_args = parser.parse_known_args()
+    args.model = _resolve_cli_path(args.model, initial_cwd)
+    args.classifier = _resolve_cli_path(args.classifier, initial_cwd)
 
     os.chdir(PROJECT_ROOT)
 

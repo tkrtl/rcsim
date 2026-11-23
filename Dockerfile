@@ -37,9 +37,21 @@ RUN pip3 install --no-cache-dir --upgrade pip && \
     pip3 install --no-cache-dir \
     numpy \
     pyyaml \
-    opencv-python-headless \
+    opencv-python \
     onnxruntime-gpu \
-    ultralytics
+    pygame-ce \
+    python-socketio \
+    websocket-client \
+    eventlet \
+    nvidia-cuda-runtime-cu12 \
+    nvidia-cublas-cu12 \
+    nvidia-cudnn-cu12 \
+    nvidia-cufft-cu12 \
+    nvidia-curand-cu12 \
+    nvidia-cuda-nvrtc-cu12
+
+# onnxruntime-gpu CUDA 12 kütüphanelerini pip tekerleklerinden yükler
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.10/dist-packages/nvidia/cublas/lib:/usr/local/lib/python3.10/dist-packages/nvidia/cudnn/lib:/usr/local/lib/python3.10/dist-packages/nvidia/cuda_runtime/lib:/usr/local/lib/python3.10/dist-packages/nvidia/cufft/lib:/usr/local/lib/python3.10/dist-packages/nvidia/curand/lib:/usr/local/lib/python3.10/dist-packages/nvidia/cuda_nvrtc/lib:${LD_LIBRARY_PATH}
 
 # 3. Çalışma Alanı ve Yarışma Dosyaları
 # NOT: Hakem kuralları gereği ~/.bashrc içerisine hiçbir başlangıç komutu EKLENMEZ!
@@ -54,6 +66,9 @@ COPY models/ /home/autodrive_devkit/models/
 COPY core_racing_brain.py /home/autodrive_devkit/core_racing_brain.py
 COPY fusion_and_controller.py /home/autodrive_devkit/fusion_and_controller.py
 COPY perception_tracker.py /home/autodrive_devkit/perception_tracker.py
+COPY sim_hud.py /home/autodrive_devkit/sim_hud.py
+COPY autodrive_direct_bridge.py /home/autodrive_devkit/autodrive_direct_bridge.py
+COPY run_sim_suite.py /home/autodrive_devkit/run_sim_suite.py
 
 # Yerel emülasyon ve self-test için simülatör bileşenleri
 COPY asset_generator.py /home/autodrive_devkit/asset_generator.py

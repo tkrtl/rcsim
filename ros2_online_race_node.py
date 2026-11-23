@@ -1,4 +1,4 @@
-#!/home/taha/ai_env/bin/python
+#!/usr/bin/env python3
 """
 Universal Online Autonomous Racing Submission Stack
 Modül: ros2_online_race_node.py
@@ -35,18 +35,19 @@ from typing import Optional, Tuple
 import numpy as np
 import cv2
 
-from config import load_config
+from config import configure_windows_console_utf8, load_config, resolve_path
 from core_racing_brain import CoreRacingBrain, ControlOutput, LiveRaceSpectatorViewer, VisualDetection, TARGET_CLASSES
 
 
 def decode_ros2_image_to_bgr(msg) -> Optional[np.ndarray]:
     """
     cv_bridge bağımlılığı olmadan doğrudan np.frombuffer ile sensor_msgs/msg/Image mesajını
-    OpenCV BGR (uint8) matrisine dönüştürür.
+    OpenCV BGR (uint8) matrisine dönüştürür. msg.step (stride padding) desteği içerir.
     """
     try:
         h = int(msg.height)
         w = int(msg.width)
+        step = int(getattr(msg, "step", 0) or 0)
         if h <= 0 or w <= 0:
             return None
 
@@ -57,21 +58,30 @@ def decode_ros2_image_to_bgr(msg) -> Optional[np.ndarray]:
             expected = h * w * 3
             if buf.size < expected:
                 return None
-            img = buf[:expected].reshape((h, w, 3))
+            if step >= w * 3 and buf.size >= h * step:
+                img = buf[: h * step].reshape((h, step))[:, : w * 3].reshape((h, w, 3))
+            else:
+                img = buf[:expected].reshape((h, w, 3))
             return cv2.cvtColor(img, cv2.COLOR_RGB2BGR) if enc == "rgb8" else img.copy()
 
         if enc in ("rgba8", "bgra8"):
             expected = h * w * 4
             if buf.size < expected:
                 return None
-            img = buf[:expected].reshape((h, w, 4))
+            if step >= w * 4 and buf.size >= h * step:
+                img = buf[: h * step].reshape((h, step))[:, : w * 4].reshape((h, w, 4))
+            else:
+                img = buf[:expected].reshape((h, w, 4))
             return cv2.cvtColor(img, cv2.COLOR_RGBA2BGR) if enc == "rgba8" else cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
 
         if enc in ("mono8", "8uc1"):
             expected = h * w
             if buf.size < expected:
                 return None
-            gray = buf[:expected].reshape((h, w))
+            if step >= w and buf.size >= h * step:
+                gray = buf[: h * step].reshape((h, step))[:, :w]
+            else:
+                gray = buf[:expected].reshape((h, w))
             return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
         # Bilinmeyen formatta 3 kanal varsayımı
@@ -101,21 +111,27 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
         def __init__(self, mode: str, model_path: str, max_speed: float, cls_model_path: Optional[str] = None):
             super().__init__("universal_online_race_node")
             self.mode = mode.lower().strip()
+            self.cfg = load_config()
             self.brain = CoreRacingBrain(
-                model_path=model_path, cls_model_path=cls_model_path, v_max_mps=max_speed
+                model_path=model_path, cls_model_path=cls_model_path, v_max_mps=max_speed, cfg=self.cfg
             )
+            self._Float32 = Float32
 
             # Ortak Durum Değişkenleri
             self.current_speed_mps: float = 0.0
             self.latest_camera_bgr: Optional[np.ndarray] = None
             self.yaw_rate_rads: float = 0.0
             self.lat_accel_mps2: float = 0.0
+            self._last_imu_ts: float = 0.0
 
             # Konum ve Tur Takibi (IPS / Odometry)
             self.ego_x: float = 0.0
             self.ego_y: float = 0.0
             self.ego_yaw: float = 0.0
             self.start_xy: Optional[Tuple[float, float]] = None
+            self._prev_ips_xy: Optional[Tuple[float, float]] = None
+            self._left_start_zone: bool = False
+            self._lap_travel_m: float = 0.0
             self.lap_count: int = 0
             self.last_lap_cross_ts: float = 0.0
 
@@ -197,18 +213,37 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
         def _on_autodrive_imu(self, msg):
             self.yaw_rate_rads = float(msg.angular_velocity.z)
             self.lat_accel_mps2 = float(msg.linear_acceleration.y)
+            self._last_imu_ts = time.monotonic()
 
         def _on_autodrive_ips(self, msg):
             self.ego_x = float(msg.x)
             self.ego_y = float(msg.y)
+            if self._prev_ips_xy is not None:
+                self._lap_travel_m += math.hypot(
+                    self.ego_x - self._prev_ips_xy[0], self.ego_y - self._prev_ips_xy[1]
+                )
+            self._prev_ips_xy = (self.ego_x, self.ego_y)
+
             if self.start_xy is None:
                 self.start_xy = (self.ego_x, self.ego_y)
+                self._left_start_zone = False
+                self._lap_travel_m = 0.0
             else:
                 dist_start = math.hypot(self.ego_x - self.start_xy[0], self.ego_y - self.start_xy[1])
+                if dist_start > 2.5:
+                    self._left_start_zone = True
                 now = time.monotonic()
-                if dist_start < 1.2 and (now - self.last_lap_cross_ts) > 12.0 and self.current_speed_mps > 0.5:
+                if (
+                    self._left_start_zone
+                    and self._lap_travel_m >= 5.0
+                    and dist_start < 1.2
+                    and (now - self.last_lap_cross_ts) > 12.0
+                    and self.current_speed_mps > 0.5
+                ):
                     self.lap_count += 1
                     self.last_lap_cross_ts = now
+                    self._left_start_zone = False
+                    self._lap_travel_m = 0.0
                     self.get_logger().info(f"[AutoDRIVE IPS] Tur Tamamlandi! Aktif Tur: {self.lap_count}")
 
         def _on_autodrive_speed(self, msg):
@@ -256,17 +291,21 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                 opponent_rel_xy=opp_rel,
             )
 
+            # IMU verisi bayatladıysa yanal ivmeyi sıfıra doğru sönümle
+            if self._last_imu_ts > 0.0 and (time.monotonic() - self._last_imu_ts) > 0.5:
+                self.lat_accel_mps2 *= 0.5
+                if abs(self.lat_accel_mps2) < 0.05:
+                    self.lat_accel_mps2 = 0.0
+
             # IMU Yanal İvme Stabilizasyonu (Aşırı savrulmada gazı yumuşat)
             if abs(self.lat_accel_mps2) > 6.5 and not ctrl.in_recovery and not ctrl.emergency_brake:
                 ctrl.throttle_norm *= 0.80
                 ctrl.target_speed_mps *= 0.85
 
             if self.mode == "autodrive":
-                from std_msgs.msg import Float32
-
-                steer_msg = Float32()
+                steer_msg = self._Float32()
                 steer_msg.data = float(np.clip(ctrl.steering_norm, -1.0, 1.0))
-                throttle_msg = Float32()
+                throttle_msg = self._Float32()
                 throttle_msg.data = float(np.clip(ctrl.throttle_norm, -1.0, 1.0))
 
                 self.pub_steer.publish(steer_msg)
@@ -278,6 +317,14 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                 drive_msg.drive.steering_angle = float(ctrl.steering_rad)
                 drive_msg.drive.speed = float(ctrl.target_speed_mps)
                 self.pub_drive.publish(drive_msg)
+
+        def destroy_node(self):
+            if getattr(self, "brain", None) is not None:
+                try:
+                    self.brain.close()
+                except Exception:
+                    pass
+            return super().destroy_node()
 
     return UniversalOnlineRaceNode
 
@@ -291,12 +338,14 @@ def run_local_ros2_emulation_loop(mode: str, model_path: str, max_speed: float, 
     from track_and_physics import AckermannVehicle, RaceTrack, LiDAR2D, Obstacle
     from camera_3d_renderer import Camera3DRenderer
 
-    build_all_assets("assets")
-    brain = CoreRacingBrain(model_path=model_path, cls_model_path=cls_model_path, v_max_mps=max_speed)
-    track = RaceTrack()
-    vehicle = AckermannVehicle(x=3.5, y=2.2, heading=0.0)
-    lidar = LiDAR2D()
-    renderer = Camera3DRenderer(asset_dir="assets")
+    cfg = load_config()
+    asset_dir = resolve_path("assets")
+    build_all_assets(asset_dir)
+    brain = CoreRacingBrain(model_path=model_path, cls_model_path=cls_model_path, v_max_mps=max_speed, cfg=cfg)
+    track = RaceTrack(cfg=cfg)
+    vehicle = AckermannVehicle(x=3.5, y=2.2, heading=0.0, cfg=cfg)
+    lidar = LiDAR2D(cfg=cfg)
+    renderer = Camera3DRenderer(asset_dir=asset_dir, cfg=cfg)
     obstacles = [
         Obstacle(1, 0, x=12.0, y=2.2, heading=0.0, is_dynamic=True, meta={"wp_idx": 3, "speed": 2.1}),
         Obstacle(2, 1, x=8.5, y=2.0),
@@ -388,6 +437,7 @@ def run_local_ros2_emulation_loop(mode: str, model_path: str, max_speed: float, 
     except KeyboardInterrupt:
         print(f"\n[{mode.upper()}] Kullanıcı tarafından durduruldu.")
     finally:
+        brain.close()
         viewer.close()
 def run_standalone_selftest(mode: str, model_path: str, max_speed: float, cls_model_path: Optional[str] = None) -> None:
     """
@@ -396,37 +446,45 @@ def run_standalone_selftest(mode: str, model_path: str, max_speed: float, cls_mo
     """
     print(f"[ROS2-Node Self-Test] Mod: {mode.upper()} başlatılıyor...")
     brain = CoreRacingBrain(
-        model_path=model_path, cls_model_path=cls_model_path, v_max_mps=max_speed, async_inference=False
+        model_path=model_path,
+        cls_model_path=cls_model_path,
+        v_max_mps=max_speed,
+        async_inference=False,
+        cfg=load_config(),
     )
 
-    class DummyRosImage:
-        height = 640
-        width = 640
-        encoding = "rgb8"
-        data = np.zeros((640, 640, 3), dtype=np.uint8).tobytes()
+    try:
+        class DummyRosImage:
+            height = 640
+            width = 640
+            encoding = "rgb8"
+            data = np.zeros((640, 640, 3), dtype=np.uint8).tobytes()
 
-    bgr = decode_ros2_image_to_bgr(DummyRosImage())
-    assert bgr is not None and bgr.shape == (640, 640, 3), "Görüntü çözücü hatası!"
+        bgr = decode_ros2_image_to_bgr(DummyRosImage())
+        assert bgr is not None and bgr.shape == (640, 640, 3), "Görüntü çözücü hatası!"
 
-    fake_scan = np.full(1080, 7.5, dtype=np.float32)
-    fake_scan[500:560] = 1.6  # Ön-merkezde rakip araç / kutu engel
-    ctrl = brain.compute_lidar_camera_control(
-        ranges=fake_scan,
-        angle_min=-math.radians(135.0),
-        angle_max=math.radians(135.0),
-        current_speed_mps=3.2,
-        camera_frame_bgr=bgr,
-        opponent_rel_xy=(1.8, 0.15) if mode == "f1tenth" else None,
-    )
-    print(
-        f"[ROS2-Node Self-Test BASARILI] Mod={mode.upper()} | "
-        f"Steer={ctrl.steering_rad:+.3f} rad (Norm={ctrl.steering_norm:+.2f}) | "
-        f"Speed={ctrl.target_speed_mps:.2f} m/s | Throttle={ctrl.throttle_norm:+.2f} | "
-        f"TTC={ctrl.ttc_sec:.2f}s | Durum='{ctrl.status_text}'"
-    )
+        fake_scan = np.full(1080, 7.5, dtype=np.float32)
+        fake_scan[500:560] = 1.6  # Ön-merkezde rakip araç / kutu engel
+        ctrl = brain.compute_lidar_camera_control(
+            ranges=fake_scan,
+            angle_min=-math.radians(135.0),
+            angle_max=math.radians(135.0),
+            current_speed_mps=3.2,
+            camera_frame_bgr=bgr,
+            opponent_rel_xy=(1.8, 0.15) if mode == "f1tenth" else None,
+        )
+        print(
+            f"[ROS2-Node Self-Test BASARILI] Mod={mode.upper()} | "
+            f"Steer={ctrl.steering_rad:+.3f} rad (Norm={ctrl.steering_norm:+.2f}) | "
+            f"Speed={ctrl.target_speed_mps:.2f} m/s | Throttle={ctrl.throttle_norm:+.2f} | "
+            f"TTC={ctrl.ttc_sec:.2f}s | Durum='{ctrl.status_text}'"
+        )
+    finally:
+        brain.close()
 
 
 def main():
+    configure_windows_console_utf8()
     parser = argparse.ArgumentParser(
         description="Universal ROS 2 Online Autonomous Racing Node (AutoDRIVE & F1TENTH Gym)"
     )

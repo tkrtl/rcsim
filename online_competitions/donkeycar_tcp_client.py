@@ -1,4 +1,4 @@
-#!/home/taha/ai_env/bin/python
+#!/usr/bin/env python3
 """
 ==============================================================================
 DONKEYCAR VIRTUAL RACE LEAGUE (DIY ROBOCARS) - TCP 9091 JSON CLIENT
@@ -40,6 +40,11 @@ from donkey_online_client import (
     run_donkey_selftest,
 )
 
+try:
+    from config import configure_windows_console_utf8
+except ImportError:
+    configure_windows_console_utf8 = None
+
 __all__ = [
     "DonkeyOnlineRaceClient",
     "EmbeddedDonkeySimServer",
@@ -47,7 +52,22 @@ __all__ = [
 ]
 
 
+def _resolve_cli_path(path_str: str, initial_cwd: str) -> str:
+    if not path_str or os.path.isabs(path_str):
+        return path_str
+    cwd_candidate = os.path.abspath(os.path.join(initial_cwd, path_str))
+    if os.path.exists(cwd_candidate):
+        return cwd_candidate
+    root_candidate = os.path.abspath(os.path.join(PROJECT_ROOT, path_str))
+    if os.path.exists(root_candidate):
+        return root_candidate
+    return cwd_candidate
+
+
 def main() -> int:
+    if configure_windows_console_utf8 is not None:
+        configure_windows_console_utf8()
+    initial_cwd = os.getcwd()
     parser = argparse.ArgumentParser(
         description="DonkeyCar Virtual Race League TCP 9091 Autonomous JSON Client"
     )
@@ -83,8 +103,17 @@ def main() -> int:
     parser.add_argument(
         "--classifier",
         type=str,
-        default=os.path.join(PROJECT_ROOT, "models", "best_sign_cls.onnx"),
+        default=os.environ.get(
+            "YOLO_CLS_MODEL_PATH",
+            os.path.join(PROJECT_ROOT, "models", "best_sign_cls.onnx"),
+        ),
         help="Stage-2 10-class Sign/Light classifier path (models/best_sign_cls.onnx)",
+    )
+    parser.add_argument(
+        "--max-speed",
+        type=float,
+        default=float(os.environ.get("MAX_SPEED_MPS", "6.5")),
+        help="Maximum target speed (m/s)",
     )
     parser.add_argument(
         "--scene",
@@ -99,11 +128,18 @@ def main() -> int:
         help="Stop after N telemetry packets (optional)",
     )
     parser.add_argument(
+        "--show-hud",
+        action="store_true",
+        help="OpenCV HUD: YOLO boxes, BEV lanes, LiDAR corridor, state machine, FPS",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="Run end-to-end TCP 9091 JSON protocol self-test and exit",
     )
     args = parser.parse_args()
+    args.model = _resolve_cli_path(args.model, initial_cwd)
+    args.classifier = _resolve_cli_path(args.classifier, initial_cwd)
 
     os.chdir(PROJECT_ROOT)
 
@@ -117,10 +153,15 @@ def main() -> int:
         racer_name=args.car_name,
         model_path=args.model,
         cls_model_path=args.classifier,
+        max_speed=args.max_speed,
         scene_name=args.scene,
+        show_hud=args.show_hud,
     )
-    client.connect(auto_start_local_sim=True)
-    client.run_loop(max_packets=args.max_packets)
+    try:
+        client.connect(auto_start_local_sim=True)
+        client.run_loop(max_packets=args.max_packets)
+    finally:
+        client.close()
     return 0
 
 

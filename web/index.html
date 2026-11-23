@@ -144,17 +144,70 @@
                         <span id="active-mission-badge" class="text-emerald-400">GÖREV: YARIŞ</span>
                     </div>
                     <div class="grid grid-cols-7 gap-1">
-                        <button data-tool="0" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-500/30">1: Araba</button>
+                        <button data-tool="0" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-500/30">1: RC Araç</button>
                         <button data-tool="1" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-blue-600 text-white border border-blue-400 shadow">2: Kutu</button>
                         <button data-tool="2" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-orange-400 border border-orange-500/30">3: Koni</button>
                         <button data-tool="3" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-green-400 border border-green-500/30">4: Yaya</button>
                         <button data-tool="4" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-red-400 border border-red-500/30">5: DUR</button>
-                        <button data-tool="5" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-400 border border-sky-500/30">6: PARK [P]</button>
-                        <button data-tool="6" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-purple-400 border border-purple-500/30">7: HIZ [20]</button>
+                        <button data-tool="5" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-blue-300 border border-blue-500/30">6: Yaya Gçd</button>
+                        <button data-tool="6" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-400 border border-sky-500/30">7: PARK</button>
+                        <button data-tool="7" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-yellow-400 border border-yellow-500/30">8: Öncelik</button>
+                        <button data-tool="8" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/30">9: Oto.Giriş</button>
+                        <button data-tool="9" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-teal-400 border border-teal-500/30">0: Oto.Çıkış</button>
+                        <button data-tool="10" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-rose-400 border border-rose-500/30">Q: Girilmez</button>
+                        <button data-tool="11" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-purple-400 border border-purple-500/30">E: Işık (K)</button>
+                        <button data-tool="14" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-lime-400 border border-lime-500/30">Y: Işık (Y)</button>
                     </div>
                     <div class="text-[10px] text-slate-400 px-1 mt-0.5 flex justify-between gap-3">
-                        <span>Sol Tık: Ekle | Sağ Tık: Sil</span>
+                        <span>Sol Tık: Ekle | Sağ Tık: Sil | [P]: Park</span>
                         <span id="lap-timer-hud" class="text-cyan-300 font-mono">Tur: 0.00s | En İyi: --</span>
+                    </div>
+                </div>
+
+                <!-- Sol Alt: Avrupa Yarışma Modu Seçici & Canlı Kural Hakemi HUD -->
+                <div id="referee-hud" class="absolute bottom-3 left-3 glass-panel p-2.5 rounded-xl shadow-2xl border border-cyan-500/35 z-10 w-[395px] max-w-[calc(100%-1.5rem)] space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
+                            <span class="text-[10px] font-bold text-cyan-300 uppercase tracking-wider">Avrupa Yarışma Hakemi</span>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <select id="sel-competition-profile" class="bg-slate-900 text-slate-100 text-[11px] font-bold px-2 py-0.5 rounded border border-slate-700 focus:outline-none focus:border-cyan-400">
+                                <option value="bfmc_smart_city">BFMC Smart City</option>
+                                <option value="roboracer_f1tenth">RoboRacer / F1TENTH</option>
+                                <option value="carolo_cup">Carolo-Cup</option>
+                            </select>
+                            <button id="btn-reset-referee" title="Hakem Skorunu Sıfırla" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 border border-slate-700">↺</button>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-4 gap-1.5 text-center">
+                        <div class="bg-slate-950/80 rounded-lg px-2 py-1 border border-slate-800">
+                            <div class="text-[9px] text-slate-400">SKOR</div>
+                            <div id="ref-score" class="text-sm font-bold text-emerald-400 font-mono">100</div>
+                        </div>
+                        <div class="bg-slate-950/80 rounded-lg px-2 py-1 border border-slate-800">
+                            <div class="text-[9px] text-slate-400">CEZALAR</div>
+                            <div id="ref-penalties" class="text-sm font-bold text-slate-200 font-mono">0</div>
+                        </div>
+                        <div class="bg-slate-950/80 rounded-lg px-2 py-1 border border-slate-800">
+                            <div class="text-[9px] text-slate-400">BAYRAK</div>
+                            <div id="ref-flags" class="text-sm font-bold text-cyan-300 font-mono">0/3</div>
+                        </div>
+                        <div class="bg-slate-950/80 rounded-lg px-2 py-1 border border-slate-800">
+                            <div class="text-[9px] text-slate-400">TUR / SEKTÖR</div>
+                            <div id="ref-lap-sector" class="text-[11px] font-bold text-amber-300 font-mono mt-0.5">T1 • S1/4</div>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-5 gap-1 text-[10px] font-mono text-center">
+                        <div class="bg-slate-900/80 rounded px-1 py-0.5 border border-slate-800/80 text-slate-300" title="DUR Levhası Uyumu (Uyum/İhlal)">DUR <span id="ref-stop-stat" class="text-emerald-400 font-bold">0/0</span></div>
+                        <div class="bg-slate-900/80 rounded px-1 py-0.5 border border-slate-800/80 text-slate-300" title="Kırmızı Işık İhlali">IŞIK <span id="ref-red-stat" class="text-emerald-400 font-bold">0</span></div>
+                        <div class="bg-slate-900/80 rounded px-1 py-0.5 border border-slate-800/80 text-slate-300" title="Yaya Yol Verme (Uyum/İhlal)">YAYA <span id="ref-ped-stat" class="text-emerald-400 font-bold">0/0</span></div>
+                        <div class="bg-slate-900/80 rounded px-1 py-0.5 border border-slate-800/80 text-slate-300" title="Şerit İhlali">ŞERİT <span id="ref-lane-stat" class="text-emerald-400 font-bold">0</span></div>
+                        <div class="bg-slate-900/80 rounded px-1 py-0.5 border border-slate-800/80 text-slate-300" title="Duvar Teması">DUVAR <span id="ref-wall-stat" class="text-emerald-400 font-bold">0</span></div>
+                    </div>
+                    <div class="flex items-center justify-between text-[10px] px-1">
+                        <span id="ref-profile-desc" class="text-slate-400 truncate max-w-[215px]">BFMC Smart City Kuralları Aktif</span>
+                        <span id="ref-last-event" class="text-emerald-400 font-bold font-mono">TEMİZ SÜRÜŞ</span>
                     </div>
                 </div>
 
@@ -256,6 +309,20 @@
                             <button id="btn-trigger-park" class="w-full py-1.5 rounded bg-sky-700 hover:bg-sky-600 text-white font-bold">
                                 🅿️ OTONOM PARALEL PARK GÖREVİNİ BAŞLAT
                             </button>
+                        </div>
+
+                        <!-- 6. DİNAMİK RAKİP AI SÜRÜCÜSÜ -->
+                        <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-2">
+                            <div class="font-bold text-cyan-400 flex justify-between items-center">
+                                <span>6. DİNAMİK RAKİP AI SÜRÜCÜSÜ</span>
+                                <input id="chk-ai-rivals" type="checkbox" checked class="accent-cyan-400">
+                            </div>
+                            <label for="chk-ai-rivals" class="text-[11px] text-slate-300 flex items-center gap-1.5 cursor-pointer">
+                                <span>🤖 Rakipleri Kendi AI Modelimizle Sür</span>
+                            </label>
+                            <div class="text-[10px] text-slate-400">
+                                Aktifken pistteki rakip RC araçlar 16 sektör LiDAR, kavisli TTC ve kural algılama ile tam otonom yarışır. Kapalıyken klasik waypoint takibi yapılır.
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -494,12 +561,20 @@
                 this.maxDecel = 14.0; // Yüksek hassasiyetli viraj freni
                 this.maxSteerRate = 240.0 * (Math.PI / 180.0); // Hızlı servo tepkisi
                 this.emergencyBrake = false;
+                this.throttleCmd = 0.0;
+                this.brakeCmd = 0.0;
+                this.reverseHoldTimer = 0.0;
                 this.slipAngle = 0.0; // Dinamik lastik kayma açısı (Drift / Slip Angle)
                 this.isDrifting = false;
+                this.hitWallThisStep = false;
+                this.hitObsThisStep = false;
+                this.customMaxSpeed = undefined;
             }
 
-            update(dt) {
-                this.maxSpeed = TUNING.maxSpeedLimit;
+            update(dt, collisionObstacles = OBSTACLES) {
+                this.hitWallThisStep = false;
+                this.hitObsThisStep = false;
+                this.maxSpeed = (this.customMaxSpeed !== undefined) ? this.customMaxSpeed : TUNING.maxSpeedLimit;
                 let steerDiff = this.targetSteer - this.steer;
                 let maxDelta = this.maxSteerRate * dt;
                 if (Math.abs(steerDiff) > maxDelta) {
@@ -509,13 +584,22 @@
                 }
                 this.steer = Math.max(-this.maxSteer, Math.min(this.maxSteer, this.steer));
 
-                if (this.emergencyBrake) {
-                    if (this.speed > 0) this.speed = Math.max(0.0, this.speed - this.maxDecel * dt);
-                    else if (this.speed < 0) this.speed = Math.min(0.0, this.speed + this.maxDecel * dt);
+                // Fren önceliği (Brake-Overrides-Throttle): fren aktifken asla gaz/geri uygulanmaz
+                if (this.emergencyBrake || this.brakeCmd > 0.01) {
+                    this.throttleCmd = 0.0;
+                    const effBrake = this.emergencyBrake ? 1.0 : Math.min(1.0, Math.max(0.25, this.brakeCmd));
+                    const decelStep = this.maxDecel * effBrake * dt;
+                    if (this.speed > 0) this.speed = Math.max(0.0, this.speed - decelStep);
+                    else if (this.speed < 0) this.speed = Math.min(0.0, this.speed + decelStep);
                 } else {
                     let speedDiff = this.targetSpeed - this.speed;
-                    if (speedDiff > 0) this.speed += Math.min(this.maxAccel, speedDiff / (dt || 0.01)) * dt;
-                    else this.speed -= Math.min(this.maxDecel, -speedDiff / (dt || 0.01)) * dt;
+                    if (speedDiff > 0) {
+                        const accelScale = (this.targetSpeed > 0 && this.throttleCmd > 0.01) ? Math.max(0.35, this.throttleCmd) : 1.0;
+                        this.speed += Math.min(this.maxAccel * accelScale, speedDiff / (dt || 0.01)) * dt;
+                    } else {
+                        const coastDecel = (this.targetSpeed === 0 && this.speed > 0) ? this.maxDecel * 0.65 : this.maxDecel * 0.85;
+                        this.speed -= Math.min(coastDecel, -speedDiff / (dt || 0.01)) * dt;
+                    }
                 }
                 this.speed = Math.max(-2.5, Math.min(this.maxSpeed, this.speed));
 
@@ -541,7 +625,7 @@
                 this.heading = wrapToPi(this.heading);
 
                 this.resolveWallCollision(BOUNDARIES.wallSegments);
-                this.resolveObstacleCollisions(OBSTACLES);
+                this.resolveObstacleCollisions(collisionObstacles || OBSTACLES);
             }
 
             resolveObstacleCollisions(obstacles) {
@@ -558,6 +642,7 @@
 
                     if (dist < minDist && dist > 1e-4) {
                         let overlap = minDist - dist;
+                        if (overlap > 0.005) this.hitObsThisStep = true;
                         let nx = dx / dist;
                         let ny = dy / dist;
 
@@ -602,6 +687,7 @@
                     let dist = Math.hypot(px - projX, py - projY);
                     if (dist < carR) {
                         let overlap = carR - dist;
+                        if (overlap > 0.005) this.hitWallThisStep = true;
                         let nx = dist > 1e-4 ? (px - projX) / dist : 1.0;
                         let ny = dist > 1e-4 ? (py - projY) / dist : 0.0;
 
@@ -610,9 +696,14 @@
                         px = this.x;
                         py = this.y;
 
-                        let vDotN = this.speed * (Math.cos(this.heading) * nx + Math.sin(this.heading) * ny);
+                        let hx = Math.cos(this.heading);
+                        let hy = Math.sin(this.heading);
+                        let vDotN = this.speed * (hx * nx + hy * ny);
                         if (vDotN < 0) {
-                            this.speed = Math.max(0.0, this.speed * 0.50);
+                            // Sadece duvara dik hız bileşenini sönümle; sıyırmada 0.14 m/s hız kilitlenmesi yapma
+                            let normalFrac = Math.min(1.0, Math.abs(hx * nx + hy * ny));
+                            let keep = Math.max(0.15, 1.0 - normalFrac * 0.85);
+                            this.speed = this.speed * keep;
                         }
                     }
                 }
@@ -627,27 +718,54 @@
                 this.targetSpeed = 0.0;
                 this.targetSteer = 0.0;
                 this.emergencyBrake = false;
+                this.throttleCmd = 0.0;
+                this.brakeCmd = 0.0;
+                this.reverseHoldTimer = 0.0;
                 this.currentWpIdx = 0;
             }
         }
 
         // =========================================================================
-        // 3. STATİK VE DİNAMİK ENGELLER
+        // 3. STATİK VE DİNAMİK ENGELLER (14 SINIFLI KANONİK TAKSONOMİ)
         // =========================================================================
         const TARGET_CLASSES = {
             0: "rc_car",
             1: "box_obstacle",
             2: "traffic_cone",
             3: "pedestrian",
-            4: "traffic_sign"
+            4: "sign_stop",
+            5: "sign_crosswalk",
+            6: "sign_parking",
+            7: "sign_priority",
+            8: "sign_highway_entry",
+            9: "sign_highway_exit",
+            10: "sign_no_entry",
+            11: "traffic_light",
+            12: "road_line_marking",
+            13: "zebra_crossing",
+            14: "light_red",
+            15: "light_yellow",
+            16: "light_green"
         };
 
         const CLASS_COLORS_HEX = {
-            0: 0x06b6d4, // Cyan
-            1: 0xf59e0b, // Kahve/Turuncu Kutu
-            2: 0xf97316, // Güvenlik Turuncusu
-            3: 0x22c55e, // Canlı Yeşil Yaya
-            4: 0xef4444  // Kırmızı DUR
+            0: 0x06b6d4, // Cyan rc_car
+            1: 0xf59e0b, // Turuncu box_obstacle
+            2: 0xf97316, // Güvenlik traffic_cone
+            3: 0x22c55e, // Canlı Yeşil pedestrian
+            4: 0xef4444, // Kırmızı sign_stop
+            5: 0x3b82f6, // Mavi sign_crosswalk
+            6: 0x0ea5e9, // Açık Mavi sign_parking
+            7: 0xeab308, // Sarı sign_priority
+            8: 0x10b981, // Yeşil sign_highway_entry
+            9: 0x14b8a6, // Teal sign_highway_exit
+            10: 0xb91c1c, // Koyu Kırmızı sign_no_entry
+            11: 0x8b5cf6, // Mor traffic_light
+            12: 0xe2e8f0, // Beyaz road_line_marking
+            13: 0xfef08a, // Açık Sarı zebra_crossing
+            14: 0xef4444, // Kırmızı Işık
+            15: 0xfacc15, // Sarı Işık
+            16: 0x22c55e  // Yeşil Işık
         };
 
         let nextObjId = 20;
@@ -662,23 +780,93 @@
         ];
 
         function updateObstacles(dt) {
+            const chkAi = document.getElementById('chk-ai-rivals');
+            const useAiRivals = chkAi ? chkAi.checked : true;
+
+            let egoWrapper = (typeof car !== 'undefined' && car) ? {
+                id: 999,
+                cls: 0,
+                get x() { return car.x; },
+                set x(v) { car.x = v; },
+                get y() { return car.y; },
+                set y(v) { car.y = v; },
+                radius: car.radius || 0.22,
+                isDyn: true,
+                speed: car.speed || 0.0,
+                heading: car.heading || 0.0
+            } : null;
+
             for (let obs of OBSTACLES) {
                 if (!obs.isDyn) continue;
                 if (obs.cls === 0) {
-                    let targetWp = CENTERLINE[obs.wpIdx];
-                    let dx = targetWp[0] - obs.x;
-                    let dy = targetWp[1] - obs.y;
-                    if (Math.hypot(dx, dy) < 0.8) {
-                        obs.wpIdx = (obs.wpIdx + 1) % CENTERLINE.length;
-                        targetWp = CENTERLINE[obs.wpIdx];
-                        dx = targetWp[0] - obs.x;
-                        dy = targetWp[1] - obs.y;
+                    if (obs._baseSpeed === undefined) obs._baseSpeed = obs.speed || 3.2;
+                    if (useAiRivals) {
+                        if (!obs.aiCar) {
+                            obs.aiCar = new AckermannCar(obs.x, obs.y, obs.heading);
+                            obs.aiCar.customMaxSpeed = obs._baseSpeed;
+                            obs.aiCar.maxSpeed = obs.aiCar.customMaxSpeed;
+                            obs.aiCar.currentWpIdx = (obs.wpIdx !== undefined) ? obs.wpIdx : 0;
+                        } else {
+                            if (obs.aiCar.customMaxSpeed === undefined) {
+                                obs.aiCar.customMaxSpeed = obs._baseSpeed;
+                                obs.aiCar.maxSpeed = obs.aiCar.customMaxSpeed;
+                            }
+                            // Ego çarpışma itmelerini veya dış konum güncellemelerini senkronize et
+                            obs.aiCar.x = obs.x;
+                            obs.aiCar.y = obs.y;
+                        }
+
+                        let otherObstaclesPlusEgo = OBSTACLES.filter(o => o.id !== obs.id);
+                        if (egoWrapper) otherObstaclesPlusEgo.push(egoWrapper);
+
+                        let rivalLidar = scanLiDAR(obs.x, obs.y, obs.heading, BOUNDARIES.wallSegments, otherObstaclesPlusEgo);
+                        let ctrl = computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt);
+
+                        obs.aiCar.targetSteer = ctrl.targetSteer;
+                        obs.aiCar.brakeCmd = ctrl.brakeCmd || 0.0;
+                        obs.aiCar.throttleCmd = ctrl.throttleCmd || 0.0;
+                        if (ctrl.emergencyBrake || obs.aiCar.brakeCmd > 0.01) {
+                            obs.aiCar.emergencyBrake = !!ctrl.emergencyBrake;
+                            obs.aiCar.throttleCmd = 0.0;
+                            obs.aiCar.targetSpeed = ctrl.emergencyBrake ? 0.0 : ctrl.targetSpeed;
+                        } else {
+                            obs.aiCar.emergencyBrake = false;
+                            obs.aiCar.targetSpeed = ctrl.targetSpeed;
+                        }
+
+                        obs.aiCar.update(dt, otherObstaclesPlusEgo);
+
+                        obs.x = obs.aiCar.x;
+                        obs.y = obs.aiCar.y;
+                        obs.heading = obs.aiCar.heading;
+                        obs.speed = obs.aiCar.speed;
+                    } else {
+                        // Klasik Waypoint Takibi
+                        obs.speed = obs._baseSpeed;
+                        obs.wpIdx = ((obs.wpIdx || 0) % CENTERLINE.length + CENTERLINE.length) % CENTERLINE.length;
+                        let targetWp = CENTERLINE[obs.wpIdx];
+                        let dx = targetWp[0] - obs.x;
+                        let dy = targetWp[1] - obs.y;
+                        if (Math.hypot(dx, dy) < 0.8) {
+                            obs.wpIdx = (obs.wpIdx + 1) % CENTERLINE.length;
+                            targetWp = CENTERLINE[obs.wpIdx];
+                            dx = targetWp[0] - obs.x;
+                            dy = targetWp[1] - obs.y;
+                        }
+                        let targetHdg = Math.atan2(dy, dx);
+                        let diff = wrapToPi(targetHdg - obs.heading);
+                        obs.heading = wrapToPi(obs.heading + diff * Math.min(1.0, 5.0 * dt));
+                        obs.x += obs.speed * Math.cos(obs.heading) * dt;
+                        obs.y += obs.speed * Math.sin(obs.heading) * dt;
+
+                        if (obs.aiCar) {
+                            obs.aiCar.x = obs.x;
+                            obs.aiCar.y = obs.y;
+                            obs.aiCar.heading = obs.heading;
+                            obs.aiCar.speed = obs.speed;
+                            obs.aiCar.currentWpIdx = obs.wpIdx;
+                        }
                     }
-                    let targetHdg = Math.atan2(dy, dx);
-                    let diff = wrapToPi(targetHdg - obs.heading);
-                    obs.heading = wrapToPi(obs.heading + diff * Math.min(1.0, 5.0 * dt));
-                    obs.x += obs.speed * Math.cos(obs.heading) * dt;
-                    obs.y += obs.speed * Math.sin(obs.heading) * dt;
                 } else if (obs.cls === 3) {
                     obs.y += obs.pDir * 0.45 * dt;
                     if (Math.abs(obs.y - obs.originY) > obs.pDist / 2.0) obs.pDir = -obs.pDir;
@@ -828,21 +1016,103 @@ let stopCooldown = 0.0;
 let isStoppedForSign = false;
 let speedLimitTimer = 0.0;
 let activeSpeedLimit = null;
-let parkingPhase = 0; // 0: yok, 1: yaklaşma, 2: sağa kırıp geri girme, 3: sola toplayıp düzeltme, 4: park tamamlandı
+let parkingPhase = 0; // 0: yok, 1: yaklaşma, 2: sağa kırıp geri girme, 3: sola toplayıp düzeltme, 4: park tamamlandı, 5: şeride çıkış
 let parkingTimer = 0.0;
+let overtakeSide = 0; // -1: sağ, +1: sol, 0: yok
+let overtakeHoldTimer = 0.0;
+let scrapeRecoveryTimer = 0.0;
+let scrapeRecoveryDir = 1;
+let scrapeCooldownTimer = 0.0;
+let scrapeExitSlowTimer = 0.0;
+let stallAccumTimer = 0.0;
+
+function findFtgBestAngle(ftgRanges, relAngles, preferredAngleRad = 0.0) {
+    let curStart = -1;
+    let bestStart = -1;
+    let bestEnd = -1;
+    let bestScore = -1.0;
+
+    for (let i = 0; i < LIDAR_NUM_RAYS; i++) {
+        let aDeg = relAngles[i] * (180.0 / Math.PI);
+        let inFov = (aDeg >= -72.0 && aDeg <= 72.0);
+        if (inFov && ftgRanges[i] > 1.35) {
+            if (curStart < 0) curStart = i;
+        } else if (curStart >= 0) {
+            let end = i - 1;
+            let mid = Math.floor((curStart + end) / 2);
+            let width = end - curStart + 1;
+            let depth = ftgRanges[mid];
+            let alignPen = Math.abs(relAngles[mid] - preferredAngleRad) * 0.6;
+            let score = width * depth - alignPen * 8.0;
+            if (width >= 3 && score > bestScore) {
+                bestScore = score;
+                bestStart = curStart;
+                bestEnd = end;
+            }
+            curStart = -1;
+        }
+    }
+    if (curStart >= 0) {
+        let end = LIDAR_NUM_RAYS - 1;
+        let mid = Math.floor((curStart + end) / 2);
+        let width = end - curStart + 1;
+        let depth = ftgRanges[mid];
+        let alignPen = Math.abs(relAngles[mid] - preferredAngleRad) * 0.6;
+        let score = width * depth - alignPen * 8.0;
+        if (width >= 3 && score > bestScore) {
+            bestStart = curStart;
+            bestEnd = end;
+        }
+    }
+    if (bestStart >= 0) {
+        // En geniş boşluk içindeki derin + tercih açısına uyumlu ışını seç
+        let sumW = 0.0;
+        let sumA = 0.0;
+        for (let i = bestStart; i <= bestEnd; i++) {
+            let w = Math.max(0.2, Math.min(8.0, ftgRanges[i])) * Math.exp(-1.5 * Math.abs(relAngles[i] - preferredAngleRad));
+            sumW += w;
+            sumA += relAngles[i] * w;
+        }
+        return sumW > 1e-4 ? (sumA / sumW) : relAngles[Math.floor((bestStart + bestEnd) / 2)];
+    }
+    return preferredAngleRad;
+}
 
 function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [], dt = 1/60) {
     let nCl = N_CL;
     let dtc = dt || (1 / 60);
 
-    // 1. En yakın yarış çizgisi noktası
-    let startIdx = (car.currentWpIdx !== undefined) ? car.currentWpIdx : 0;
+    // 1. En yakın yarış çizgisi noktası (Yerel pencere [-6, +28] + Global yön-hizalı geri kazanım)
+    let startIdx = (car.currentWpIdx !== undefined) ? ((car.currentWpIdx % nCl) + nCl) % nCl : 0;
     let closestIdx = startIdx;
     let minDist = 999;
-    for (let offset = -4; offset <= 24; offset++) {
-        let idx = (startIdx + offset + nCl) % nCl;
+    for (let offset = -6; offset <= 28; offset++) {
+        let idx = ((startIdx + offset) % nCl + nCl) % nCl;
         let d = Math.hypot(CENTERLINE[idx][0] - car.x, CENTERLINE[idx][1] - car.y);
         if (d < minDist) { minDist = d; closestIdx = idx; }
+    }
+    if (minDist > 1.4 || car.currentWpIdx === undefined) {
+        let bestScore = 1e9;
+        let bestIdx = closestIdx;
+        let bestDist = minDist;
+        let hx = Math.cos(car.heading);
+        let hy = Math.sin(car.heading);
+        for (let i = 0; i < nCl; i++) {
+            let dist = Math.hypot(CENTERLINE[i][0] - car.x, CENTERLINE[i][1] - car.y);
+            let pN = CENTERLINE[(i + 1) % nCl];
+            let tdx = pN[0] - CENTERLINE[i][0];
+            let tdy = pN[1] - CENTERLINE[i][1];
+            let tLen = Math.hypot(tdx, tdy) || 1e-5;
+            let cosAlign = (tdx * hx + tdy * hy) / tLen;
+            let score = dist + (cosAlign < 0 ? 6.0 : 0.0);
+            if (score < bestScore) {
+                bestScore = score;
+                bestIdx = i;
+                bestDist = dist;
+            }
+        }
+        closestIdx = bestIdx;
+        minDist = bestDist;
     }
     car.currentWpIdx = closestIdx;
 
@@ -919,9 +1189,9 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
                 } else if (det.signSubType === "speed20") {
                     activeSpeedLimit = 2.5; // 20 km/h ölçekli hız limiti
                     speedLimitTimer = 6.0;
-                } else if ((det.clsId === 3 || det.clsId === 4) && det.distM < 1.5) {
+                } else if ((det.clsId === 3 || det.clsId === 4 || det.clsId === 14) && det.distM < 1.65) {
                     isStoppedForSign = true;
-                    stopTimer = 3.0;
+                    stopTimer = det.clsId === 14 ? 2.5 : 3.0;
                     break;
                 }
             }
@@ -935,47 +1205,151 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
         }
     }
 
-    // 3. Optimum Konum ve Koridor Belirleme
+    // 3. Optimum Konum, Yanal Süpürme Filtresi ve Dinamik Sollama Planlayıcı
+    const HALF_SWEPT_CAR = car.width * 0.5 + 0.08; // 0.22m gövde yarısı + pay
     let minObsDist = 12.0;
+    let minPathObsDist = 12.0;
     let targetOffset = OPT_OFFSETS[closestIdx]; // Varsayılan: Minimum Curvature Apex
     let corridorStatus = "ÖN KORİDOR AÇIK (YARIŞ ÇİZGİSİ)";
 
+    // Gerçek LiDAR ışınlarından kavisli Ackermann süpürme koridoruna (|yRelCurve| < 0.34m) düşen engelleri ölç
+    let sweptCenterMin = LIDAR_MAX_RANGE;
+    let kappaCurve = Math.tan(car.steer) / car.L;
+    for (let i = 0; i < LIDAR_NUM_RAYS; i++) {
+        let a = lidarData.relAngles[i];
+        let r = lidarData.ranges[i];
+        let aDeg = a * (180.0 / Math.PI);
+        if (aDeg >= -50.0 && aDeg <= 50.0) {
+            let xFwd = r * Math.cos(a);
+            let yLatSigned = r * Math.sin(a);
+            let yRelCurve = yLatSigned - 0.5 * kappaCurve * xFwd * xFwd;
+            if (xFwd > 0.05 && Math.abs(yRelCurve) < 0.34 && xFwd < sweptCenterMin) {
+                sweptCenterMin = xFwd;
+            }
+        }
+    }
+
     let nearestObs = null;
+    let blockingObs = null;
+    let aheadObstacles = [];
     for (let o of obstacles) {
+        if (o.cls > 3) continue; // Sadece fiziksel engeller (araba, kutu, koni, yaya) koridor planlar
         let dx = o.x - car.x;
         let dy = o.y - car.y;
         let fwd = dx * Math.cos(car.heading) + dy * Math.sin(car.heading);
         let lat = -dx * Math.sin(car.heading) + dy * Math.cos(car.heading);
 
-        if (fwd > 0.2 && fwd < 7.5 && Math.abs(lat) < 1.15) {
+        if (fwd > 0.15 && fwd < 9.0 && Math.abs(lat) < 1.25) {
+            let item = { o, fwd, lat };
+            aheadObstacles.push(item);
             if (fwd < minObsDist) {
                 minObsDist = fwd;
-                nearestObs = { o, fwd, lat };
+                nearestObs = item;
+            }
+            let pathHalfW = HALF_SWEPT_CAR + (o.radius || 0.22);
+            if (fwd > 0.08 && Math.abs(lat) < pathHalfW && fwd < minPathObsDist) {
+                minPathObsDist = fwd;
+                blockingObs = item;
             }
         }
     }
 
-    // Genel 2-Şeritli Dinamik Otonom Koridor Planlayıcı (En Yakın Tehdit Önceliği):
-    if (nearestObs && nearestObs.fwd < 7.0) {
-        if (nearestObs.lat <= 0.05) {
-            targetOffset = +0.48; // Engel sağda/ortada -> Sola geç
-            corridorStatus = `SOL AÇIK ŞERİT (${nearestObs.fwd.toFixed(1)}m, ${nearestObs.o.cls === 3 ? 'YAYA' : 'ENGEL'})`;
+    if (overtakeHoldTimer > 0) overtakeHoldTimer -= dtc;
+    else overtakeSide = 0;
+    if (scrapeCooldownTimer > 0) scrapeCooldownTimer -= dtc;
+    if (scrapeExitSlowTimer > 0) scrapeExitSlowTimer -= dtc;
+
+    // İlk 4-6 sn çoklu şerit/kapı puanlayıcısı: duvar, LiDAR FTG derinliği ve TÜM ön engellere göre en güvenli şerit ofsetini seç
+    let curSpd = Math.abs(car.speed);
+    let L_d_pre = Math.max(1.1, Math.min(4.8, (0.95 + curSpd * 0.35) * TUNING.lookaheadMult));
+    let preSteps = Math.max(2, Math.round(L_d_pre / 0.71));
+    let preIdx = (closestIdx + preSteps) % nCl;
+    let preWp = CENTERLINE[preIdx];
+    let preNorm = CL_NORMALS[preIdx];
+
+    let overtakeActive = false;
+    let racerAhead = aheadObstacles.find(it => it.o.cls === 0 && it.fwd < 8.5);
+    let closeCluster = aheadObstacles.filter(it => it.fwd < 7.5);
+    let primaryThreat = racerAhead || blockingObs || ((nearestObs && nearestObs.fwd < 6.8 && Math.abs(nearestObs.lat) < 0.90) ? nearestObs : null);
+
+    let hasCleanPlannedGap = false;
+    if (closeCluster.length > 0) {
+        const candOffsets = [-0.52, -0.26, 0.0, 0.26, 0.52];
+        let bestCand = 0.0;
+        let bestScore = -1e9;
+        let bestGapClear = 0.0;
+        // Sol(+1) ve Sağ(-1) yol genişliği sınırı
+        const wallSafeMax = (corridor.leftSideDist < 0.48) ? 0.12 : 0.56;
+        const wallSafeMin = (corridor.rightSideDist < 0.48) ? -0.12 : -0.56;
+
+        for (let cand of candOffsets) {
+            if (cand > wallSafeMax || cand < wallSafeMin) continue;
+            let cx = preWp[0] + preNorm[0] * cand;
+            let cy = preWp[1] + preNorm[1] * cand;
+            let aimAng = wrapToPi(Math.atan2(cy - car.y, cx - car.x) - car.heading);
+
+            // LiDAR FTG bu açıdaki serbest derinlik
+            let rayIdx = Math.max(0, Math.min(LIDAR_NUM_RAYS - 1, Math.round((aimAng + LIDAR_FOV_RAD / 2.0) / (LIDAR_FOV_RAD / (LIDAR_NUM_RAYS - 1)))));
+            let lidarDepth = ftgRanges[rayIdx];
+
+            // Bu aday ofsete en yakın engelin enine-boyuna güvenliği
+            let minLatClear = 2.0;
+            for (let it of closeCluster) {
+                // Engelin en yakın merkez çizgisi noktasına göre ofseti veya mevcut araç lat'ına göre mesafesi
+                let ax = preWp[0] + preNorm[0] * cand;
+                let ay = preWp[1] + preNorm[1] * cand;
+                // Aday ışın doğrusuna olan dik mesafe (aracın bu şeritten giderken engele yaklaşımı)
+                let ux = Math.cos(car.heading + aimAng);
+                let uy = Math.sin(car.heading + aimAng);
+                let odx = it.o.x - car.x;
+                let ody = it.o.y - car.y;
+                let proj = odx * ux + ody * uy;
+                if (proj > 0.1 && proj < L_d_pre + 2.5) {
+                    let perp = Math.abs(-odx * uy + ody * ux) - (it.o.radius || 0.22);
+                    if (perp < minLatClear) minLatClear = perp;
+                }
+            }
+
+            let score = Math.min(0.90, minLatClear) * 4.5 + Math.min(6.0, lidarDepth) * 0.45 - Math.abs(cand - OPT_OFFSETS[closestIdx]) * 0.35;
+            if (minLatClear < 0.20) score -= (0.20 - minLatClear) * 14.0;
+            if (overtakeSide !== 0 && overtakeHoldTimer > 0 && Math.sign(cand) === overtakeSide && Math.abs(cand) > 0.20) {
+                score += 0.65;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestCand = cand;
+                bestGapClear = minLatClear;
+            }
+        }
+        hasCleanPlannedGap = (bestScore > -1e8 && bestGapClear >= 0.22);
+        targetOffset = bestCand;
+        if (Math.abs(bestCand) > 0.18) {
+            overtakeSide = Math.sign(bestCand);
+            overtakeHoldTimer = racerAhead ? 1.5 : 0.75;
+        }
+        if (racerAhead) {
+            overtakeActive = true;
+            corridorStatus = `${bestCand >= 0 ? 'SOL' : 'SAĞ'} SOLLAMA (${racerAhead.fwd.toFixed(1)}m)`;
         } else {
-            targetOffset = -0.48; // Engel solda -> Sağa geç
-            corridorStatus = `SAĞ AÇIK ŞERİT (${nearestObs.fwd.toFixed(1)}m, ${nearestObs.o.cls === 3 ? 'YAYA' : 'ENGEL'})`;
+            let lead = primaryThreat || closeCluster[0];
+            corridorStatus = `${bestCand >= 0.1 ? 'SOL' : (bestCand <= -0.1 ? 'SAĞ' : 'ORTA')} KAPI/ŞERİT (${lead.fwd.toFixed(1)}m)`;
         }
     } else {
         targetOffset = OPT_OFFSETS[closestIdx];
         corridorStatus = "AÇIK YARIŞ KORİDORU (OPTIMUM APEX)";
     }
-    // Hızlı ve kararlı yanal şerit geçişi (3.5 m/s)
-    currentLaneOffset += Math.max(-3.5 * dtc, Math.min(3.5 * dtc, targetOffset - currentLaneOffset));
-    currentLaneOffset = Math.max(-0.65, Math.min(0.65, currentLaneOffset));
 
-    // 4. Pure Pursuit ile Hedef Takibi (Lookahead Multiplier ile Canlı Kalibrasyon)
-    let curSpd = Math.abs(car.speed);
-    let L_d = Math.max(1.1, Math.min(5.0, (0.95 + curSpd * 0.35) * TUNING.lookaheadMult));
-    if (minObsDist < 4.0) L_d = Math.max(1.1, L_d - 0.6 * (4.0 - minObsDist));
+    // Yan duvar yakınlığında hedef ofseti pist içine çek
+    if (corridor.leftSideDist < 0.38) targetOffset = Math.min(targetOffset, -0.22);
+    if (corridor.rightSideDist < 0.38) targetOffset = Math.max(targetOffset, +0.22);
+
+    // Hızlı ve kararlı yanal şerit geçişi (4.8 m/s -> hızlı sollamada ani yalpalamasız şerit açma)
+    currentLaneOffset += Math.max(-4.8 * dtc, Math.min(4.8 * dtc, targetOffset - currentLaneOffset));
+    currentLaneOffset = Math.max(-0.58, Math.min(0.58, currentLaneOffset));
+
+    // 4. Pure Pursuit + FTG Boşluk Harmanı (Lookahead Multiplier ile Canlı Kalibrasyon)
+    let L_d = Math.max(1.05, Math.min(5.0, (0.95 + curSpd * 0.35) * TUNING.lookaheadMult));
+    if (minPathObsDist < 4.0) L_d = Math.max(1.05, L_d - 0.55 * (4.0 - minPathObsDist));
 
     let stepsAhead = Math.max(2, Math.round(L_d / 0.71)); // 170.6m pist için kalibre edilmiş adım
     let tIdx = (closestIdx + stepsAhead) % nCl;
@@ -989,10 +1363,19 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
     let dy = aimY - car.y;
     let actualLd = Math.hypot(dx, dy) || L_d;
     let alpha = wrapToPi(Math.atan2(dy, dx) - car.heading);
-    let targetSteer = Math.atan2(2.0 * car.L * Math.sin(alpha), actualLd);
+    let ppSteer = Math.atan2(2.0 * car.L * Math.sin(alpha), actualLd);
+
+    // Hesaplanan ftgRanges boşluk açısını acil kaçış ve dar koridorlarda direksiyona bağla
+    let ftgBestAngle = findFtgBestAngle(ftgRanges, lidarData.relAngles, alpha);
+    let ftgSteer = Math.atan2(2.0 * car.L * Math.sin(ftgBestAngle), Math.max(1.1, Math.min(3.0, sweptCenterMin)));
+    let ftgBlend = 0.0;
+    if (sweptCenterMin < 2.6 || minPathObsDist < 3.5) {
+        ftgBlend = Math.min(0.68, Math.max((2.6 - sweptCenterMin) / 2.6, (3.5 - minPathObsDist) / 3.5) * 0.70);
+    }
+    let targetSteer = (1.0 - ftgBlend) * ppSteer + ftgBlend * ftgSteer;
 
     // 5. Gerçek Çoklu Engel Vektörel İtmesi (Superposition of Repulsive Forces):
-    if (true) {
+    {
         let netLatPush = 0.0;
         for (let o of obstacles) {
             let odx = o.x - car.x;
@@ -1000,7 +1383,7 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
             let fwd = odx * Math.cos(car.heading) + ody * Math.sin(car.heading);
             let lat = -odx * Math.sin(car.heading) + ody * Math.cos(car.heading);
 
-            if (fwd > -0.3 && fwd < 2.8 && Math.abs(lat) < 0.72) {
+            if (fwd > -0.25 && fwd < 2.8 && Math.abs(lat) < 0.72) {
                 let latDist = Math.abs(lat);
                 let pushStrength = (0.72 - latDist) / 0.72;
                 let dir = lat >= 0 ? -1.0 : 1.0;
@@ -1008,24 +1391,42 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
             }
         }
         netLatPush = Math.max(-1.0, Math.min(1.0, netLatPush));
-        targetSteer += netLatPush * (14.0 * Math.PI / 180.0);
+        let repulseScale = hasCleanPlannedGap ? 0.25 : 1.0;
+        targetSteer += netLatPush * (15.0 * Math.PI / 180.0) * repulseScale;
     }
 
     // 6. Yan Duba & Sınır Tamponu (LiDAR yan sektörler)
-    const WALL_LIMIT = 0.30;
-    if (corridor.leftSideDist < WALL_LIMIT) targetSteer -= 12.0 * (Math.PI / 180.0) * (WALL_LIMIT - corridor.leftSideDist) / WALL_LIMIT;
-    if (corridor.rightSideDist < WALL_LIMIT) targetSteer += 12.0 * (Math.PI / 180.0) * (WALL_LIMIT - corridor.rightSideDist) / WALL_LIMIT;
+    const WALL_LIMIT = 0.36;
+    if (corridor.leftSideDist < WALL_LIMIT) targetSteer -= 15.0 * (Math.PI / 180.0) * (WALL_LIMIT - corridor.leftSideDist) / WALL_LIMIT;
+    if (corridor.rightSideDist < WALL_LIMIT) targetSteer += 15.0 * (Math.PI / 180.0) * (WALL_LIMIT - corridor.rightSideDist) / WALL_LIMIT;
 
     targetSteer = Math.max(-car.maxSteer, Math.min(car.maxSteer, targetSteer));
     filteredSteer += STEER_FILTER * (targetSteer - filteredSteer);
     targetSteer = filteredSteer;
 
-    // 7. Akıllı Hız Profili: Düzlükte tam gaz, engel yanında kontrollü hız
+    // 7. Akıllı Hız Profili: Yanından geçilen kutuda dip fren yapma, sollamada hızlan
     let baseSpeed = Math.min(TUNING.maxSpeedLimit, OPT_SPEEDS[closestIdx % OPT_SPEEDS.length]);
     let targetSpeed = baseSpeed;
 
-    if (minObsDist < 4.5) {
-        targetSpeed = Math.min(targetSpeed, Math.max(3.5, minObsDist * 1.4));
+    if (blockingObs && blockingObs.fwd < 4.5) {
+        if (blockingObs.o.cls === 0 && overtakeActive && blockingObs.fwd > 1.4) {
+            targetSpeed = Math.min(targetSpeed, Math.max((blockingObs.o.speed || 2.5) + 1.4, blockingObs.fwd * 1.6));
+        } else {
+            targetSpeed = Math.min(targetSpeed, Math.max(1.8, blockingObs.fwd * 1.40));
+        }
+    } else if (overtakeActive && racerAhead) {
+        // Sollama şeridi açıkken rakip hızının üzerine çık
+        targetSpeed = Math.min(TUNING.maxSpeedLimit, Math.max(targetSpeed, (racerAhead.o.speed || 2.5) + 2.4));
+    } else if (aheadObstacles.length >= 2 && minObsDist < 5.5) {
+        // Çoklu şikan / koni kapısına yaklaşırken kontrollü geçiş hızı (9.5 m/s ile kör giriş yapma)
+        targetSpeed = Math.min(targetSpeed, Math.max(4.2, minObsDist * 1.15));
+    } else if (minObsDist < 2.2) {
+        // Yanından temiz geçilen kutu/engelde yalnızca hafif güvenlik tavanı (dip fren yok)
+        targetSpeed = Math.min(targetSpeed, Math.max(5.5, baseSpeed * 0.85));
+    }
+
+    if (scrapeExitSlowTimer > 0.0) {
+        targetSpeed = Math.min(targetSpeed, 3.0);
     }
 
     let stDeg = Math.abs(targetSteer) * 180 / Math.PI;
@@ -1038,39 +1439,97 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
         corridorStatus = `HIZ LİMİTİ 20 AKTİF (${speedLimitTimer.toFixed(1)}s)`;
     }
 
-    // Otonom Paralel Park Durum Makinesi (4 Aşamalı Geri Manevra)
+    // 7.1 Duvar Sürtünmesi / Tıkanma Kurtarması (23. sn kilitlenmesini önler)
+    if (parkingPhase === 0 && !isStoppedForSign && scrapeCooldownTimer <= 0.0) {
+        let isStalledNearObstacle = (car.speed < 0.40 && targetSpeed > 0.5 && (sweptCenterMin < 0.85 || minPathObsDist < 0.85 || corridor.leftSideDist < 0.25 || corridor.rightSideDist < 0.25));
+        if (isStalledNearObstacle) {
+            stallAccumTimer += dtc;
+            if (stallAccumTimer > 0.35 && scrapeRecoveryTimer <= 0.0) {
+                scrapeRecoveryTimer = 0.45;
+                scrapeCooldownTimer = 1.60;
+                scrapeExitSlowTimer = 0.85;
+                scrapeRecoveryDir = (corridor.leftSideDist >= corridor.rightSideDist) ? 1 : -1;
+                currentLaneOffset = scrapeRecoveryDir * 0.28;
+                stallAccumTimer = 0.0;
+            }
+        } else {
+            stallAccumTimer = Math.max(0.0, stallAccumTimer - dtc * 2.0);
+        }
+    }
+
+    let inScrapeRecovery = false;
+    if (scrapeRecoveryTimer > 0.0 && parkingPhase === 0) {
+        if (sweptCenterMin > 1.5 && minPathObsDist > 1.0 && corridor.leftSideDist > 0.35 && corridor.rightSideDist > 0.35) {
+            scrapeRecoveryTimer = 0.0;
+        } else {
+            scrapeRecoveryTimer -= dtc;
+            inScrapeRecovery = true;
+            targetSpeed = -1.25;
+            // Geri giderken burunu açık tarafa çevir (sol açıksa steer < 0 -> burun sola, sağ açıksa steer > 0 -> burun sağa)
+            targetSteer = (scrapeRecoveryDir > 0) ? -0.36 : 0.36;
+            corridorStatus = `DUVAR / ENGEL KURTARMA (${scrapeRecoveryTimer.toFixed(2)}s)`;
+        }
+    }
+
+    // Otonom Paralel Park Durum Makinesi (5 Aşamalı Geri Manevra + Şeride Çıkış)
     if (parkingPhase > 0) {
         parkingTimer -= dtc;
         if (parkingPhase === 1) {
             targetSpeed = 1.4;
             targetSteer = 0.0;
-            corridorStatus = "OTONOM PARK [1/4]: CEBE HİZALANIYOR";
+            corridorStatus = "OTONOM PARK [1/5]: CEBE HİZALANIYOR";
             if (parkingTimer <= 0) { parkingPhase = 2; parkingTimer = 1.35; }
         } else if (parkingPhase === 2) {
             targetSpeed = -1.2;
             targetSteer = -0.42; // Sağa kırıp geri gir
-            corridorStatus = "OTONOM PARK [2/4]: GERİ MANEVRA (SAĞ)";
+            corridorStatus = "OTONOM PARK [2/5]: GERİ MANEVRA (SAĞ)";
             if (parkingTimer <= 0) { parkingPhase = 3; parkingTimer = 1.25; }
         } else if (parkingPhase === 3) {
             targetSpeed = -1.1;
             targetSteer = +0.42; // Sola kırıp paralel hizala
-            corridorStatus = "OTONOM PARK [3/4]: PARALEL DÜZELTME (SOL)";
+            corridorStatus = "OTONOM PARK [3/5]: PARALEL DÜZELTME (SOL)";
             if (parkingTimer <= 0) { parkingPhase = 4; parkingTimer = 2.5; }
         } else if (parkingPhase === 4) {
             targetSpeed = 0.0;
             targetSteer = 0.0;
-            corridorStatus = "OTONOM PARK [4/4]: PARK TAMAMLANDI!";
+            corridorStatus = "OTONOM PARK [4/5]: PARK TAMAMLANDI!";
+            if (parkingTimer <= 0) { parkingPhase = 5; parkingTimer = 1.0; }
+        } else if (parkingPhase === 5) {
+            targetSpeed = 1.4;
+            targetSteer = +0.22; // Sola yumuşak direksiyonla şeride geri çık
+            corridorStatus = "OTONOM PARK [5/5]: ŞERİDE ÇIKIŞ (SOL)";
             if (parkingTimer <= 0) { parkingPhase = 0; }
         }
     }
 
+    // 8. TTC & Net Gaz/Fren Ayrımı (Yan engelde asla dip fren yok)
     let vRef = Math.max(0.1, Math.abs(car.speed));
-    let minObsForTtc = Math.min(minObsDist, corridor.centerMin);
+    let minObsForTtc = Math.min(minPathObsDist, sweptCenterMin);
     let ttc = minObsForTtc / vRef;
-    let emergencyBrake = (parkingPhase === 0) && ((ttc < TUNING.ttcThreshold && car.speed > 0.4) || (nearestObs && nearestObs.fwd < 0.75 && Math.abs(nearestObs.lat) < 0.42 && car.speed > 1.0));
+    let ttcObs = minPathObsDist / vRef;
+    let ttcWall = sweptCenterMin / vRef;
+    let emergencyBrake = (parkingPhase === 0 && !inScrapeRecovery) && (
+        (ttcObs < TUNING.ttcThreshold && car.speed > 0.6 && minPathObsDist < 1.6) ||
+        (ttcWall < TUNING.ttcThreshold && car.speed > 0.6 && sweptCenterMin < 0.55) ||
+        (blockingObs && blockingObs.fwd < 0.60 && Math.abs(blockingObs.lat) < (HALF_SWEPT_CAR + (blockingObs.o.radius || 0.20)) && car.speed > 0.9)
+    );
     if (isStoppedForSign) {
         targetSpeed = 0.0;
         corridorStatus = `LEVHA / YAYA DURUŞU (${stopTimer.toFixed(1)}s)`;
+    }
+
+    let brakeCmd = 0.0;
+    let throttleCmd = 0.0;
+    if (emergencyBrake || isStoppedForSign || (parkingPhase === 4)) {
+        brakeCmd = 1.0;
+        throttleCmd = 0.0;
+        targetSpeed = 0.0;
+    } else if (!inScrapeRecovery && parkingPhase === 0 && targetSpeed < car.speed - 0.85) {
+        brakeCmd = Math.min(0.65, (car.speed - targetSpeed) * 0.25);
+        throttleCmd = 0.0;
+    } else if (targetSpeed > 0.05) {
+        throttleCmd = Math.min(1.0, Math.max(0.15, targetSpeed / Math.max(1.0, TUNING.maxSpeedLimit)));
+        brakeCmd = 0.0;
     }
 
     // Görev Rozetini Güncelle
@@ -1079,6 +1538,7 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
         if (parkingPhase > 0) mBadge.innerText = "GÖREV: OTONOM PARK";
         else if (isStoppedForSign) mBadge.innerText = "GÖREV: DUR BEKLEME";
         else if (activeSpeedLimit !== null) mBadge.innerText = "GÖREV: HIZ LİMİTİ 20";
+        else if (overtakeActive) mBadge.innerText = "GÖREV: AKTİF SOLLAMA";
         else if (car.isDrifting) mBadge.innerText = "GÖREV: YARIŞ (DRIFT!)";
         else mBadge.innerText = "GÖREV: YARIŞ (APEX)";
     }
@@ -1089,10 +1549,12 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
     return {
         targetSteer,
         targetSpeed,
+        throttleCmd,
+        brakeCmd,
         emergencyBrake,
         isStoppedForSign,
         ttc,
-        minFrontDist: corridor.centerMin,
+        minFrontDist: sweptCenterMin,
         minObsAngleDecideg,
         latErr,
         dCl: minDist,
@@ -1106,6 +1568,421 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
         lookaheadWp: [aimX, aimY],
         dLeft: corridor.leftSideDist,
         dRight: corridor.rightSideDist
+    };
+}
+
+// =========================================================================
+// 5.1 İZOLASYONLU DİNAMİK RAKİP RC ARACI AI KONTROLCÜSÜ (STAGE 2)
+// =========================================================================
+function computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt = 1/60) {
+    let rCar = obs.aiCar;
+    if (!obs._aiState) {
+        obs._aiState = {
+            currentLaneOffset: 0.0,
+            filteredSteer: 0.0,
+            stopTimer: 0.0,
+            stopCooldown: 0.0,
+            isStoppedForSign: false,
+            overtakeSide: 0,
+            overtakeHoldTimer: 0.0,
+            scrapeRecoveryTimer: 0.0,
+            scrapeRecoveryDir: 1,
+            scrapeCooldownTimer: 0.0,
+            scrapeExitSlowTimer: 0.0,
+            stallAccumTimer: 0.0
+        };
+    }
+    let state = obs._aiState;
+    let nCl = N_CL;
+    let dtc = dt || (1 / 60);
+
+    // 1. En yakın yarış çizgisi noktası (Yerel pencere [-6, +28] + Global yön-hizalı arama)
+    let startIdx = (rCar.currentWpIdx !== undefined) ? ((rCar.currentWpIdx % nCl) + nCl) % nCl : 0;
+    let closestIdx = startIdx;
+    let minDist = 999;
+    for (let offset = -6; offset <= 28; offset++) {
+        let idx = ((startIdx + offset) % nCl + nCl) % nCl;
+        let d = Math.hypot(CENTERLINE[idx][0] - rCar.x, CENTERLINE[idx][1] - rCar.y);
+        if (d < minDist) { minDist = d; closestIdx = idx; }
+    }
+    if (minDist > 1.4 || rCar.currentWpIdx === undefined) {
+        let bestScore = 1e9;
+        let bestIdx = closestIdx;
+        let bestDist = minDist;
+        let hx = Math.cos(rCar.heading);
+        let hy = Math.sin(rCar.heading);
+        for (let i = 0; i < nCl; i++) {
+            let dist = Math.hypot(CENTERLINE[i][0] - rCar.x, CENTERLINE[i][1] - rCar.y);
+            let pN = CENTERLINE[(i + 1) % nCl];
+            let tdx = pN[0] - CENTERLINE[i][0];
+            let tdy = pN[1] - CENTERLINE[i][1];
+            let tLen = Math.hypot(tdx, tdy) || 1e-5;
+            let cosAlign = (tdx * hx + tdy * hy) / tLen;
+            let score = dist + (cosAlign < 0 ? 6.0 : 0.0);
+            if (score < bestScore) {
+                bestScore = score;
+                bestIdx = i;
+                bestDist = dist;
+            }
+        }
+        closestIdx = bestIdx;
+        minDist = bestDist;
+    }
+    rCar.currentWpIdx = closestIdx;
+    obs.wpIdx = closestIdx;
+
+    // 2. Canlı 16 Sektör Analizi
+    let corridor = analyze16CorridorSectors(rivalLidar);
+
+    // 2.1 Follow-The-Gap + Disparity Extender + Safety Bubble
+    const R_CAR = TUNING.bubbleRadius || 0.18;
+    const SAFETY_MARGIN = 0.10;
+    const DISPARITY_THRESH = TUNING.disparityThresh || 0.35;
+    let ftgRanges = new Float32Array(rivalLidar.ranges);
+
+    for (let i = 0; i < LIDAR_NUM_RAYS - 1; i++) {
+        let aDeg = rivalLidar.relAngles[i] * (180.0 / Math.PI);
+        if (aDeg < -90.0 || aDeg > 90.0) continue;
+        let diff = ftgRanges[i + 1] - ftgRanges[i];
+        if (Math.abs(diff) > DISPARITY_THRESH) {
+            let rClose = Math.min(ftgRanges[i], ftgRanges[i + 1]);
+            if (rClose > 0.15) {
+                let deltaTheta = Math.asin(Math.min(1.0, (R_CAR + SAFETY_MARGIN) / rClose));
+                let numBeams = Math.round(deltaTheta / (LIDAR_FOV_RAD / LIDAR_NUM_RAYS));
+                if (diff > 0) {
+                    let endK = Math.min(LIDAR_NUM_RAYS, i + 1 + numBeams);
+                    for (let k = i + 1; k < endK; k++) ftgRanges[k] = Math.min(ftgRanges[k], rClose);
+                } else {
+                    let startK = Math.max(0, i - numBeams);
+                    for (let k = startK; k <= i; k++) ftgRanges[k] = Math.min(ftgRanges[k], rClose);
+                }
+            }
+        }
+    }
+
+    // Safety Bubble
+    let minFrontIdx = Math.floor(LIDAR_NUM_RAYS / 2);
+    let minFrontR = LIDAR_MAX_RANGE;
+    for (let i = 0; i < LIDAR_NUM_RAYS; i++) {
+        let aDeg = rivalLidar.relAngles[i] * (180.0 / Math.PI);
+        if (aDeg >= -90.0 && aDeg <= 90.0 && ftgRanges[i] < minFrontR) {
+            minFrontR = ftgRanges[i];
+            minFrontIdx = i;
+        }
+    }
+    if (minFrontR < 2.2) {
+        let bubbleRad = Math.asin(Math.min(1.0, R_CAR / Math.max(0.2, minFrontR)));
+        let bubbleBeams = Math.round(bubbleRad / (LIDAR_FOV_RAD / LIDAR_NUM_RAYS));
+        for (let k = Math.max(0, minFrontIdx - bubbleBeams); k < Math.min(LIDAR_NUM_RAYS, minFrontIdx + bubbleBeams); k++) {
+            ftgRanges[k] = 0.0;
+        }
+    }
+
+    // 2.2 Trafik İşaretleri, Kırmızı Işık ve Yaya İtaati
+    if (state.stopCooldown > 0) state.stopCooldown -= dtc;
+    if (!state.isStoppedForSign && state.stopCooldown <= 0) {
+        for (let o of otherObstaclesPlusEgo) {
+            let isSignOrPed = (o.cls === 3 || o.cls === 4 || o.cls === 14 || (o.cls === 11 && o.signSubType === "light_red"));
+            if (isSignOrPed) {
+                let dx = o.x - rCar.x;
+                let dy = o.y - rCar.y;
+                let fwd = dx * Math.cos(rCar.heading) + dy * Math.sin(rCar.heading);
+                let lat = -dx * Math.sin(rCar.heading) + dy * Math.cos(rCar.heading);
+                let dist = Math.hypot(dx, dy);
+                let angleDeg = Math.abs(Math.atan2(lat, fwd) * (180.0 / Math.PI));
+                if (fwd > 0.15 && dist < 1.75 && angleDeg < 35.0) {
+                    state.isStoppedForSign = true;
+                    state.stopTimer = (o.cls === 14 || o.signSubType === "light_red") ? 2.5 : 3.0;
+                    break;
+                }
+            }
+        }
+    }
+    if (state.isStoppedForSign) {
+        state.stopTimer -= dtc;
+        if (state.stopTimer <= 0) {
+            state.isStoppedForSign = false;
+            state.stopCooldown = 5.0;
+        }
+    }
+
+    // 3. Kavisli Ackermann Koridoru ve Ön Engel Filtresi
+    const HALF_SWEPT_CAR = rCar.width * 0.5 + 0.08;
+    let minObsDist = 12.0;
+    let minPathObsDist = 12.0;
+    let targetOffset = OPT_OFFSETS[closestIdx];
+
+    let sweptCenterMin = LIDAR_MAX_RANGE;
+    let kappaCurve = Math.tan(rCar.steer) / rCar.L;
+    for (let i = 0; i < LIDAR_NUM_RAYS; i++) {
+        let a = rivalLidar.relAngles[i];
+        let r = rivalLidar.ranges[i];
+        let aDeg = a * (180.0 / Math.PI);
+        if (aDeg >= -50.0 && aDeg <= 50.0) {
+            let xFwd = r * Math.cos(a);
+            let yLatSigned = r * Math.sin(a);
+            let yRelCurve = yLatSigned - 0.5 * kappaCurve * xFwd * xFwd;
+            if (xFwd > 0.05 && Math.abs(yRelCurve) < 0.34 && xFwd < sweptCenterMin) {
+                sweptCenterMin = xFwd;
+            }
+        }
+    }
+
+    let nearestObs = null;
+    let blockingObs = null;
+    let aheadObstacles = [];
+    for (let o of otherObstaclesPlusEgo) {
+        if (o.cls > 3) continue; // Sadece fiziksel engeller (araba, kutu, koni, yaya)
+        let dx = o.x - rCar.x;
+        let dy = o.y - rCar.y;
+        let fwd = dx * Math.cos(rCar.heading) + dy * Math.sin(rCar.heading);
+        let lat = -dx * Math.sin(rCar.heading) + dy * Math.cos(rCar.heading);
+
+        if (fwd > 0.15 && fwd < 9.0 && Math.abs(lat) < 1.25) {
+            let item = { o, fwd, lat };
+            aheadObstacles.push(item);
+            if (fwd < minObsDist) {
+                minObsDist = fwd;
+                nearestObs = item;
+            }
+            let pathHalfW = HALF_SWEPT_CAR + (o.radius || 0.22);
+            if (fwd > 0.08 && Math.abs(lat) < pathHalfW && fwd < minPathObsDist) {
+                minPathObsDist = fwd;
+                blockingObs = item;
+            }
+        }
+    }
+
+    if (state.overtakeHoldTimer > 0) state.overtakeHoldTimer -= dtc;
+    else state.overtakeSide = 0;
+    if (state.scrapeCooldownTimer > 0) state.scrapeCooldownTimer -= dtc;
+    if (state.scrapeExitSlowTimer > 0) state.scrapeExitSlowTimer -= dtc;
+
+    // Çoklu Şerit Planlayıcı ve Sollama
+    let curSpd = Math.abs(rCar.speed);
+    let L_d_pre = Math.max(1.1, Math.min(4.8, (0.95 + curSpd * 0.35) * (TUNING.lookaheadMult || 1.0)));
+    let preSteps = Math.max(2, Math.round(L_d_pre / 0.71));
+    let preIdx = (closestIdx + preSteps) % nCl;
+    let preWp = CENTERLINE[preIdx];
+    let preNorm = CL_NORMALS[preIdx];
+
+    let overtakeActive = false;
+    let racerAhead = aheadObstacles.find(it => it.o.cls === 0 && it.fwd < 8.5);
+    let closeCluster = aheadObstacles.filter(it => it.fwd < 7.5);
+
+    let hasCleanPlannedGap = false;
+    if (closeCluster.length > 0) {
+        const candOffsets = [-0.52, -0.26, 0.0, 0.26, 0.52];
+        let bestCand = 0.0;
+        let bestScore = -1e9;
+        let bestGapClear = 0.0;
+        const wallSafeMax = (corridor.leftSideDist < 0.48) ? 0.12 : 0.56;
+        const wallSafeMin = (corridor.rightSideDist < 0.48) ? -0.12 : -0.56;
+
+        for (let cand of candOffsets) {
+            if (cand > wallSafeMax || cand < wallSafeMin) continue;
+            let cx = preWp[0] + preNorm[0] * cand;
+            let cy = preWp[1] + preNorm[1] * cand;
+            let aimAng = wrapToPi(Math.atan2(cy - rCar.y, cx - rCar.x) - rCar.heading);
+
+            let rayIdx = Math.max(0, Math.min(LIDAR_NUM_RAYS - 1, Math.round((aimAng + LIDAR_FOV_RAD / 2.0) / (LIDAR_FOV_RAD / (LIDAR_NUM_RAYS - 1)))));
+            let lidarDepth = ftgRanges[rayIdx];
+
+            let minLatClear = 2.0;
+            for (let it of closeCluster) {
+                let ux = Math.cos(rCar.heading + aimAng);
+                let uy = Math.sin(rCar.heading + aimAng);
+                let odx = it.o.x - rCar.x;
+                let ody = it.o.y - rCar.y;
+                let proj = odx * ux + ody * uy;
+                if (proj > 0.1 && proj < L_d_pre + 2.5) {
+                    let perp = Math.abs(-odx * uy + ody * ux) - (it.o.radius || 0.22);
+                    if (perp < minLatClear) minLatClear = perp;
+                }
+            }
+
+            let score = Math.min(0.90, minLatClear) * 4.5 + Math.min(6.0, lidarDepth) * 0.45 - Math.abs(cand - OPT_OFFSETS[closestIdx]) * 0.35;
+            if (minLatClear < 0.20) score -= (0.20 - minLatClear) * 14.0;
+            if (state.overtakeSide !== 0 && state.overtakeHoldTimer > 0 && Math.sign(cand) === state.overtakeSide && Math.abs(cand) > 0.20) {
+                score += 0.65;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestCand = cand;
+                bestGapClear = minLatClear;
+            }
+        }
+        hasCleanPlannedGap = (bestScore > -1e8 && bestGapClear >= 0.22);
+        targetOffset = bestCand;
+        if (Math.abs(bestCand) > 0.18) {
+            state.overtakeSide = Math.sign(bestCand);
+            state.overtakeHoldTimer = racerAhead ? 1.5 : 0.75;
+        }
+        if (racerAhead) {
+            overtakeActive = true;
+        }
+    } else {
+        targetOffset = OPT_OFFSETS[closestIdx];
+    }
+
+    if (corridor.leftSideDist < 0.38) targetOffset = Math.min(targetOffset, -0.22);
+    if (corridor.rightSideDist < 0.38) targetOffset = Math.max(targetOffset, +0.22);
+
+    state.currentLaneOffset += Math.max(-4.8 * dtc, Math.min(4.8 * dtc, targetOffset - state.currentLaneOffset));
+    state.currentLaneOffset = Math.max(-0.58, Math.min(0.58, state.currentLaneOffset));
+
+    // 4. Pure Pursuit + FTG Harmanı
+    let L_d = Math.max(1.05, Math.min(5.0, (0.95 + curSpd * 0.35) * (TUNING.lookaheadMult || 1.0)));
+    if (minPathObsDist < 4.0) L_d = Math.max(1.05, L_d - 0.55 * (4.0 - minPathObsDist));
+
+    let stepsAhead = Math.max(2, Math.round(L_d / 0.71));
+    let tIdx = (closestIdx + stepsAhead) % nCl;
+    let targetWp = CENTERLINE[tIdx];
+    let tNorm = CL_NORMALS[tIdx];
+
+    let aimX = targetWp[0] + tNorm[0] * state.currentLaneOffset;
+    let aimY = targetWp[1] + tNorm[1] * state.currentLaneOffset;
+
+    let dx = aimX - rCar.x;
+    let dy = aimY - rCar.y;
+    let actualLd = Math.hypot(dx, dy) || L_d;
+    let alpha = wrapToPi(Math.atan2(dy, dx) - rCar.heading);
+    let ppSteer = Math.atan2(2.0 * rCar.L * Math.sin(alpha), actualLd);
+
+    let ftgBestAngle = findFtgBestAngle(ftgRanges, rivalLidar.relAngles, alpha);
+    let ftgSteer = Math.atan2(2.0 * rCar.L * Math.sin(ftgBestAngle), Math.max(1.1, Math.min(3.0, sweptCenterMin)));
+    let ftgBlend = 0.0;
+    if (sweptCenterMin < 2.6 || minPathObsDist < 3.5) {
+        ftgBlend = Math.min(0.68, Math.max((2.6 - sweptCenterMin) / 2.6, (3.5 - minPathObsDist) / 3.5) * 0.70);
+    }
+    let targetSteer = (1.0 - ftgBlend) * ppSteer + ftgBlend * ftgSteer;
+
+    // 5. Engel Vektörel İtmesi
+    {
+        let netLatPush = 0.0;
+        for (let o of otherObstaclesPlusEgo) {
+            if (o.cls > 3) continue;
+            let odx = o.x - rCar.x;
+            let ody = o.y - rCar.y;
+            let fwd = odx * Math.cos(rCar.heading) + ody * Math.sin(rCar.heading);
+            let lat = -odx * Math.sin(rCar.heading) + ody * Math.cos(rCar.heading);
+
+            if (fwd > -0.25 && fwd < 2.8 && Math.abs(lat) < 0.72) {
+                let latDist = Math.abs(lat);
+                let pushStrength = (0.72 - latDist) / 0.72;
+                let dir = lat >= 0 ? -1.0 : 1.0;
+                netLatPush += dir * pushStrength;
+            }
+        }
+        netLatPush = Math.max(-1.0, Math.min(1.0, netLatPush));
+        let repulseScale = hasCleanPlannedGap ? 0.25 : 1.0;
+        targetSteer += netLatPush * (15.0 * Math.PI / 180.0) * repulseScale;
+    }
+
+    // 6. Yan Duvar Tamponu
+    const WALL_LIMIT = 0.36;
+    if (corridor.leftSideDist < WALL_LIMIT) targetSteer -= 15.0 * (Math.PI / 180.0) * (WALL_LIMIT - corridor.leftSideDist) / WALL_LIMIT;
+    if (corridor.rightSideDist < WALL_LIMIT) targetSteer += 15.0 * (Math.PI / 180.0) * (WALL_LIMIT - corridor.rightSideDist) / WALL_LIMIT;
+
+    targetSteer = Math.max(-rCar.maxSteer, Math.min(rCar.maxSteer, targetSteer));
+    state.filteredSteer += STEER_FILTER * (targetSteer - state.filteredSteer);
+    targetSteer = state.filteredSteer;
+
+    // 7. Akıllı Hız Profili
+    let maxRivalSpeed = rCar.customMaxSpeed !== undefined ? rCar.customMaxSpeed : 3.2;
+    let baseSpeed = Math.min(maxRivalSpeed, OPT_SPEEDS[closestIdx % OPT_SPEEDS.length]);
+    let targetSpeed = baseSpeed;
+
+    if (blockingObs && blockingObs.fwd < 4.5) {
+        if (blockingObs.o.cls === 0 && overtakeActive && blockingObs.fwd > 1.4) {
+            targetSpeed = Math.min(targetSpeed, Math.max((blockingObs.o.speed || 2.5) + 1.2, blockingObs.fwd * 1.5));
+        } else {
+            targetSpeed = Math.min(targetSpeed, Math.max(1.6, blockingObs.fwd * 1.35));
+        }
+    } else if (overtakeActive && racerAhead) {
+        targetSpeed = Math.min(maxRivalSpeed, Math.max(targetSpeed, (racerAhead.o.speed || 2.5) + 1.2));
+    } else if (aheadObstacles.length >= 2 && minObsDist < 5.5) {
+        targetSpeed = Math.min(targetSpeed, Math.max(2.8, minObsDist * 1.15));
+    } else if (minObsDist < 2.2) {
+        targetSpeed = Math.min(targetSpeed, Math.max(3.0, baseSpeed * 0.85));
+    }
+
+    if (state.scrapeExitSlowTimer > 0.0) {
+        targetSpeed = Math.min(targetSpeed, 2.2);
+    }
+
+    let stDeg = Math.abs(targetSteer) * 180 / Math.PI;
+    if (stDeg > 22.0) targetSpeed = Math.min(targetSpeed, 2.6);
+    else if (stDeg > 15.0) targetSpeed = Math.min(targetSpeed, 3.4);
+    else if (stDeg > 8.0) targetSpeed = Math.min(targetSpeed, 4.5);
+
+    // 7.1 Duvar / Engel Tıkanma Kurtarması
+    if (!state.isStoppedForSign && state.scrapeCooldownTimer <= 0.0) {
+        let isStalled = (rCar.speed < 0.35 && targetSpeed > 0.5 && (sweptCenterMin < 0.85 || minPathObsDist < 0.85 || corridor.leftSideDist < 0.25 || corridor.rightSideDist < 0.25));
+        if (isStalled) {
+            state.stallAccumTimer += dtc;
+            if (state.stallAccumTimer > 0.35 && state.scrapeRecoveryTimer <= 0.0) {
+                state.scrapeRecoveryTimer = 0.45;
+                state.scrapeCooldownTimer = 1.60;
+                state.scrapeExitSlowTimer = 0.85;
+                state.scrapeRecoveryDir = (corridor.leftSideDist >= corridor.rightSideDist) ? 1 : -1;
+                state.currentLaneOffset = state.scrapeRecoveryDir * 0.28;
+                state.stallAccumTimer = 0.0;
+            }
+        } else {
+            state.stallAccumTimer = Math.max(0.0, state.stallAccumTimer - dtc * 2.0);
+        }
+    }
+
+    let inScrapeRecovery = false;
+    if (state.scrapeRecoveryTimer > 0.0) {
+        if (sweptCenterMin > 1.5 && minPathObsDist > 1.0 && corridor.leftSideDist > 0.35 && corridor.rightSideDist > 0.35) {
+            state.scrapeRecoveryTimer = 0.0;
+        } else {
+            state.scrapeRecoveryTimer -= dtc;
+            inScrapeRecovery = true;
+            targetSpeed = -1.25;
+            targetSteer = (state.scrapeRecoveryDir > 0) ? -0.36 : 0.36;
+        }
+    }
+
+    // 8. Kavisli TTC ve Fren
+    let vRef = Math.max(0.1, Math.abs(rCar.speed));
+    let minObsForTtc = Math.min(minPathObsDist, sweptCenterMin);
+    let ttc = minObsForTtc / vRef;
+    let ttcObs = minPathObsDist / vRef;
+    let ttcWall = sweptCenterMin / vRef;
+    let emergencyBrake = (!inScrapeRecovery) && (
+        (ttcObs < TUNING.ttcThreshold && rCar.speed > 0.6 && minPathObsDist < 1.6) ||
+        (ttcWall < TUNING.ttcThreshold && rCar.speed > 0.6 && sweptCenterMin < 0.55) ||
+        (blockingObs && blockingObs.fwd < 0.60 && Math.abs(blockingObs.lat) < (HALF_SWEPT_CAR + (blockingObs.o.radius || 0.20)) && rCar.speed > 0.9)
+    );
+
+    if (state.isStoppedForSign) {
+        targetSpeed = 0.0;
+    }
+
+    let brakeCmd = 0.0;
+    let throttleCmd = 0.0;
+    if (emergencyBrake || state.isStoppedForSign) {
+        brakeCmd = 1.0;
+        throttleCmd = 0.0;
+        targetSpeed = 0.0;
+    } else if (!inScrapeRecovery && targetSpeed < rCar.speed - 0.85) {
+        brakeCmd = Math.min(0.65, (rCar.speed - targetSpeed) * 0.25);
+        throttleCmd = 0.0;
+    } else if (targetSpeed > 0.05) {
+        throttleCmd = Math.min(1.0, Math.max(0.15, targetSpeed / Math.max(1.0, maxRivalSpeed)));
+        brakeCmd = 0.0;
+    }
+
+    return {
+        targetSteer,
+        targetSpeed,
+        throttleCmd,
+        brakeCmd,
+        emergencyBrake,
+        isStoppedForSign: state.isStoppedForSign
     };
 }
 
@@ -1762,6 +2639,22 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
         const parkSignTex = createParkSignTexture();
         const speed20SignTex = createSpeed20SignTexture();
 
+        function createGenericSignTexture(label, bgHex, fgHex) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512; canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = bgHex;
+            ctx.fillRect(20, 20, 472, 472);
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 22;
+            ctx.strokeRect(36, 36, 440, 440);
+            ctx.fillStyle = fgHex;
+            ctx.font = '900 120px system-ui, sans-serif';
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText(label, 256, 260);
+            return new THREE.CanvasTexture(canvas);
+        }
+
         function createFloatingBadge(text, colorHex, icon = "") {
             const canvas = document.createElement('canvas');
             canvas.width = 300;
@@ -1997,16 +2890,51 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
             let badgeCol = 0xef4444;
             let badgeIcon = "🛑";
 
-            if (subType === "park") {
+            if (subType === "park" || subType === "sign_parking") {
                 chosenTex = parkSignTex;
                 badgeText = "OTONOM PARK [P]";
-                badgeCol = 0x38bdf8;
+                badgeCol = 0x0ea5e9;
                 badgeIcon = "🅿️";
             } else if (subType === "speed20") {
                 chosenTex = speed20SignTex;
                 badgeText = "HIZ LİMİTİ 20";
                 badgeCol = 0xa855f7;
                 badgeIcon = "⚡";
+            } else if (subType === "crosswalk" || subType === "sign_crosswalk") {
+                chosenTex = createGenericSignTexture("YAYA", "#2563eb", "#ffffff");
+                badgeText = "YAYA GEÇİDİ";
+                badgeCol = 0x3b82f6;
+                badgeIcon = "🚸";
+            } else if (subType === "priority" || subType === "sign_priority") {
+                chosenTex = createGenericSignTexture("ÖNCELİK", "#eab308", "#0f172a");
+                badgeText = "ÖNCELİKLİ YOL";
+                badgeCol = 0xeab308;
+                badgeIcon = "◆";
+            } else if (subType === "highway_entry" || subType === "sign_highway_entry") {
+                chosenTex = createGenericSignTexture("OTO+", "#10b981", "#ffffff");
+                badgeText = "OTOYOL GİRİŞ";
+                badgeCol = 0x10b981;
+                badgeIcon = "🛣️";
+            } else if (subType === "highway_exit" || subType === "sign_highway_exit") {
+                chosenTex = createGenericSignTexture("OTO-", "#14b8a6", "#ffffff");
+                badgeText = "OTOYOL ÇIKIŞ";
+                badgeCol = 0x14b8a6;
+                badgeIcon = "↘️";
+            } else if (subType === "no_entry" || subType === "sign_no_entry") {
+                chosenTex = createGenericSignTexture("STOP!", "#b91c1c", "#ffffff");
+                badgeText = "GİRİLMEZ";
+                badgeCol = 0xb91c1c;
+                badgeIcon = "⛔";
+            } else if (subType === "traffic_light" || subType === "light_red") {
+                chosenTex = createGenericSignTexture("RED", "#dc2626", "#ffffff");
+                badgeText = "TRAFİK IŞIĞI (KIRMIZI)";
+                badgeCol = 0xef4444;
+                badgeIcon = "🚦";
+            } else if (subType === "light_green") {
+                chosenTex = createGenericSignTexture("GO", "#16a34a", "#ffffff");
+                badgeText = "TRAFİK IŞIĞI (YEŞİL)";
+                badgeCol = 0x22c55e;
+                badgeIcon = "🟢";
             }
 
             const backPlate = new THREE.Mesh(
@@ -2124,8 +3052,8 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
             } else if (obs.cls === 3) {
                 grp.add(createPedestrian3D());
 
-            } else if (obs.cls === 4) {
-                grp.add(createTrafficSign3D(obs.signSubType || "stop"));
+            } else if ((obs.cls >= 4 && obs.cls <= 11) || obs.cls >= 14) {
+                grp.add(createTrafficSign3D(obs.signSubType || TARGET_CLASSES[obs.cls] || "stop"));
             }
 
             grp.position.copy(worldToThree(obs.x, obs.y));
@@ -2257,7 +3185,7 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
             return detections;
         }
 
-        function renderYOLOBoundingBoxes(detections) {
+        function renderYOLOBoundingBoxes(detections, sourceLabel = 'GT SIM') {
             yoloCtx.clearRect(0, 0, 640, 640);
 
             // Merkez Crosshair
@@ -2267,6 +3195,19 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
             yoloCtx.moveTo(300, 320); yoloCtx.lineTo(340, 320);
             yoloCtx.moveTo(320, 300); yoloCtx.lineTo(320, 340);
             yoloCtx.stroke();
+
+            // Algılama Kaynağı Rozeti (GPU ONNX vs GT SIM)
+            const isGpuSrc = sourceLabel === 'GPU ONNX';
+            const srcBadgeText = `${sourceLabel} (${detections.length})`;
+            yoloCtx.font = 'bold 11px monospace';
+            const srcW = yoloCtx.measureText(srcBadgeText).width + 16;
+            yoloCtx.fillStyle = isGpuSrc ? 'rgba(6, 78, 59, 0.88)' : 'rgba(120, 53, 15, 0.88)';
+            yoloCtx.fillRect(10, 10, srcW, 22);
+            yoloCtx.strokeStyle = isGpuSrc ? '#34d399' : '#fbbf24';
+            yoloCtx.lineWidth = 1.5;
+            yoloCtx.strokeRect(10, 10, srcW, 22);
+            yoloCtx.fillStyle = isGpuSrc ? '#6ee7b7' : '#fde68a';
+            yoloCtx.fillText(srcBadgeText, 18, 25);
 
             for (let det of detections) {
                 let [u1, v1, u2, v2] = det.bbox;
@@ -2289,7 +3230,9 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
                 yoloCtx.stroke();
 
                 // Bilgi Rozeti
-                let badgeText = `${det.clsName} ${Math.round(det.conf * 100)}% | ${det.distM.toFixed(2)}m (${det.thetaDeg > 0 ? '+' : ''}${det.thetaDeg.toFixed(1)}°)`;
+                let distTxt = Number.isFinite(det.distM) ? `${det.distM.toFixed(2)}m` : '--m';
+                let thetaTxt = Number.isFinite(det.thetaDeg) ? `${det.thetaDeg > 0 ? '+' : ''}${det.thetaDeg.toFixed(1)}°` : '0.0°';
+                let badgeText = `[${det.source || sourceLabel}] ${det.clsName} ${Math.round(det.conf * 100)}% | ${distTxt} (${thetaTxt})`;
                 yoloCtx.font = 'bold 11px monospace';
                 let tw = yoloCtx.measureText(badgeText).width;
                 let by = Math.max(16, v1 - 6);
@@ -2313,12 +3256,25 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
         let selectedToolCls = 1; // 1: Kutu
         const keys = {};
 
-        // Toolbar seçimi
+        // Toolbar seçimi (her butonun kendi renk sınıfını korur)
+        const TOOL_ACTIVE_CLASS = 'tool-btn px-2 py-1 rounded text-xs font-bold bg-blue-600 text-white border border-blue-400 shadow';
+        const TOOL_KEY_MAP = {
+            '1': 0, '2': 1, '3': 2, '4': 3, '5': 4,
+            '6': 5, '7': 6, '8': 7, '9': 8, '0': 9,
+            'q': 10, 'e': 11, 'y': 14
+        };
         document.querySelectorAll('.tool-btn').forEach(btn => {
-            btn.onclick = (e) => {
-                document.querySelectorAll('.tool-btn').forEach(b => b.className = 'tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700');
-                btn.className = 'tool-btn px-2 py-1 rounded text-xs font-bold bg-blue-600 text-white border border-blue-400 shadow';
-                selectedToolCls = parseInt(btn.dataset.tool);
+            if (!btn.dataset.inactiveClass) {
+                btn.dataset.inactiveClass = parseInt(btn.dataset.tool, 10) === 1
+                    ? 'tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30'
+                    : btn.className;
+            }
+            btn.onclick = () => {
+                document.querySelectorAll('.tool-btn').forEach(b => {
+                    b.className = b.dataset.inactiveClass || 'tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700';
+                });
+                btn.className = TOOL_ACTIVE_CLASS;
+                selectedToolCls = parseInt(btn.dataset.tool, 10);
             };
         });
 
@@ -2340,10 +3296,16 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
                     let wPos = threeToWorld(hits[0].point);
                     nextObjId++;
                     let actualCls = selectedToolCls;
-                    let signSubType = null;
+                    let signSubType = TARGET_CLASSES[actualCls] || null;
                     if (selectedToolCls === 4) signSubType = "stop";
-                    else if (selectedToolCls === 5) { actualCls = 4; signSubType = "park"; }
-                    else if (selectedToolCls === 6) { actualCls = 4; signSubType = "speed20"; }
+                    else if (selectedToolCls === 5) signSubType = "crosswalk";
+                    else if (selectedToolCls === 6) signSubType = "park";
+                    else if (selectedToolCls === 7) signSubType = "priority";
+                    else if (selectedToolCls === 8) signSubType = "highway_entry";
+                    else if (selectedToolCls === 9) signSubType = "highway_exit";
+                    else if (selectedToolCls === 10) signSubType = "no_entry";
+                    else if (selectedToolCls === 11) { actualCls = 14; signSubType = "light_red"; }
+                    else if (selectedToolCls === 14) { actualCls = 16; signSubType = "light_green"; }
 
                     let isDyn = (actualCls === 0 || actualCls === 3);
                     let newObs = {
@@ -2390,35 +3352,36 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
 
         // Klavye Kısayolları
         window.addEventListener('keydown', (e) => {
-            keys[e.key.toLowerCase()] = true;
+            if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+            const k = e.key.toLowerCase();
+            keys[k] = true;
             if (e.code === 'Space') {
+                e.preventDefault();
                 isAutonomous = !isAutonomous;
                 updateDriveModeUI();
-            } else if (e.key.toLowerCase() === 'r') {
+            } else if (k === 'r') {
                 car.reset(9.5, 2.8, 0.0);
                 currentLapTime = 0;
                 currentLapTrace = [];
-            } else if (e.key.toLowerCase() === 'l') {
+                ghostPlayTime = 0.0;
+                if (typeof resetRefereeState === 'function') resetRefereeState();
+            } else if (k === 'l') {
                 showLidar = !showLidar;
                 lidarLineMesh.visible = showLidar;
                 hitPointsMesh.visible = showLidar;
-            } else if (e.key.toLowerCase() === 'c') {
+            } else if (k === 'c') {
                 cycle3DCamera();
-            } else if (e.key.toLowerCase() === 't') {
+            } else if (k === 't') {
                 toggleEngineeringDrawer();
-            } else if (e.key.toLowerCase() === 'k') {
+            } else if (k === 'k') {
                 toggleDatasetRecording();
-            } else if (e.key.toLowerCase() === 'n') {
+            } else if (k === 'n') {
                 cycleWeatherMode();
-            } else if (e.key.toLowerCase() === 'p') {
+            } else if (k === 'p') {
                 triggerAutonomousParking();
-            } else if (e.key === '1') selectToolKey(0);
-            else if (e.key === '2') selectToolKey(1);
-            else if (e.key === '3') selectToolKey(2);
-            else if (e.key === '4') selectToolKey(3);
-            else if (e.key === '5') selectToolKey(4);
-            else if (e.key === '6') selectToolKey(5);
-            else if (e.key === '7') selectToolKey(6);
+            } else if (Object.prototype.hasOwnProperty.call(TOOL_KEY_MAP, k)) {
+                selectToolKey(TOOL_KEY_MAP[k]);
+            }
         });
 
         window.addEventListener('keyup', (e) => {
@@ -2535,10 +3498,14 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
 
         // Otonom Paralel Park Tetikleyici
         function triggerAutonomousParking() {
+            parkingPhase = 1;
+            parkingTimer = 1.1;
+            stopCooldown = 9.0;
+            isStoppedForSign = false;
             window._parkingState = {
                 active: true,
                 phase: 1,
-                timer: 0,
+                timer: 1.1,
                 cooldownUntil: performance.now() / 1000.0 + 20.0
             };
             isAutonomous = true;
@@ -2569,6 +3536,43 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
         // NVIDIA RTX 4060 CUDA GPU Canlı Çıkarım Köprüsü (best_detector.onnx)
         let gpuInferBusy = false;
         let lastGpuInferTime = 0;
+        let latestGpuDetections = [];
+        let latestGpuDetectionsTime = 0;
+        let latestLidarSnapshot = null;
+
+        function extractDetectionBox(d) {
+            const b = Array.isArray(d && d.bbox) ? d.bbox : [d && d.x1, d && d.y1, d && d.x2, d && d.y2];
+            const x1 = Number.isFinite(Number(b[0])) ? Number(b[0]) : 0;
+            const y1 = Number.isFinite(Number(b[1])) ? Number(b[1]) : 0;
+            const x2 = Number.isFinite(Number(b[2])) ? Number(b[2]) : x1 + 10;
+            const y2 = Number.isFinite(Number(b[3])) ? Number(b[3]) : y1 + 10;
+            const cls = Number.isFinite(Number(d && d.clsId)) ? Number(d.clsId)
+                : (Number.isFinite(Number(d && d.cls)) ? Number(d.cls) : 0);
+            const dist = Number.isFinite(Number(d && d.distM)) ? Number(d.distM)
+                : (Number.isFinite(Number(d && d.dist)) ? Number(d.dist) : 5.0);
+            return { x1, y1, x2, y2, cls, dist };
+        }
+
+        function fuseBoxWithLidar(u1, v1, u2, v2, lidarData) {
+            const uCenter = (u1 + u2) / 2.0;
+            const thetaDeg = Math.atan2(CAMERA_CX - uCenter, CAMERA_FX) * (180.0 / Math.PI);
+            let distM = NaN;
+            if (lidarData && lidarData.ranges && lidarData.relAngles) {
+                const thetaMin = Math.atan2(CAMERA_CX - u2, CAMERA_FX);
+                const thetaMax = Math.atan2(CAMERA_CX - u1, CAMERA_FX);
+                const tLow = Math.min(thetaMin, thetaMax) - 0.025;
+                const tHigh = Math.max(thetaMin, thetaMax) + 0.025;
+                let minLidar = LIDAR_MAX_RANGE;
+                for (let rIdx = 0; rIdx < LIDAR_NUM_RAYS; rIdx++) {
+                    const a = lidarData.relAngles[rIdx];
+                    if (a >= tLow && a <= tHigh && lidarData.ranges[rIdx] < minLidar) {
+                        minLidar = lidarData.ranges[rIdx];
+                    }
+                }
+                if (minLidar < 11.5) distM = minLidar;
+            }
+            return { distM, thetaDeg };
+        }
 
         function updateGPUBadges(data) {
             if (!data || !data.ok) return;
@@ -2606,17 +3610,20 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
             if (gpuInferBusy) return;
             gpuInferBusy = true;
             try {
-                offscreenCombineCtx.drawImage(bumperCanvas, 0, 0, 640, 640);
+                offscreenCombineCtx.drawImage(cameraCanvas, 0, 0, 640, 640);
                 const dataUrl = offscreenCombineCanvas.toDataURL('image/jpeg', 0.75);
-                const gt_boxes = detections.map((d, idx) => ({
-                    x1: Math.round(d.x1),
-                    y1: Math.round(d.y1),
-                    x2: Math.round(d.x2),
-                    y2: Math.round(d.y2),
-                    cls: d.cls,
-                    id: idx,
-                    dist: d.dist
-                }));
+                const gt_boxes = detections.map((d, idx) => {
+                    const box = extractDetectionBox(d);
+                    return {
+                        x1: Math.round(box.x1),
+                        y1: Math.round(box.y1),
+                        x2: Math.round(box.x2),
+                        y2: Math.round(box.y2),
+                        cls: Math.round(box.cls),
+                        id: idx,
+                        dist: Number(box.dist.toFixed(3))
+                    };
+                });
                 const res = await fetch('/api/gpu_yolo_infer', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -2624,6 +3631,27 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
                 });
                 const out = await res.json();
                 updateGPUBadges(out);
+                if (out && out.ok && Array.isArray(out.detections)) {
+                    latestGpuDetections = out.detections.map(d => {
+                        const x1 = Number.isFinite(Number(d.x1)) ? Number(d.x1) : 0;
+                        const y1 = Number.isFinite(Number(d.y1)) ? Number(d.y1) : 0;
+                        const x2 = Number.isFinite(Number(d.x2)) ? Number(d.x2) : 0;
+                        const y2 = Number.isFinite(Number(d.y2)) ? Number(d.y2) : 0;
+                        const clsId = Number.isFinite(Number(d.cls)) ? Number(d.cls) : 0;
+                        const conf = Number.isFinite(Number(d.conf)) ? Number(d.conf) : 0.0;
+                        const fused = fuseBoxWithLidar(x1, y1, x2, y2, latestLidarSnapshot);
+                        return {
+                            clsId,
+                            clsName: TARGET_CLASSES[clsId] || `cls_${clsId}`,
+                            conf,
+                            distM: fused.distM,
+                            thetaDeg: fused.thetaDeg,
+                            bbox: [x1, y1, x2, y2],
+                            source: 'GPU ONNX'
+                        };
+                    });
+                    latestGpuDetectionsTime = performance.now();
+                }
             } catch (e) {
             } finally {
                 gpuInferBusy = false;
@@ -2644,16 +3672,17 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
         async function captureAndSaveYOLOFrame(detections) {
             try {
                 // Ham 640x640 WebGL kamera görüntüsünü al (BBox çizimsiz temiz eğitim karesi)
-                offscreenCombineCtx.drawImage(bumperCanvas, 0, 0, 640, 640);
+                offscreenCombineCtx.drawImage(cameraCanvas, 0, 0, 640, 640);
                 const dataUrl = offscreenCombineCanvas.toDataURL('image/jpeg', 0.92);
 
                 const boxes = detections.map(det => {
-                    const bw = Math.max(4, det.x2 - det.x1);
-                    const bh = Math.max(4, det.y2 - det.y1);
-                    const cx = det.x1 + bw / 2.0;
-                    const cy = det.y1 + bh / 2.0;
+                    const box = extractDetectionBox(det);
+                    const bw = Math.max(4, box.x2 - box.x1);
+                    const bh = Math.max(4, box.y2 - box.y1);
+                    const cx = box.x1 + bw / 2.0;
+                    const cy = box.y1 + bh / 2.0;
                     return {
-                        cls: det.cls,
+                        cls: Math.round(box.cls),
                         x_center: Math.max(0, Math.min(1, cx / 640.0)),
                         y_center: Math.max(0, Math.min(1, cy / 640.0)),
                         width: Math.max(0.01, Math.min(1, bw / 640.0)),
@@ -2790,6 +3819,318 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
         let currentLapTrace = [];
         let bestLapTrace = [];
         let ghostPlayIdx = 0;
+        let ghostPlayTime = 0.0;
+
+        function sampleGhostPose(trace, playTime) {
+            if (!trace || trace.length === 0) return null;
+            if (trace.length === 1) return trace[0];
+            while (ghostPlayIdx < trace.length - 2 && trace[ghostPlayIdx + 1].t <= playTime) {
+                ghostPlayIdx++;
+            }
+            while (ghostPlayIdx > 0 && trace[ghostPlayIdx].t > playTime) {
+                ghostPlayIdx--;
+            }
+            const a = trace[ghostPlayIdx];
+            const b = trace[Math.min(ghostPlayIdx + 1, trace.length - 1)];
+            const span = Math.max(1e-4, (b.t || 0) - (a.t || 0));
+            const alpha = Math.max(0, Math.min(1, (playTime - (a.t || 0)) / span));
+            return {
+                x: a.x + (b.x - a.x) * alpha,
+                y: a.y + (b.y - a.y) * alpha,
+                heading: wrapToPi(a.heading + wrapToPi(b.heading - a.heading) * alpha)
+            };
+        }
+
+        // =========================================================================
+        // 10.3 AVRUPA YARIŞMA PROFİLLERİ & CANLI KURAL HAKEMİ (REFEREE ENGINE)
+        // =========================================================================
+        let COMPETITION_PROFILES = {
+            bfmc_smart_city: {
+                id: 'bfmc_smart_city',
+                name: 'BFMC Smart City',
+                description: 'Şehir içi otonom: DUR, kırmızı ışık, yaya & paralel park',
+                max_speed_mps: 5.5,
+                stop_hold_sec: 2.5,
+                max_flags_dq: 3,
+                penalties: { stop_violation: 15, red_light_violation: 20, pedestrian_violation: 25, lane_departure: 5, wall_contact: 10 }
+            },
+            roboracer_f1tenth: {
+                id: 'roboracer_f1tenth',
+                name: 'RoboRacer / F1TENTH',
+                description: 'Yüksek hızlı pist yarışı: Apex, sollama ve temiz tur',
+                max_speed_mps: 9.5,
+                stop_hold_sec: 0.0,
+                max_flags_dq: 3,
+                penalties: { stop_violation: 5, red_light_violation: 10, pedestrian_violation: 20, lane_departure: 4, wall_contact: 15 }
+            },
+            carolo_cup: {
+                id: 'carolo_cup',
+                name: 'Carolo-Cup',
+                description: 'Hassas şerit takibi, trafik levhaları & park',
+                max_speed_mps: 6.5,
+                stop_hold_sec: 2.5,
+                max_flags_dq: 3,
+                penalties: { stop_violation: 15, red_light_violation: 20, pedestrian_violation: 25, lane_departure: 8, wall_contact: 12 }
+            }
+        };
+        let activeCompetitionProfileId = 'bfmc_smart_city';
+
+        const refereeState = {
+            score: 100,
+            penalties: 0,
+            flags: 0,
+            stopComplied: 0,
+            stopViolations: 0,
+            redLightViolations: 0,
+            pedestrianYields: 0,
+            pedestrianViolations: 0,
+            laneDepartures: 0,
+            wallContacts: 0,
+            sector: 1,
+            lastEvent: 'TEMİZ SÜRÜŞ',
+            lastEventColor: 'text-emerald-400',
+            wallCooldown: 0,
+            laneCooldown: 0,
+            redCooldown: 0,
+            pedCooldown: 0,
+            signTrackers: new Map()
+        };
+
+        function getActiveProfile() {
+            return COMPETITION_PROFILES[activeCompetitionProfileId] || COMPETITION_PROFILES.bfmc_smart_city;
+        }
+
+        function resetRefereeState() {
+            refereeState.score = 100;
+            refereeState.penalties = 0;
+            refereeState.flags = 0;
+            refereeState.stopComplied = 0;
+            refereeState.stopViolations = 0;
+            refereeState.redLightViolations = 0;
+            refereeState.pedestrianYields = 0;
+            refereeState.pedestrianViolations = 0;
+            refereeState.laneDepartures = 0;
+            refereeState.wallContacts = 0;
+            refereeState.sector = 1;
+            refereeState.lastEvent = 'TEMİZ SÜRÜŞ';
+            refereeState.lastEventColor = 'text-emerald-400';
+            refereeState.wallCooldown = 0;
+            refereeState.laneCooldown = 0;
+            refereeState.redCooldown = 0;
+            refereeState.pedCooldown = 0;
+            refereeState.signTrackers.clear();
+            renderRefereeHUD();
+        }
+
+        function applyCompetitionProfile(profileId, resetScore = true) {
+            if (COMPETITION_PROFILES[profileId]) {
+                activeCompetitionProfileId = profileId;
+            }
+            const prof = getActiveProfile();
+            const sel = document.getElementById('sel-competition-profile');
+            if (sel && sel.value !== activeCompetitionProfileId) sel.value = activeCompetitionProfileId;
+
+            const descEl = document.getElementById('ref-profile-desc');
+            if (descEl) descEl.innerText = prof.description || prof.name;
+
+            if (Number.isFinite(Number(prof.max_speed_mps))) {
+                const sMax = document.getElementById('sld-maxspeed');
+                if (sMax) {
+                    sMax.value = Number(prof.max_speed_mps);
+                    sMax.oninput();
+                } else {
+                    TUNING.maxSpeedLimit = Number(prof.max_speed_mps);
+                }
+            }
+            if (resetScore) resetRefereeState();
+            else renderRefereeHUD();
+        }
+
+        function recordRefereePenalty(points, eventLabel, flagInc = 0) {
+            refereeState.penalties += 1;
+            refereeState.score = Math.max(0, Math.round(refereeState.score - points));
+            refereeState.flags += flagInc;
+            refereeState.lastEvent = `${eventLabel} (-${points})`;
+            refereeState.lastEventColor = 'text-rose-400';
+        }
+
+        function updateCompetitionReferee(carObj, telemetry, dt) {
+            const prof = getActiveProfile();
+            const pen = prof.penalties || {};
+            const sector = Math.min(4, Math.floor(((carObj.currentWpIdx || 0) / Math.max(1, N_CL)) * 4) + 1);
+            refereeState.sector = sector;
+
+            if (refereeState.wallCooldown > 0) refereeState.wallCooldown -= dt;
+            if (refereeState.laneCooldown > 0) refereeState.laneCooldown -= dt;
+            if (refereeState.redCooldown > 0) refereeState.redCooldown -= dt;
+            if (refereeState.pedCooldown > 0) refereeState.pedCooldown -= dt;
+
+            // 1. Duvar Teması
+            if (carObj.hitWallThisStep && refereeState.wallCooldown <= 0) {
+                refereeState.wallContacts += 1;
+                refereeState.wallCooldown = 1.5;
+                recordRefereePenalty(pen.wall_contact || 10, 'DUVAR TEMASI', 1);
+            }
+
+            // 2. Şerit Dışı İhlali
+            if (Math.abs(telemetry.latErr || 0) > 0.78 && refereeState.laneCooldown <= 0) {
+                refereeState.laneDepartures += 1;
+                refereeState.laneCooldown = 1.4;
+                recordRefereePenalty(pen.lane_departure || 5, 'ŞERİT İHLALİ', 0);
+            }
+
+            const cosH = Math.cos(carObj.heading);
+            const sinH = Math.sin(carObj.heading);
+            const reqStopHold = Number.isFinite(Number(prof.stop_hold_sec)) ? Number(prof.stop_hold_sec) : 2.5;
+
+            for (const obs of OBSTACLES) {
+                const dx = obs.x - carObj.x;
+                const dy = obs.y - carObj.y;
+                const fwd = dx * cosH + dy * sinH;
+                const lat = -dx * sinH + dy * cosH;
+                const dist = Math.hypot(dx, dy);
+
+                // 3. DUR Levhası Uyumu (cls === 4)
+                if (obs.cls === 4) {
+                    let st = refereeState.signTrackers.get(obs.id);
+                    if (!st && fwd > 0.2 && fwd < 2.4 && Math.abs(lat) < 1.25) {
+                        st = { holdSec: 0, resolved: false };
+                        refereeState.signTrackers.set(obs.id, st);
+                    }
+                    if (st && !st.resolved) {
+                        if (fwd > -0.8 && fwd < 2.4 && Math.abs(lat) < 1.35) {
+                            if (Math.abs(carObj.speed) < 0.18) {
+                                st.holdSec += dt;
+                                if (st.holdSec >= Math.max(0.5, reqStopHold * 0.8)) {
+                                    st.resolved = true;
+                                    refereeState.stopComplied += 1;
+                                    refereeState.lastEvent = 'DUR UYUMU (+OK)';
+                                    refereeState.lastEventColor = 'text-emerald-400';
+                                }
+                            }
+                        } else if (fwd <= -0.8) {
+                            st.resolved = true;
+                            if (reqStopHold > 0) {
+                                refereeState.stopViolations += 1;
+                                recordRefereePenalty(pen.stop_violation || 15, 'DUR İHLALİ', 1);
+                            }
+                        }
+                    } else if (st && dist > 5.0) {
+                        refereeState.signTrackers.delete(obs.id);
+                    }
+                }
+
+                // 4. Kırmızı Işık İhlali (cls === 14)
+                if (obs.cls === 14 && refereeState.redCooldown <= 0) {
+                    if (fwd > -0.3 && fwd < 1.1 && Math.abs(lat) < 1.2 && carObj.speed > 0.45) {
+                        refereeState.redLightViolations += 1;
+                        refereeState.redCooldown = 3.5;
+                        recordRefereePenalty(pen.red_light_violation || 20, 'KIRMIZI IŞIK', 1);
+                    }
+                }
+
+                // 5. Yaya Yol Verme & Çarpışma Kontrolü (cls === 3)
+                if (obs.cls === 3 && refereeState.pedCooldown <= 0) {
+                    if ((carObj.hitObsThisStep && dist < 0.75) || (fwd > -0.1 && fwd < 0.65 && Math.abs(lat) < 0.50 && carObj.speed > 1.2)) {
+                        refereeState.pedestrianViolations += 1;
+                        refereeState.pedCooldown = 3.5;
+                        recordRefereePenalty(pen.pedestrian_violation || 25, 'YAYA İHLALİ', 1);
+                    } else if (fwd > 0.3 && fwd < 2.5 && Math.abs(lat) < 1.0 && Math.abs(carObj.speed) < 0.45) {
+                        refereeState.pedestrianYields += 1;
+                        refereeState.pedCooldown = 4.0;
+                        refereeState.lastEvent = 'YAYA YOL VERİLDİ';
+                        refereeState.lastEventColor = 'text-emerald-400';
+                    }
+                }
+            }
+        }
+
+        function renderRefereeHUD() {
+            const prof = getActiveProfile();
+            const maxFlags = prof.max_flags_dq || 3;
+            const scoreEl = document.getElementById('ref-score');
+            const penEl = document.getElementById('ref-penalties');
+            const flagEl = document.getElementById('ref-flags');
+            const lapSecEl = document.getElementById('ref-lap-sector');
+            const stopEl = document.getElementById('ref-stop-stat');
+            const redEl = document.getElementById('ref-red-stat');
+            const pedEl = document.getElementById('ref-ped-stat');
+            const laneEl = document.getElementById('ref-lane-stat');
+            const wallEl = document.getElementById('ref-wall-stat');
+            const evtEl = document.getElementById('ref-last-event');
+
+            if (scoreEl) {
+                scoreEl.innerText = String(refereeState.score);
+                scoreEl.className = `text-sm font-bold font-mono ${refereeState.score >= 80 ? 'text-emerald-400' : (refereeState.score >= 50 ? 'text-amber-400' : 'text-rose-400')}`;
+            }
+            if (penEl) penEl.innerText = String(refereeState.penalties);
+            if (flagEl) {
+                const isDq = refereeState.flags >= maxFlags;
+                flagEl.innerText = isDq ? `DQ (${refereeState.flags}/${maxFlags})` : `${refereeState.flags}/${maxFlags}`;
+                flagEl.className = `text-sm font-bold font-mono ${isDq ? 'text-rose-400 animate-pulse' : (refereeState.flags > 0 ? 'text-amber-300' : 'text-cyan-300')}`;
+            }
+            if (lapSecEl) lapSecEl.innerText = `T${window._lapCount || 1} • S${refereeState.sector}/4`;
+            if (stopEl) {
+                stopEl.innerText = `${refereeState.stopComplied}/${refereeState.stopViolations}`;
+                stopEl.className = `font-bold ${refereeState.stopViolations > 0 ? 'text-rose-400' : 'text-emerald-400'}`;
+            }
+            if (redEl) {
+                redEl.innerText = String(refereeState.redLightViolations);
+                redEl.className = `font-bold ${refereeState.redLightViolations > 0 ? 'text-rose-400' : 'text-emerald-400'}`;
+            }
+            if (pedEl) {
+                pedEl.innerText = `${refereeState.pedestrianYields}/${refereeState.pedestrianViolations}`;
+                pedEl.className = `font-bold ${refereeState.pedestrianViolations > 0 ? 'text-rose-400' : 'text-emerald-400'}`;
+            }
+            if (laneEl) {
+                laneEl.innerText = String(refereeState.laneDepartures);
+                laneEl.className = `font-bold ${refereeState.laneDepartures > 0 ? 'text-amber-400' : 'text-emerald-400'}`;
+            }
+            if (wallEl) {
+                wallEl.innerText = String(refereeState.wallContacts);
+                wallEl.className = `font-bold ${refereeState.wallContacts > 0 ? 'text-rose-400' : 'text-emerald-400'}`;
+            }
+            if (evtEl) {
+                evtEl.innerText = refereeState.lastEvent;
+                evtEl.className = `font-bold font-mono ${refereeState.lastEventColor}`;
+            }
+        }
+
+        async function loadCompetitionProfiles() {
+            try {
+                const res = await fetch('/api/competition_profiles');
+                const data = await res.json();
+                if (data && data.ok && data.profiles) {
+                    COMPETITION_PROFILES = data.profiles;
+                    const sel = document.getElementById('sel-competition-profile');
+                    if (sel) {
+                        sel.innerHTML = '';
+                        for (const [id, p] of Object.entries(COMPETITION_PROFILES)) {
+                            const opt = document.createElement('option');
+                            opt.value = id;
+                            opt.textContent = p.display_name || p.name || id;
+                            sel.appendChild(opt);
+                        }
+                    }
+                    applyCompetitionProfile(data.default_profile || 'bfmc_smart_city', false);
+                }
+            } catch (e) {
+                applyCompetitionProfile('bfmc_smart_city', false);
+            }
+        }
+
+        const selCompEl = document.getElementById('sel-competition-profile');
+        if (selCompEl) {
+            selCompEl.addEventListener('change', (e) => {
+                applyCompetitionProfile(e.target.value, true);
+                e.target.blur();
+            });
+        }
+        const btnResetRefEl = document.getElementById('btn-reset-referee');
+        if (btnResetRefEl) {
+            btnResetRefEl.onclick = resetRefereeState;
+        }
+        loadCompetitionProfiles();
 
         // Kamera Değiştirme
         function set3DCamera(mode) {
@@ -2994,6 +4335,23 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
             }
         };
 
+        function disposeGroupResources(group) {
+            if (!group) return;
+            group.traverse((obj) => {
+                if (obj.geometry && typeof obj.geometry.dispose === 'function') {
+                    obj.geometry.dispose();
+                }
+                if (obj.material) {
+                    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+                    for (const mat of mats) {
+                        if (mat && typeof mat.dispose === 'function') {
+                            mat.dispose();
+                        }
+                    }
+                }
+            });
+        }
+
         function rebuildTrackGeometry() {
             CENTERLINE = smoothPolyline(RAW_CENTERLINE, 3);
             N_CL = CENTERLINE.length;
@@ -3018,12 +4376,14 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
             raceLine.geometry.dispose();
             raceLine.geometry = new THREE.BufferGeometry().setFromPoints(newRacePts);
 
-            // 4. Bordür ve dubaları güncelle
+            // 4. Bordür ve dubaları güncelle (önceki geometri ve materyalleri GPU bellekten temizle)
             scene.remove(kerbGroupMesh);
+            disposeGroupResources(kerbGroupMesh);
             kerbGroupMesh = createApexKerbs(BOUNDARIES.innerPts);
             scene.add(kerbGroupMesh);
 
             scene.remove(pylonGroupMesh);
+            disposeGroupResources(pylonGroupMesh);
             pylonGroupMesh = createBoundaryPylons(BOUNDARIES.innerPts, BOUNDARIES.outerPts);
             scene.add(pylonGroupMesh);
         }
@@ -3173,15 +4533,57 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
             telemetryTimer += dt;
             currentLapTime += dt;
 
-            // 1. Manuel Sürüş Kontrolleri
+            // 1. Manuel Sürüş Kontrolleri (Net Gaz / Fren / Geri Ayrımı)
             if (!isAutonomous) {
-                if (keys['w'] || keys['arrowup']) car.targetSpeed = Math.min(car.maxSpeed, car.targetSpeed + 6.0 * dt);
-                else if (keys['s'] || keys['arrowdown']) car.targetSpeed = Math.max(-2.0, car.targetSpeed - 7.0 * dt);
-                else car.targetSpeed = Math.max(0.0, car.targetSpeed - 4.0 * dt);
+                const brakeKey = !!(keys['b'] || keys['shift']);
+                if (brakeKey) {
+                    car.brakeCmd = 1.0;
+                    car.throttleCmd = 0.0;
+                    car.targetSpeed = 0.0;
+                    car.reverseHoldTimer = 0.0;
+                    car.emergencyBrake = false;
+                } else if (keys['s'] || keys['arrowdown']) {
+                    if (car.speed > 0.15) {
+                        // İleri giderken S tuşu kesinlikle FREN uygular, asla gaz/geri karmaşası yaratmaz
+                        car.brakeCmd = 1.0;
+                        car.throttleCmd = 0.0;
+                        car.targetSpeed = 0.0;
+                        car.reverseHoldTimer = 0.0;
+                    } else {
+                        // Araç durduktan kısa bekleme sonrası kontrollü geri vites
+                        car.reverseHoldTimer += dt;
+                        if (car.reverseHoldTimer >= 0.25) {
+                            car.brakeCmd = 0.0;
+                            car.throttleCmd = 0.0;
+                            car.targetSpeed = Math.max(-2.0, Math.min(0.0, car.targetSpeed) - 4.5 * dt);
+                        } else {
+                            car.brakeCmd = 1.0;
+                            car.throttleCmd = 0.0;
+                            car.targetSpeed = 0.0;
+                        }
+                    }
+                    car.emergencyBrake = false;
+                } else if (keys['w'] || keys['arrowup']) {
+                    car.brakeCmd = 0.0;
+                    car.throttleCmd = 1.0;
+                    car.reverseHoldTimer = 0.0;
+                    car.emergencyBrake = false;
+                    car.targetSpeed = Math.min(car.maxSpeed, Math.max(0.0, car.targetSpeed) + 6.0 * dt);
+                } else {
+                    car.brakeCmd = 0.0;
+                    car.throttleCmd = 0.0;
+                    car.reverseHoldTimer = 0.0;
+                    car.emergencyBrake = false;
+                    if (car.targetSpeed > 0) car.targetSpeed = Math.max(0.0, car.targetSpeed - 4.0 * dt);
+                    else if (car.targetSpeed < 0) car.targetSpeed = Math.min(0.0, car.targetSpeed + 4.0 * dt);
+                }
 
                 if (keys['a'] || keys['arrowleft']) car.targetSteer = Math.min(car.maxSteer, car.targetSteer + 2.5 * dt);
                 else if (keys['d'] || keys['arrowright']) car.targetSteer = Math.max(-car.maxSteer, car.targetSteer - 2.5 * dt);
-                else car.targetSteer *= 0.85;
+                else {
+                    car.targetSteer *= Math.exp(-9.75 * dt);
+                    if (Math.abs(car.targetSteer) < 1e-4) car.targetSteer = 0.0;
+                }
             }
 
             // 2. Dinamik Engelleri Güncelle
@@ -3200,6 +4602,7 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
 
             // 3. 2B LiDAR Raycasting (270 Işın + Sim-to-Real Gürültü)
             let lidarData = scanLiDAR(car.x, car.y, car.heading, BOUNDARIES.wallSegments, OBSTACLES);
+            latestLidarSnapshot = lidarData;
 
             // 4. Kamera + LiDAR Açısal Füzyon Tespiti
             let carPosThreePre = worldToThree(car.x, car.y);
@@ -3213,9 +4616,12 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
             let telemetry = computeTrackAwareControl(car, lidarData, OBSTACLES, detections, dt);
             if (isAutonomous) {
                 car.targetSteer = telemetry.targetSteer;
-                if (telemetry.emergencyBrake) {
-                    car.emergencyBrake = true;
-                    car.targetSpeed = 0.0;
+                car.brakeCmd = telemetry.brakeCmd || 0.0;
+                car.throttleCmd = telemetry.throttleCmd || 0.0;
+                if (telemetry.emergencyBrake || car.brakeCmd > 0.01) {
+                    car.emergencyBrake = !!telemetry.emergencyBrake;
+                    car.throttleCmd = 0.0;
+                    car.targetSpeed = telemetry.emergencyBrake ? 0.0 : telemetry.targetSpeed;
                 } else {
                     car.emergencyBrake = false;
                     car.targetSpeed = telemetry.targetSpeed;
@@ -3224,6 +4630,7 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
 
             // 6. Araç Dinamiğini Entegre Et (Ackermann + Yanal Kayma / Drift)
             car.update(dt);
+            updateCompetitionReferee(car, telemetry, dt);
 
             // 6.1 Drift Lastik İzi (Skidmark) Kaydı
             if (car.isDrifting) {
@@ -3254,17 +4661,20 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
                 lastSkidRight = null;
             }
 
-            // 6.2 Tur Sayacı & Hayalet Araç (Ghost Car) Kayıt/Oynatma
-            currentLapTrace.push({ x: car.x, y: car.y, heading: car.heading });
+            // 6.2 Tur Sayacı & Hayalet Araç (Ghost Car) Kayıt/Oynatma (dt-normalize)
+            currentLapTrace.push({ t: currentLapTime, x: car.x, y: car.y, heading: car.heading });
             if (currentLapTrace.length > 7200) currentLapTrace.shift();
 
             const showGhost = document.getElementById('chk-ghost').checked;
             if (bestLapTrace.length > 0 && showGhost) {
                 ghostCarGroup.visible = true;
-                let gSample = bestLapTrace[Math.min(ghostPlayIdx, bestLapTrace.length - 1)];
-                ghostPlayIdx = (ghostPlayIdx + 1) % bestLapTrace.length;
-                ghostCarGroup.position.copy(worldToThree(gSample.x, gSample.y));
-                ghostCarGroup.rotation.y = gSample.heading - Math.PI / 2;
+                const bestDuration = Math.max(0.1, (bestLapTrace[bestLapTrace.length - 1].t || bestLapTime || 1.0));
+                ghostPlayTime = (ghostPlayTime + dt) % bestDuration;
+                const gSample = sampleGhostPose(bestLapTrace, ghostPlayTime);
+                if (gSample) {
+                    ghostCarGroup.position.copy(worldToThree(gSample.x, gSample.y));
+                    ghostCarGroup.rotation.y = gSample.heading - Math.PI / 2;
+                }
             } else {
                 ghostCarGroup.visible = false;
             }
@@ -3282,6 +4692,7 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
                     currentLapTime = 0.0;
                     currentLapTrace = [];
                     ghostPlayIdx = 0;
+                    ghostPlayTime = 0.0;
                 }
             }
             window._lastCarX = car.x;
@@ -3327,9 +4738,13 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
 
             if (layoutMode === 'split') {
                 bumperRenderer.render(scene, bumperCam);
-                renderYOLOBoundingBoxes(detections);
+                const nowMs = performance.now();
+                const hasFreshGpuDets = latestGpuDetections.length > 0 && (nowMs - latestGpuDetectionsTime) < 650;
+                const overlayDets = hasFreshGpuDets ? latestGpuDetections : detections;
+                const overlaySource = hasFreshGpuDets ? 'GPU ONNX' : 'GT SIM';
+                renderYOLOBoundingBoxes(overlayDets, overlaySource);
 
-                let nowSec = performance.now() / 1000.0;
+                let nowSec = nowMs / 1000.0;
                 // Her 90 ms'de bir 640x640 kamera karesini RTX 4060 GPU (best_detector.onnx CUDAExecutionProvider) üzerinde koştur
                 if ((nowSec - lastGpuInferTime) > 0.09) {
                     lastGpuInferTime = nowSec;
@@ -3361,6 +4776,7 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
             if (telemetryTimer > 0.05) {
                 telemetryTimer = 0;
                 updateTelemetryUI(telemetry);
+                renderRefereeHUD();
                 renderRadar(car.x, car.y, car.heading, telemetry.lookaheadWp);
                 renderOscilloscope(car.speed, car.targetSpeed, car.steer);
                 sendESP32Packet(telemetry);
@@ -3391,7 +4807,10 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
             let alertEl = document.getElementById('ui-safety-alert');
             if (car.emergencyBrake) {
                 alertEl.className = 'py-1.5 px-3 rounded-lg text-center text-xs font-bold bg-rose-600 text-white animate-pulse shadow';
-                alertEl.innerText = 'ACİL FREN DEVREDE!';
+                alertEl.innerText = 'ACİL FREN DEVREDE! (GAZ KAPALI)';
+            } else if (car.brakeCmd > 0.01) {
+                alertEl.className = 'py-1.5 px-3 rounded-lg text-center text-xs font-bold bg-amber-600 text-white shadow';
+                alertEl.innerText = `FREN UYGULANIYOR (%${Math.round(car.brakeCmd * 100)} • GAZ KAPALI)`;
             } else {
                 let status = t.corridorStatus || 'PİST GÜVENLİ';
                 if (car.isDrifting) status = '⚡ DRİFT / YANAL KAYMA AKTİF';

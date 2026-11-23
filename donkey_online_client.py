@@ -1,4 +1,4 @@
-#!/home/taha/ai_env/bin/python
+#!/usr/bin/env python3
 """
 Universal Online Autonomous Racing Submission Stack
 Modül: donkey_online_client.py
@@ -27,8 +27,9 @@ from typing import Optional, Dict, Any, List
 import numpy as np
 import cv2
 
-from config import load_config
+from config import configure_windows_console_utf8, has_gui_display, load_config, resolve_path
 from core_racing_brain import CoreRacingBrain, ControlOutput, LiveRaceSpectatorViewer, VisualDetection, TARGET_CLASSES
+from sim_hud import OpenCVHUD
 
 
 class EmbeddedDonkeySimServer:
@@ -42,13 +43,16 @@ class EmbeddedDonkeySimServer:
         self.cfg = load_config()
         self.host = host
         self.port = port
-        self.show_gui = show_gui and bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+        self.show_gui = show_gui and has_gui_display()
         self.server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.server_sock.bind((self.host, self.port))
         self.server_sock.listen(1)
+        self.server_sock.settimeout(0.5)
         self.running = True
         self.thread: Optional[threading.Thread] = None
+        self.obstacle_collisions = 0
+        self._obs_collision_cooldown = 0.0
 
         # Projedeki 3B Kamera ve Pist Fizik Motorunu yükle (Mevcutsa)
         self.use_full_sim = False
@@ -57,11 +61,12 @@ class EmbeddedDonkeySimServer:
             from track_and_physics import AckermannVehicle, RaceTrack, LiDAR2D, Obstacle
             from camera_3d_renderer import Camera3DRenderer
 
-            build_all_assets("assets")
-            self.track = RaceTrack()
-            self.vehicle = AckermannVehicle(x=3.5, y=2.2, heading=0.0)
+            asset_dir = resolve_path("assets")
+            build_all_assets(asset_dir)
+            self.track = RaceTrack(cfg=self.cfg)
+            self.vehicle = AckermannVehicle(x=3.5, y=2.2, heading=0.0, cfg=self.cfg)
             self.lidar = LiDAR2D(cfg=self.cfg)
-            self.renderer = Camera3DRenderer(asset_dir="assets", cfg=self.cfg)
+            self.renderer = Camera3DRenderer(asset_dir=asset_dir, cfg=self.cfg)
             self.obstacles = [
                 Obstacle(1, 0, x=12.0, y=2.2, heading=0.0, is_dynamic=True, meta={"wp_idx": 3, "speed": 2.0}),
                 Obstacle(2, 1, x=8.5, y=2.0),
@@ -78,6 +83,23 @@ class EmbeddedDonkeySimServer:
     def start_in_background(self) -> None:
         self.thread = threading.Thread(target=self._serve_loop, daemon=True)
         self.thread.start()
+
+    def stop(self) -> None:
+        self.running = False
+        if getattr(self, "server_sock", None) is not None:
+            try:
+                self.server_sock.close()
+            except Exception:
+                pass
+        if (
+            self.thread is not None
+            and self.thread.is_alive()
+            and threading.current_thread() is not self.thread
+        ):
+            try:
+                self.thread.join(timeout=2.0)
+            except Exception:
+                pass
 
     def _compute_cte(self) -> float:
         """Aracın pist merkez çizgisine olan yanal hatasını (Cross-Track Error) hesaplar."""
@@ -96,9 +118,21 @@ class EmbeddedDonkeySimServer:
         return float(np.sign(cross) * dists[idx])
 
     def _serve_loop(self) -> None:
-        try:
-            conn, _ = self.server_sock.accept()
-        except Exception:
+        conn = None
+        while self.running:
+            try:
+                conn, _ = self.server_sock.accept()
+                break
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+        if conn is None or not self.running:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
             return
 
         with conn:
@@ -109,14 +143,14 @@ class EmbeddedDonkeySimServer:
             except Exception:
                 return
 
-            last_ts = time.monotonic()
+            dt = 0.025
             recv_buf = ""
+            last_steer_norm = 0.0
+            last_throttle_norm = 0.0
+            last_brake_norm = 0.0
+            obs_hit = False
 
             while self.running:
-                now = time.monotonic()
-                dt = max(0.015, min(0.06, now - last_ts))
-                last_ts = now
-
                 # 1. Kamera Karesi ve LiDAR Verisini Üret
                 gt_list = []
                 if self.use_full_sim:
@@ -132,7 +166,7 @@ class EmbeddedDonkeySimServer:
                         gt_list.append([int(u1), int(v1), int(u2), int(v2), int(cls_id), round(float(dist_m), 2)])
                     cte = self._compute_cte()
                     speed = float(self.vehicle.speed)
-                    hit = "wall" if getattr(self.vehicle, "collided", False) else "none"
+                    hit = "wall" if getattr(self.vehicle, "collided", False) else ("obstacle" if obs_hit else "none")
                     lidar_list = [round(float(r), 2) for r in ranges]
                 else:
                     frame_bgr = np.full((640, 640, 3), 50, dtype=np.uint8)
@@ -147,8 +181,8 @@ class EmbeddedDonkeySimServer:
 
                 telemetry_pkt = {
                     "msg_type": "telemetry",
-                    "steering_angle": 0.0,
-                    "throttle": 0.5,
+                    "steering_angle": round(last_steer_norm, 4),
+                    "throttle": round(last_throttle_norm, 4),
                     "speed": round(speed, 3),
                     "image": b64_img,
                     "hit": hit,
@@ -162,35 +196,58 @@ class EmbeddedDonkeySimServer:
                     break
 
                 # 3. İstemciden Gelen Kontrol Paketini Oku ve Araç Fiziğini Güncelle
-                steer_norm = 0.0
-                throttle_norm = 0.35
                 try:
                     chunk = conn.recv(16384)
                     if not chunk:
                         break
                     recv_buf += chunk.decode("utf-8", errors="ignore")
-                    while "}" in recv_buf:
-                        idx = recv_buf.find("}")
-                        line, recv_buf = recv_buf[: idx + 1], recv_buf[idx + 1 :]
-                        line = line.strip()
-                        if not line:
-                            continue
+                    decoder = json.JSONDecoder()
+                    while recv_buf:
+                        start_idx = recv_buf.find("{")
+                        if start_idx == -1:
+                            recv_buf = ""
+                            break
+                        if start_idx > 0:
+                            recv_buf = recv_buf[start_idx:]
                         try:
-                            msg = json.loads(line)
-                            if msg.get("msg_type") == "control":
-                                steer_norm = float(msg.get("steering", 0.0))
-                                throttle_norm = float(msg.get("throttle", 0.0))
-                        except Exception:
-                            pass
+                            msg, end_idx = decoder.raw_decode(recv_buf)
+                            recv_buf = recv_buf[end_idx:]
+                        except json.JSONDecodeError:
+                            if len(recv_buf) > 65536:
+                                recv_buf = ""
+                            break
+                        if isinstance(msg, dict) and msg.get("msg_type") == "control":
+                            try:
+                                last_steer_norm = float(msg.get("steering", last_steer_norm))
+                                last_throttle_norm = float(msg.get("throttle", last_throttle_norm))
+                                last_brake_norm = float(msg.get("brake", last_brake_norm))
+                            except (TypeError, ValueError):
+                                pass
                 except socket.timeout:
                     pass
                 except Exception:
                     break
 
+                obs_hit = False
                 if self.use_full_sim:
-                    self.vehicle.target_steer = float(np.clip(steer_norm, -1.0, 1.0)) * self.vehicle.max_steer
-                    self.vehicle.target_speed = float(np.clip(throttle_norm, -0.5, 1.0)) * 5.5
+                    self.vehicle.target_steer = float(np.clip(last_steer_norm, -1.0, 1.0)) * self.vehicle.max_steer
+                    self.vehicle.target_speed = float(np.clip(last_throttle_norm, -0.5, 1.0)) * 5.5
+                    self.vehicle.emergency_brake = bool(last_brake_norm >= 0.5)
                     self.vehicle.update(dt, self.track)
+
+                    if self._obs_collision_cooldown > 0.0:
+                        self._obs_collision_cooldown = max(0.0, self._obs_collision_cooldown - dt)
+                    elif self.obstacles:
+                        car_half_w = self.vehicle.width * 0.5
+                        for obs in self.obstacles:
+                            if obs.cls_id in (0, 1, 2, 3):
+                                obs_r = 0.10 if obs.cls_id == 2 else obs.radius * 0.75
+                                if math.hypot(self.vehicle.x - obs.x, self.vehicle.y - obs.y) < (car_half_w + obs_r):
+                                    self.obstacle_collisions += 1
+                                    self._obs_collision_cooldown = 0.5
+                                    obs_hit = True
+                                    break
+                time.sleep(0.005)
 
         try:
             self.server_sock.close()
@@ -210,37 +267,56 @@ class DonkeyOnlineRaceClient:
         cls_model_path: Optional[str] = None,
         max_speed: float = 6.5,
         scene_name: str = "roboracingleague_1",
+        show_hud: bool = False,
     ):
         self.host = host
         self.port = port
         self.racer_name = racer_name
         self.scene_name = scene_name
         cfg = load_config()
+        self.cfg = cfg
         model_path = model_path or cfg["models"]["detector"]
         cls_model_path = cls_model_path or cfg["models"]["classifier"]
         self.brain = CoreRacingBrain(
-            model_path=model_path, cls_model_path=cls_model_path, v_max_mps=max_speed
+            model_path=model_path, cls_model_path=cls_model_path, v_max_mps=max_speed, cfg=cfg
         )
         self.sock: Optional[socket.socket] = None
         self.embedded_server: Optional[EmbeddedDonkeySimServer] = None
         self.unity_proc: Optional[subprocess.Popen] = None
         self.scene_loaded: bool = False
+        self.scene_requested: bool = False
+        self.in_scene: bool = False
+        self._config_sent: bool = False
         self.viewer = LiveRaceSpectatorViewer(title="DonkeyCar Virtual Race League - Canli Yaris Ekrani (TCP 9091)")
+        self.show_hud = bool(show_hud)
+        if self.show_hud:
+            self.viewer.enabled = False
+        self.hud = OpenCVHUD(
+            enabled=self.show_hud,
+            window_name="DonkeyCar TCP 9091 - 14 Sinif YOLO / BEV / LiDAR HUD",
+        )
         self.running: bool = False
         self.frames_processed: int = 0
+        self.last_fps: float = 0.0
         self.last_log_ts: float = time.monotonic()
 
     @staticmethod
     def _find_unity_donkey_binary() -> Optional[str]:
         base_dir = os.path.dirname(os.path.abspath(__file__))
-        patterns = [
-            os.path.join(base_dir, "DonkeySimLinux", "**", "donkey_sim.x86_64"),
-            os.path.join(base_dir, "DonkeySimLinux", "donkey_sim.x86_64"),
-        ]
+        if sys.platform == "win32":
+            patterns = [
+                os.path.join(base_dir, "DonkeySimWin", "**", "donkey_sim.exe"),
+                os.path.join(base_dir, "DonkeySimWin", "donkey_sim.exe"),
+            ]
+        else:
+            patterns = [
+                os.path.join(base_dir, "DonkeySimLinux", "**", "donkey_sim.x86_64"),
+                os.path.join(base_dir, "DonkeySimLinux", "donkey_sim.x86_64"),
+            ]
         for pat in patterns:
             matches = glob.glob(pat, recursive=True)
             for m in matches:
-                if os.path.isfile(m) and os.access(m, os.X_OK):
+                if os.path.isfile(m) and (sys.platform == "win32" or os.access(m, os.X_OK)):
                     return m
         return None
 
@@ -250,8 +326,8 @@ class DonkeyOnlineRaceClient:
         Unity C# Türkçe/Avrupa yerel ayarlarında ondalık sayıları virgülle (örn. "cte":0,123)
         kodladığında geçerli JSON noktasına ("cte":0.123) dönüştürür.
         """
-        regex_mid = r'"[a-zA-Z_]+":(?P<num>[0-9,E-]+),'
-        regex_end = r'"[a-zA-Z_]+":(?P<num>[0-9,E-]+)}'
+        regex_mid = r'"[a-zA-Z_]+":\s*(?P<num>[0-9,eE+-]+)\s*,'
+        regex_end = r'"[a-zA-Z_]+":\s*(?P<num>[0-9,eE+-]+)\s*}'
         for regex in (regex_mid, regex_end):
             for match in re.finditer(regex, string):
                 num = match.group("num")
@@ -322,21 +398,25 @@ class DonkeyOnlineRaceClient:
         time.sleep(0.08)
 
     def connect(self, timeout_sec: float = 5.0, auto_start_local_sim: bool = True) -> None:
+        connect_host = "127.0.0.1" if self.host == "0.0.0.0" else self.host
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.sock.settimeout(timeout_sec)
-        print(f"[DonkeyClient] Yarış sunucusuna bağlanılıyor -> {self.host}:{self.port} ...")
+        print(f"[DonkeyClient] Yarış sunucusuna bağlanılıyor -> {connect_host}:{self.port} ...")
 
         try:
-            self.sock.connect((self.host, self.port))
-        except ConnectionRefusedError:
-            if auto_start_local_sim and self.host in ("127.0.0.1", "localhost", "0.0.0.0"):
-                self.sock.close()
+            self.sock.connect((connect_host, self.port))
+        except (ConnectionRefusedError, OSError):
+            if auto_start_local_sim and connect_host in ("127.0.0.1", "localhost"):
+                try:
+                    self.sock.close()
+                except Exception:
+                    pass
                 unity_bin = self._find_unity_donkey_binary()
-                has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+                has_display = has_gui_display()
 
                 if unity_bin and has_display:
-                    print(f"[DonkeyClient] Resmi Unity 3B DonkeySimLinux bulundu: {unity_bin}")
+                    print(f"[DonkeyClient] Resmi Unity 3B DonkeySim bulundu: {unity_bin}")
                     print(f"[DonkeyClient] Unity 3B Simülatörü başlatılıyor (Sahne: {self.scene_name})...")
                     unity_env = os.environ.copy()
                     unity_env["LC_ALL"] = "C"
@@ -351,6 +431,7 @@ class DonkeyOnlineRaceClient:
                     connected = False
                     for _ in range(30):
                         time.sleep(0.4)
+                        s = None
                         try:
                             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -360,12 +441,16 @@ class DonkeyOnlineRaceClient:
                             connected = True
                             break
                         except OSError:
-                            pass
+                            if s is not None:
+                                try:
+                                    s.close()
+                                except Exception:
+                                    pass
                     if not connected:
-                        raise ConnectionRefusedError("Unity DonkeySimLinux 9091 portunu zamanında açamadı.")
+                        raise ConnectionRefusedError("Unity DonkeySim 9091 portunu zamanında açamadı.")
                 else:
                     print(
-                        f"[DonkeyClient] Bilgi: {self.host}:{self.port} üzerinde dış bir Unity DonkeySim sunucusu açık değil."
+                        f"[DonkeyClient] Bilgi: {connect_host}:{self.port} üzerinde dış bir Unity DonkeySim sunucusu açık değil."
                     )
                     print(
                         f"[DonkeyClient] Otomatik olarak Dahili 3B DonkeyCar TCP {self.port} Yarış Sunucusu başlatılıyor..."
@@ -379,20 +464,38 @@ class DonkeyOnlineRaceClient:
                     self.sock.settimeout(timeout_sec)
                     self.sock.connect(("127.0.0.1", self.port))
             else:
+                try:
+                    self.sock.close()
+                except Exception:
+                    pass
+                self.sock = None
                 raise
 
         self.sock.settimeout(2.0)
         self.running = True
         print(f"[DonkeyClient] Bağlantı başarılı! Yarışçı: {self.racer_name} | Sahne: {self.scene_name}")
 
+    @staticmethod
+    def build_control_packet(steering_norm: float, throttle_norm: float, brake_norm: float) -> Dict[str, str]:
+        return {
+            "msg_type": "control",
+            "steering": f"{max(-1.0, min(1.0, float(steering_norm))):.4f}",
+            "throttle": f"{max(-1.0, min(1.0, float(throttle_norm))):.4f}",
+            "brake": f"{max(0.0, min(1.0, float(brake_norm))):.4f}",
+        }
+
     def send_json(self, payload: Dict[str, Any]) -> None:
         if not self.sock:
             return
-        msg_str = json.dumps(payload)
+        # Unity DonkeySim tk.JsonTcpClient.ExtractJsonFromStream s[0]=='{' ve s[-1]=='}' şartı arar; '\n' eklenirse tüm paketler düşer!
+        msg_str = json.dumps(payload, separators=(",", ":"))
         try:
             self.sock.sendall(msg_str.encode("utf-8"))
         except (BrokenPipeError, ConnectionResetError, OSError):
             self.running = False
+
+    def _is_manual_scene_mode(self) -> bool:
+        return (not self.scene_name) or self.scene_name.strip().lower() in ("manual", "menu", "none")
 
     @staticmethod
     def decode_base64_image(b64_str: str) -> Optional[np.ndarray]:
@@ -411,30 +514,47 @@ class DonkeyOnlineRaceClient:
         msg_type = pkt.get("msg_type", "")
 
         if msg_type == "protocol_version":
-            if not self.scene_loaded:
+            if (not self._is_manual_scene_mode()) and (not self.in_scene) and (not self.scene_loaded) and (not self.scene_requested):
+                self.scene_requested = True
                 self.scene_loaded = True
                 self.send_json({"msg_type": "load_scene", "scene_name": self.scene_name})
             return None
 
         if msg_type == "scene_selection_ready":
-            print("[DonkeyClient] Unity Ana Menü hazır -> Pist listesi isteniyor...")
-            self.send_json({"msg_type": "get_scene_names"})
+            if (not self._is_manual_scene_mode()) and (not self.in_scene) and (not self.scene_loaded):
+                print("[DonkeyClient] Unity Ana Menü hazır -> Pist listesi isteniyor...")
+                self.scene_requested = True
+                self.send_json({"msg_type": "get_scene_names"})
             return None
 
         if msg_type == "scene_names":
             scenes = pkt.get("scene_names", [])
-            target = self.scene_name if (not scenes or self.scene_name in scenes) else scenes[0]
-            print(f"[DonkeyClient] Unity 3B Pist yükleniyor: {target} ...")
-            self.scene_loaded = True
-            self.send_json({"msg_type": "load_scene", "scene_name": target})
+            if (not self._is_manual_scene_mode()) and (not self.in_scene) and (not self.scene_loaded):
+                target = self.scene_name if (not scenes or self.scene_name in scenes) else scenes[0]
+                print(f"[DonkeyClient] Unity 3B Pist yükleniyor: {target} ...")
+                self.scene_loaded = True
+                self.send_json({"msg_type": "load_scene", "scene_name": target})
             return None
 
         if msg_type in ("car_loaded", "need_car_config"):
+            self.in_scene = True
+            self.scene_loaded = True
+            if hasattr(self.brain, "reset_launch_grace"):
+                self.brain.reset_launch_grace()
             print(f"[DonkeyClient] Araç piste yerleşti ({self.racer_name}) -> Sensör ve F1 gövde ayarları gönderiliyor...")
             self._send_vehicle_and_sensor_configs()
+            self._config_sent = True
             return None
 
         if msg_type == "telemetry":
+            if not self.in_scene:
+                self.in_scene = True
+                self.scene_loaded = True
+                if hasattr(self.brain, "reset_launch_grace"):
+                    self.brain.reset_launch_grace()
+                if not self._config_sent:
+                    self._send_vehicle_and_sensor_configs()
+                    self._config_sent = True
             img_b64 = pkt.get("image", "")
             speed = float(pkt.get("speed", 0.0) or 0.0)
             cte = float(pkt.get("cte", 0.0) or 0.0)
@@ -445,6 +565,8 @@ class DonkeyOnlineRaceClient:
             # Sadece aşırı pist dışına savrulmada reset at
             if abs(cte) > 8.0:
                 self.send_json({"msg_type": "reset_car"})
+                if hasattr(self.brain, "reset_launch_grace"):
+                    self.brain.reset_launch_grace()
                 time.sleep(0.05)
 
             frame_bgr = self.decode_base64_image(img_b64)
@@ -463,6 +585,8 @@ class DonkeyOnlineRaceClient:
                 fx = float(cam_cfg.get("fx", 337.14))
                 uc = float(cam_cfg.get("cx", (frame_bgr.shape[1] - 1) / 2.0))
                 for g in gt_boxes:
+                    if not isinstance(g, (list, tuple)) or len(g) < 6:
+                        continue
                     u1, v1, u2, v2, cid, dist_m = g[0], g[1], g[2], g[3], int(g[4]), float(g[5])
                     if not any(abs(d.x1 - u1) < 40 and d.cls_id == cid for d in ctrl.detections):
                         tmin = math.atan2(uc - float(u2), fx)
@@ -483,32 +607,45 @@ class DonkeyOnlineRaceClient:
                             )
                         )
 
-            # Canlı Yarış İzleme Penceresini (Pygame Split-Screen) Güncelle
-            if not self.viewer.render(
-                frame_bgr=frame_bgr,
-                ctrl=ctrl,
-                mode_name="DONKEYCAR TCP 9091",
-                speed_mps=speed,
-                infer_ms=self.brain.detector.last_infer_ms,
-                lidar_ranges=np.array(lidar_clean, dtype=np.float32) if lidar_clean is not None else None,
-                cte_m=cte,
-            ):
+            # Canlı HUD / Pygame izleme penceresini güncelle
+            if self.show_hud:
+                hud_ok = self.hud.render(
+                    frame_bgr=frame_bgr,
+                    ctrl=ctrl,
+                    mode_name="DONKEYCAR TCP 9091",
+                    speed_mps=speed,
+                    infer_ms=self.brain.detector.last_infer_ms,
+                    fps=self.last_fps,
+                    lidar_ranges=np.array(lidar_clean, dtype=np.float32) if lidar_clean is not None else None,
+                    bev_info=self.brain.last_bev_info,
+                    cte_m=cte,
+                    lidar_fov_deg=270.0 if (lidar_clean is not None and len(lidar_clean) > 120) else 180.0,
+                )
+            else:
+                hud_ok = self.viewer.render(
+                    frame_bgr=frame_bgr,
+                    ctrl=ctrl,
+                    mode_name="DONKEYCAR TCP 9091",
+                    speed_mps=speed,
+                    infer_ms=self.brain.detector.last_infer_ms,
+                    lidar_ranges=np.array(lidar_clean, dtype=np.float32) if lidar_clean is not None else None,
+                    cte_m=cte,
+                )
+            if not hud_ok:
                 self.running = False
                 return ctrl
 
             # DonkeyCar SDSandbox kontrol paketi
-            control_pkt = {
-                "msg_type": "control",
-                "steering": f"{ctrl.steering_norm:.4f}",
-                "throttle": f"{ctrl.throttle_norm:.4f}",
-                "brake": f"{ctrl.brake_norm:.4f}",
-            }
+            control_pkt = self.build_control_packet(
+                ctrl.steering_norm, ctrl.throttle_norm, ctrl.brake_norm
+            )
             self.send_json(control_pkt)
             self.frames_processed += 1
 
             now = time.monotonic()
             if now - self.last_log_ts >= 1.0:
                 fps = self.frames_processed / max(1e-3, now - self.last_log_ts)
+                self.last_fps = fps
                 self.frames_processed = 0
                 self.last_log_ts = now
                 print(
@@ -531,31 +668,58 @@ class DonkeyOnlineRaceClient:
                         break
                     buffer += chunk.decode("utf-8", errors="ignore")
                 except socket.timeout:
-                    # Unity DonkeySim ana menüde zaten açıksa ve ilk mesaj kaçırıldıysa sahne listesini iste
-                    if processed == 0 and not self.scene_loaded:
+                    # Unity DonkeySim ana menüde zaten açıksa ve ilk mesaj kaçırıldıysa sahne listesini yalnızca bir kez iste
+                    if (
+                        processed == 0
+                        and (not self._is_manual_scene_mode())
+                        and (not self.in_scene)
+                        and (not self.scene_loaded)
+                        and (not self.scene_requested)
+                    ):
+                        self.scene_requested = True
                         self.send_json({"msg_type": "get_scene_names"})
                     continue
                 except (ConnectionResetError, BrokenPipeError, OSError):
                     break
 
-                while "\n" in buffer:
-                    line, buffer = buffer.split("\n", 1)
-                    line = line.strip()
-                    if not line or line == "{}":
-                        continue
-                    line = self._replace_float_notation(line)
-                    try:
-                        pkt = json.loads(line)
-                        if not isinstance(pkt, dict) or "msg_type" not in pkt:
+                decoder = json.JSONDecoder()
+                while buffer:
+                    if "\n" in buffer:
+                        line, buffer = buffer.split("\n", 1)
+                        line = line.strip()
+                        if not line or line == "{}":
                             continue
-                        res = self.handle_packet(pkt)
-                        if res is not None:
-                            processed += 1
-                            if max_packets is not None and processed >= max_packets:
-                                self.running = False
-                                break
-                    except json.JSONDecodeError:
+                        line = self._replace_float_notation(line)
+                        try:
+                            pkt = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                    elif "}" in buffer:
+                        start_brace = buffer.find("{")
+                        if start_brace == -1:
+                            buffer = ""
+                            break
+                        if start_brace > 0:
+                            buffer = buffer[start_brace:]
+                        fixed_buf = self._replace_float_notation(buffer)
+                        try:
+                            pkt, end_idx = decoder.raw_decode(fixed_buf)
+                            buffer = fixed_buf[end_idx:]
+                        except json.JSONDecodeError:
+                            if len(buffer) > 2_000_000:
+                                buffer = ""
+                            break
+                    else:
+                        break
+
+                    if not isinstance(pkt, dict) or "msg_type" not in pkt:
                         continue
+                    res = self.handle_packet(pkt)
+                    if res is not None:
+                        processed += 1
+                        if max_packets is not None and processed >= max_packets:
+                            self.running = False
+                            break
         except KeyboardInterrupt:
             print("\n[DonkeyClient] Kullanıcı tarafından durduruldu.")
         finally:
@@ -563,9 +727,16 @@ class DonkeyOnlineRaceClient:
 
     def close(self) -> None:
         self.running = False
+        if getattr(self, "brain", None) is not None:
+            try:
+                self.brain.close()
+            except Exception:
+                pass
         self.viewer.close()
+        self.hud.close()
         if self.embedded_server:
-            self.embedded_server.running = False
+            self.embedded_server.stop()
+            self.embedded_server = None
         if self.sock:
             try:
                 self.sock.close()
@@ -656,7 +827,8 @@ def run_donkey_selftest(model_path: str, cls_model_path: Optional[str] = None) -
     )
 
 
-def main():
+def main() -> int:
+    configure_windows_console_utf8()
     parser = argparse.ArgumentParser(description="DonkeyCar Virtual Race League TCP 9091 Online Client")
     parser.add_argument(
         "--host",
@@ -706,11 +878,16 @@ def main():
         action="store_true",
         help="Dahili Mock TCP sunucusu ile uçtan uca bağlantı ve çıkarım testi yap",
     )
+    parser.add_argument(
+        "--show-hud",
+        action="store_true",
+        help="Kamera + 14 sinif kutular + BEV serit + LiDAR koridor OpenCV HUD penceresini ac",
+    )
     args = parser.parse_args()
 
     if args.self_test:
         run_donkey_selftest(args.model, args.classifier)
-        return
+        return 0
 
     client = DonkeyOnlineRaceClient(
         host=args.host,
@@ -719,10 +896,15 @@ def main():
         model_path=args.model,
         cls_model_path=args.classifier,
         scene_name=args.scene,
+        show_hud=args.show_hud,
     )
-    client.connect(auto_start_local_sim=True)
-    client.run_loop(max_packets=args.max_packets)
+    try:
+        client.connect(auto_start_local_sim=True)
+        client.run_loop(max_packets=args.max_packets)
+    finally:
+        client.close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
