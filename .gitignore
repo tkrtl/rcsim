@@ -15,6 +15,9 @@ web/*.bak
 eval_outputs/
 DonkeySimLinux/
 DonkeySimWin/
+AutoDRIVESimWin/
+f1tenth_gym_maps/
+.venv_f1tenth/
 
 # Ortam degiskenleri ve gizli anahtarlar
 .env
