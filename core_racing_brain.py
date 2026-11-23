@@ -1353,118 +1353,239 @@ class CoreRacingBrain:
             detections=detections,
         )
 
+    @staticmethod
+    def _symmetric_ridge_2d(img_f: np.ndarray, dx: int, dy: int) -> np.ndarray:
+        """Yatay ve dikey iki taraflı simetrik sırt filtresi; ince şerit boyasını duvar/gölge/parlama kenarlarından ayırır."""
+        h, w = img_f.shape
+        fl_l = np.pad(img_f, ((0, 0), (dx, 0)), mode="edge")[:, :w]
+        fl_r = np.pad(img_f, ((0, 0), (0, dx)), mode="edge")[:, dx:]
+        ridge_h = np.minimum(img_f - fl_l, img_f - fl_r)
+
+        fl_u = np.pad(img_f, ((dy, 0), (0, 0)), mode="edge")[:h, :]
+        fl_d = np.pad(img_f, ((0, dy), (0, 0)), mode="edge")[dy:, :]
+        ridge_v = np.minimum(img_f - fl_u, img_f - fl_d)
+        return np.maximum(ridge_h, ridge_v)
+
     def _extract_donkey_lane_vision(self, frame_bgr: np.ndarray, speed: float) -> Tuple[float, float, float]:
         """
-        BevWhiteLineTracker (BEV IPM + HLS Beyaz/Sarı + Sobel + 9 Kayan Pencere + 2. Derece Polinom + Tek Çizgi Kurtarma)
-        ve çok-satırlı ufuk eğimi analizi ile haritasız şerit takibi yapar.
+        Simetrik sırt filtresi + iğne deliği perspektif kalibrasyonlu ve ufuk odaklı boyalı şerit takipçisi.
+        OpenCVHUD görselleştirmesi için `last_bev_info` alanını da günceller.
         Döndürür: (base_steer, turn_severity, confidence)
         """
         if frame_bgr is None or frame_bgr.size == 0:
             self.last_bev_info = None
             return 0.0, 0.0, 0.0
 
-        # 1. Öncelikle BevWhiteLineTracker (BEV IPM + 9 Sliding Window + np.polyfit) çalıştır
         bev_res = self.bev_tracker.process_frame(frame_bgr, max_steer_rad=self.max_steer_rad)
         self.last_bev_info = bev_res
 
-        h, w, _ = frame_bgr.shape
-        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+        h, w = frame_bgr.shape[:2]
         hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
+        H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        b_ch = frame_bgr[:, :, 0].astype(np.float32)
+        r_ch = frame_bgr[:, :, 2].astype(np.float32)
+        rb = r_ch - b_ch
 
-        white = (gray > 185)
-        yellow = (hsv[:, :, 0] >= 15) & (hsv[:, :, 0] <= 38) & (hsv[:, :, 1] > 65) & (hsv[:, :, 2] > 75)
-        sobel_x = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
-        contrast = (np.abs(sobel_x) > 30) & (gray > 130)
-        lines_mask = (white | yellow | contrast)
+        dx_s = max(3, int(round(w * 0.025)))
+        dx_l = max(6, int(round(w * 0.056)))
+        dy_s = max(3, int(round(h * 0.035)))
+        rg_g = np.maximum(self._symmetric_ridge_2d(gray, dx_s, dy_s), self._symmetric_ridge_2d(gray, dx_l, dy_s + 2))
+        rg_rb = np.maximum(self._symmetric_ridge_2d(rb, dx_s, dy_s), self._symmetric_ridge_2d(rb, dx_l, dy_s + 2))
 
-        y_bot = min(h - 5, int(h * 0.92))
-        y_top = max(10, int(h * 0.56))
-        step = max(2, (y_bot - y_top) // 13)
-        rows = list(range(y_bot, y_top, -step))
-        left_pts = {}
-        right_pts = {}
+        yellow = (rg_rb >= 24.0) & (rb >= 52.0) & (S >= 85) & (V >= 85) & (H >= 14) & (H <= 36)
 
-        for y in rows:
-            w_nom = (w * 0.44) + (w * 0.46) * ((y - y_top) / max(1.0, float(y_bot - y_top)))
-            row_pts = np.where(lines_mask[y, :])[0]
-            if len(row_pts) == 0:
+        y_h = h * 0.36
+        y_top = max(8, int(h * 0.41))
+        y_bot = min(h - 3, int(h * 0.92))
+        step = max(2, int(round(h * 0.017)))
+        mid_x = w * 0.5
+        max_blob_w = max(8, int(w * 0.16))
+
+        y_road_pts = 0
+        for y in range(int(h * 0.54), y_bot, step):
+            ys_row = np.where(yellow[y])[0]
+            if len(ys_row) == 0:
+                continue
+            sp = np.where(np.diff(ys_row) > 3)[0] + 1
+            for c in np.split(ys_row, sp):
+                if 2 <= len(c) <= max_blob_w:
+                    cx = float(np.mean(c))
+                    if y >= int(h * 0.64) or cx < w * 0.85:
+                        y_road_pts += len(c)
+        has_yellow_lane = y_road_pts >= 55
+
+        is_green = (H >= 35) & (H <= 90) & (S >= 52)
+        if has_yellow_lane:
+            white = (~yellow) & (~is_green) & (
+                ((rg_g >= 18.0) & (gray >= 82.0) & (S <= 105))
+                | ((V >= 210) & (S <= 48) & (rg_g >= 10.0))
+            )
+        else:
+            white = (~yellow) & (~is_green) & (rg_g >= 35.0) & (V >= 165) & (S <= 55)
+
+        mask = (white | yellow).astype(np.uint8) * 255
+        for y in range(h):
+            xs = np.where(mask[y] > 0)[0]
+            if len(xs) == 0:
+                continue
+            if len(xs) > int(w * 0.34):
+                mask[y, :] = 0
+                continue
+            splits = np.where(np.diff(xs) > 3)[0] + 1
+            n_wide = sum(1 for c in np.split(xs, splits) if len(c) >= 4)
+            if n_wide >= 5:
+                mask[y, :] = 0
+
+        k_prior = (2.30 if has_yellow_lane else 4.35) * (w / 160.0)
+        k_min = (1.60 if has_yellow_lane else 2.60) * (w / 160.0)
+        k_max = (3.40 if has_yellow_lane else 5.20) * (w / 160.0)
+
+        prev_xl: Optional[float] = None
+        prev_xr: Optional[float] = None
+        prev_y_l: Optional[int] = None
+        prev_y_r: Optional[int] = None
+        raw_rows: List[Tuple[int, Optional[float], Optional[float], float]] = []
+
+        for y in range(y_bot, y_top - 1, -step):
+            frac = (y - y_top) / max(1.0, float(y_bot - y_top))
+            nom_w_prior = k_prior * max(5.0, float(y) - y_h)
+            xs = np.where(mask[y] > 0)[0]
+            if len(xs) == 0:
                 continue
 
-            clusters = []
-            curr = [row_pts[0]]
-            for pt in row_pts[1:]:
-                if pt - curr[-1] <= 4:
-                    curr.append(pt)
-                else:
-                    clusters.append(curr)
-                    curr = [pt]
-            clusters.append(curr)
-            centers = [float(np.mean(c)) for c in clusters if len(c) >= 2]
-            if not centers:
+            splits = np.where(np.diff(xs) > 3)[0] + 1
+            clusters = [c for c in np.split(xs, splits) if 2 <= len(c) <= max_blob_w]
+            if not clusters:
                 continue
 
-            for c in centers:
-                prev_y = y + step
-                match_l = prev_y in left_pts and abs(c - left_pts[prev_y]) < (w * 0.12)
-                match_r = prev_y in right_pts and abs(c - right_pts[prev_y]) < (w * 0.12)
-
-                if match_l:
-                    left_pts[y] = c
-                elif match_r:
-                    right_pts[y] = c
+            ys_c: List[float] = []
+            ws_c: List[float] = []
+            for c in clusters:
+                cx = float(np.mean(c))
+                if float(np.mean(yellow[y, c])) > 0.35:
+                    ys_c.append(cx)
                 else:
-                    if c < (w / 2.0) and y not in left_pts:
-                        left_pts[y] = c
-                    elif c >= (w / 2.0) and y not in right_pts:
-                        right_pts[y] = c
+                    ws_c.append(cx)
 
-        center_pts = []
-        bilateral_rows = 0
-        for y in rows:
-            w_nom = (w * 0.44) + (w * 0.46) * ((y - y_top) / max(1.0, float(y_bot - y_top)))
-            has_l = y in left_pts
-            has_r = y in right_pts
-            if has_l and has_r:
-                xc = (left_pts[y] + right_pts[y]) / 2.0
-                bilateral_rows += 1
-            elif has_l:
-                xc = left_pts[y] + (w_nom / 2.0)
-            elif has_r:
-                xc = right_pts[y] - (w_nom / 2.0)
+            xl: Optional[float] = None
+            xr: Optional[float] = None
+            if has_yellow_lane:
+                if ys_c:
+                    if prev_xl is not None:
+                        dy_l = min(3, max(1, (prev_y_l - y) // step)) if prev_y_l is not None else 1
+                        cands = [x for x in ys_c if (prev_xl - 8 * dy_l) <= x <= (prev_xl + 16 * dy_l)]
+                        xl = min(cands, key=lambda x: abs(x - (prev_xl + 3.0 * dy_l))) if cands else None
+                    else:
+                        xl = max(ys_c)
+                ref_l = xl if xl is not None else prev_xl
+                min_gap = max(14.0, nom_w_prior * 0.45)
+                right_ws = [
+                    x
+                    for x in ws_c
+                    if (ref_l is None and x >= mid_x * 0.75) or (ref_l is not None and x > ref_l + min_gap)
+                ]
+                if right_ws:
+                    if prev_xr is not None:
+                        dy_r = min(3, max(1, (prev_y_r - y) // step)) if prev_y_r is not None else 1
+                        rc = [x for x in right_ws if (prev_xr - 14 * dy_r) <= x <= (prev_xr + 14 * dy_r)]
+                        xr = min(rc, key=lambda x: abs(x - (prev_xr - 3.0 * dy_r))) if rc else None
+                    else:
+                        xr = min(right_ws)
+            else:
+                all_ws = sorted(ws_c)
+                min_gap = max(14.0, nom_w_prior * 0.35)
+                if prev_xl is not None:
+                    dy_l = min(2, max(1, (prev_y_l - y) // step)) if prev_y_l is not None else 1
+                    lo = prev_xl - 6 * dy_l
+                    hi = prev_xl + 16 * dy_l
+                    cands = [x for x in all_ws if lo <= x <= hi and (prev_xr is None or x < prev_xr - min_gap)]
+                    if cands:
+                        xl = min(cands, key=lambda x: abs(x - (prev_xl + 4.0 * dy_l)))
+                if prev_xr is not None:
+                    dy_r = min(2, max(1, (prev_y_r - y) // step)) if prev_y_r is not None else 1
+                    lo = prev_xr - 16 * dy_r
+                    hi = prev_xr + 14 * dy_r
+                    ref_xl = xl if xl is not None else prev_xl
+                    cands = [x for x in all_ws if lo <= x <= hi and (ref_xl is None or x > ref_xl + min_gap)]
+                    if cands:
+                        xr = min(cands, key=lambda x: abs(x - (prev_xr - 4.0 * dy_r)))
+
+                if y >= int(h * 0.54):
+                    if xl is None and prev_xl is None:
+                        lefts = [x for x in all_ws if x < mid_x and (xr is None or x < xr - min_gap)]
+                        if lefts:
+                            xl = max(lefts)
+                    if xr is None and prev_xr is None:
+                        rights = [x for x in all_ws if x >= mid_x and (xl is None or x > xl + min_gap)]
+                        if rights:
+                            xr = min(rights)
+
+            if xl is not None:
+                prev_xl = xl
+                prev_y_l = y
+            if xr is not None:
+                prev_xr = xr
+                prev_y_r = y
+
+            if xl is not None or xr is not None:
+                raw_rows.append((y, xl, xr, frac))
+
+        both_ks = [
+            (xr - xl) / max(5.0, float(y) - y_h)
+            for (y, xl, xr, _) in raw_rows
+            if xl is not None and xr is not None and (xr - xl) >= 12.0
+        ]
+        if len(both_ks) >= 2:
+            k_eff = float(np.clip(np.median(both_ks), k_min, k_max))
+        else:
+            k_eff = k_prior
+
+        u_rows: List[Tuple[int, float, float]] = []
+        for (y, xl, xr, frac) in raw_rows:
+            nom_w = max(16.0, k_eff * max(5.0, float(y) - y_h))
+            if xl is not None and xr is not None and (xr - xl) >= max(12.0, nom_w * 0.35):
+                xc = 0.5 * (xl + xr)
+                w_row = 2.0
+            elif xl is not None:
+                xc = xl + 0.5 * nom_w
+                w_row = 1.25
+            elif xr is not None:
+                xc = xr - 0.5 * nom_w
+                w_row = 1.25
             else:
                 continue
-            center_pts.append((y, xc))
 
-        if len(center_pts) < 2:
-            if bev_res["valid"]:
-                bev_steer_norm = float(np.clip(bev_res["steer_rad"] / self.max_steer_rad, -1.0, 1.0))
-                return bev_steer_norm, abs(bev_steer_norm) * 35.0, 0.85
+            u_err = float(np.clip((mid_x - xc) / nom_w, -1.6, 1.6))
+            look_w = 0.6 + 2.8 * ((1.0 - frac) ** 1.6)
+            u_rows.append((y, u_err, w_row * look_w))
+
+        if len(u_rows) < 3:
+            if bev_res.get("valid"):
+                bev_steer_norm = float(np.clip(bev_res["steer_rad"] / max(0.20, self.max_steer_rad), -1.0, 1.0))
+                bev_turn_sev = abs(math.degrees(float(bev_res.get("heading_err_rad", 0.0)))) + abs(float(bev_res.get("lat_err_m", 0.0))) * 18.0
+                return bev_steer_norm, bev_turn_sev, 0.80
             return 0.0, 0.0, 0.0
 
-        near_y, near_x = center_pts[0]
-        far_y, far_x = center_pts[-1]
+        us = np.array([r[1] for r in u_rows], dtype=np.float32)
+        ws = np.array([r[2] for r in u_rows], dtype=np.float32)
+        u_weighted = float(np.sum(us * ws) / np.sum(ws))
 
-        half_w = w / 2.0
-        # Ackermann / BEV ekseni: Sol pozitif (+), Sağ negatif (-)
-        e_lat = (half_w - near_x) / half_w
-        dx = near_x - far_x
-        dy = near_y - far_y
-        heading_deg = math.degrees(math.atan2(dx, dy)) if dy > 0 else 0.0
+        n_top = max(2, len(u_rows) // 4)
+        n_bot = max(2, len(u_rows) // 3)
+        u_top = float(np.mean(us[-n_top:]))
+        u_bot = float(np.mean(us[:n_bot]))
+        u_curve = u_top - u_bot
+        max_abs_top2 = float(np.mean(np.abs(us[-2:])))
 
-        turn_sev = abs(heading_deg) + abs(e_lat) * 20.0
-        e_term = e_lat if abs(e_lat) > 0.035 else 0.0
-        v_eff = max(0.8, abs(speed))
-
-        k_heading = 0.92 if turn_sev > 30.0 else 0.82
-        k_lat = 0.38 / (1.0 + 0.10 * v_eff)
-
-        raw_steer = k_heading * (heading_deg / 34.0) + k_lat * e_term
-        if bev_res["valid"]:
-            bev_steer_norm = float(np.clip(bev_res["steer_rad"] / self.max_steer_rad, -1.0, 1.0))
-            raw_steer = 0.70 * raw_steer + 0.30 * bev_steer_norm
-
-        base_steer = float(np.clip(raw_steer, -1.0, 1.0))
-        vis_conf = 1.0 if (bev_res["valid"] or bilateral_rows >= 3) else 0.25
+        base_steer = float(np.clip(1.45 * u_weighted + 0.55 * u_curve, -1.0, 1.0))
+        turn_sev = max(
+            abs(u_weighted) * 75.0,
+            abs(u_top) * 95.0,
+            abs(u_curve) * 105.0,
+            max_abs_top2 * 110.0,
+        )
+        vis_conf = 1.0 if len(u_rows) >= 4 else 0.75
         return base_steer, turn_sev, vis_conf
 
     def compute_donkey_control(
@@ -1611,17 +1732,21 @@ class CoreRacingBrain:
         else:
             self.stall_Accum_sec = 0.0 if in_launch_grace else max(0.0, self.stall_Accum_sec - 1.5 * dt)
 
+        d_cte_dt = float(np.clip((float(cte) - float(self.prev_cte)) / max(0.02, float(dt)), -2.5, 2.5))
+        self.prev_cte = float(cte)
+
         if vis_conf > 0.5:
             base_steer = vis_steer
             turn_severity = vis_turn_sev
             status_nav = "BEV + SAF GORU OTONOM"
         else:
-            base_steer = -0.35 * float(np.clip(cte, -2.5, 2.5))
+            base_steer = float(np.clip(-0.48 * float(np.clip(cte, -3.5, 3.5)) - 0.30 * d_cte_dt, -1.0, 1.0))
             turn_severity = abs(base_steer) * 28.0
             status_nav = "YEDEK CTE DENGELEME"
 
         lidar_steer_donkey = 0.0
         lidar_weight = 0.0
+        lidar_has_geometry = False
         min_lidar_front = 12.0
         min_side_dist = 12.0
         max_open_front_donkey = 5.0
@@ -1632,6 +1757,7 @@ class CoreRacingBrain:
             span = max(3, n_rays // 9)
             min_lidar_front = float(np.min(l_arr[max(0, mid - span) : min(n_rays, mid + span + 1)]))
             min_side_dist = float(np.min(l_arr))
+            lidar_has_geometry = (min_lidar_front < 4.5) or (min_side_dist < 2.2)
 
             # Koridor merkezleme kuvveti (Ackermann ekseni: - sağ, + sol)
             left_m = (l_angles >= math.radians(20.0)) & (l_angles <= math.radians(65.0))
@@ -1690,12 +1816,21 @@ class CoreRacingBrain:
                 left_mean = float(np.mean(l_arr[mid:]))
                 lidar_steer_donkey = float(np.clip((left_mean - right_mean) / max(0.8, left_mean + right_mean) * 2.2, -1.0, 1.0))
 
-            base_lidar_w = 0.85 if vis_conf <= 0.5 else 0.45
-            lidar_weight = base_lidar_w
-            if min_lidar_front < 3.8 or min_side_dist < 1.15:
-                w_front = float(np.clip(base_lidar_w + (3.8 - min_lidar_front) / 2.5 * (0.98 - base_lidar_w), base_lidar_w, 0.98))
-                w_side = max(base_lidar_w, 0.88 if min_side_dist < 0.75 else 0.65) if min_side_dist < 1.15 else base_lidar_w
-                lidar_weight = min(0.98, max(base_lidar_w, w_front, w_side))
+            if lidar_has_geometry:
+                base_lidar_w = 0.85 if vis_conf <= 0.5 else 0.45
+                lidar_weight = base_lidar_w
+                if min_lidar_front < 3.8 or min_side_dist < 1.15:
+                    w_front = float(np.clip(base_lidar_w + (3.8 - min_lidar_front) / 2.5 * (0.98 - base_lidar_w), base_lidar_w, 0.98))
+                    w_side = max(base_lidar_w, 0.88 if min_side_dist < 0.75 else 0.65) if min_side_dist < 1.15 else base_lidar_w
+                    lidar_weight = min(0.98, max(base_lidar_w, w_front, w_side))
+            else:
+                lidar_weight = 0.0
+
+        if (not lidar_has_geometry) and vis_conf > 0.5 and abs(cte) > 2.2:
+            cte_pull = float(np.clip(-0.48 * cte - 0.25 * d_cte_dt, -1.0, 1.0))
+            w_cte = min(0.85, (abs(cte) - 2.2) / 1.4)
+            base_steer = (1.0 - w_cte) * base_steer + w_cte * cte_pull
+            status_nav = "BEV + CTE PIST KURTARMA"
 
         avoid_steer = 0.0
         min_est_dist = min_lidar_front
@@ -1721,7 +1856,7 @@ class CoreRacingBrain:
         combined_steer = (1.0 - lidar_weight) * base_steer + lidar_weight * lidar_steer_donkey + avoid_steer
         raw_donkey_steer = float(np.clip(combined_steer, -1.0, 1.0))
 
-        smooth_factor = 0.72 if abs(raw_donkey_steer) > 0.35 else 0.48
+        smooth_factor = 0.78 if abs(raw_donkey_steer) > 0.28 else 0.52
         donkey_steer = smooth_factor * raw_donkey_steer + (1.0 - smooth_factor) * self._donkey_prev_steer
         self._donkey_prev_steer = donkey_steer
 

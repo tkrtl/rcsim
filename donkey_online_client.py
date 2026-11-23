@@ -268,11 +268,19 @@ class DonkeyOnlineRaceClient:
         max_speed: float = 6.5,
         scene_name: str = "roboracingleague_1",
         show_hud: bool = False,
+        steering_sign: str = "auto",
+        no_viewer: bool = False,
     ):
         self.host = host
         self.port = port
         self.racer_name = racer_name
         self.scene_name = scene_name
+        sign_mode = str(steering_sign or "auto").strip().lower()
+        if sign_mode not in ("auto", "unity", "ackermann"):
+            raise ValueError(f"Geçersiz steering_sign='{steering_sign}'. Seçenekler: auto, unity, ackermann")
+        self.steering_sign = sign_mode
+        self.is_external_unity: bool = False
+
         cfg = load_config()
         self.cfg = cfg
         model_path = model_path or cfg["models"]["detector"]
@@ -289,7 +297,7 @@ class DonkeyOnlineRaceClient:
         self._config_sent: bool = False
         self.viewer = LiveRaceSpectatorViewer(title="DonkeyCar Virtual Race League - Canli Yaris Ekrani (TCP 9091)")
         self.show_hud = bool(show_hud)
-        if self.show_hud:
+        if self.show_hud or no_viewer:
             self.viewer.enabled = False
         self.hud = OpenCVHUD(
             enabled=self.show_hud,
@@ -297,8 +305,25 @@ class DonkeyOnlineRaceClient:
         )
         self.running: bool = False
         self.frames_processed: int = 0
+        self.total_telemetry_packets: int = 0
+        self.lap_count: int = 0
+        self.last_lap_time: float = 0.0
+        self.best_lap_time: float = 0.0
+        self._last_cross_start_ts: Optional[float] = None
         self.last_fps: float = 0.0
         self.last_log_ts: float = time.monotonic()
+
+    def _uses_unity_steering_sign(self) -> bool:
+        """
+        Resmi Unity DonkeySim `+1=sağ, -1=sol` ve `+CTE=sağda` kullanır;
+        CoreRacingBrain ise ROS/Ackermann `+1=sol, -1=sağ` kullanır.
+        """
+        mode = getattr(self, "steering_sign", "auto")
+        if mode == "unity":
+            return True
+        if mode == "ackermann":
+            return False
+        return bool(getattr(self, "is_external_unity", False))
 
     @staticmethod
     def _find_unity_donkey_binary() -> Optional[str]:
@@ -326,14 +351,11 @@ class DonkeyOnlineRaceClient:
         Unity C# Türkçe/Avrupa yerel ayarlarında ondalık sayıları virgülle (örn. "cte":0,123)
         kodladığında geçerli JSON noktasına ("cte":0.123) dönüştürür.
         """
-        regex_mid = r'"[a-zA-Z_]+":\s*(?P<num>[0-9,eE+-]+)\s*,'
-        regex_end = r'"[a-zA-Z_]+":\s*(?P<num>[0-9,eE+-]+)\s*}'
-        for regex in (regex_mid, regex_end):
-            for match in re.finditer(regex, string):
-                num = match.group("num")
-                if "," in num:
-                    string = string.replace(match.group(0), match.group(0).replace(num, num.replace(",", ".")))
-        return string
+        return re.sub(
+            r'("[a-zA-Z0-9_]+"\s*:\s*)([+-]?\d+),([0-9]+(?:[eE][+-]?\d+)?)',
+            r"\1\2.\3",
+            string,
+        )
 
     @staticmethod
     def _parse_lidar_ranges(lidar_raw: Any, max_range: float = 12.0) -> Optional[List[float]]:
@@ -424,13 +446,16 @@ class DonkeyOnlineRaceClient:
                     unity_env["LC_NUMERIC"] = "C"
                     self.unity_proc = subprocess.Popen(
                         [unity_bin],
+                        cwd=os.path.dirname(unity_bin),
                         env=unity_env,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
                     connected = False
-                    for _ in range(30):
-                        time.sleep(0.4)
+                    for _ in range(45):
+                        if self.unity_proc.poll() is not None:
+                            break
+                        time.sleep(0.5)
                         s = None
                         try:
                             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -471,9 +496,14 @@ class DonkeyOnlineRaceClient:
                 self.sock = None
                 raise
 
+        self.is_external_unity = (self.embedded_server is None)
         self.sock.settimeout(2.0)
         self.running = True
-        print(f"[DonkeyClient] Bağlantı başarılı! Yarışçı: {self.racer_name} | Sahne: {self.scene_name}")
+        sign_label = "unity" if self._uses_unity_steering_sign() else "ackermann"
+        print(
+            f"[DonkeyClient] Bağlantı başarılı! Yarışçı: {self.racer_name} | "
+            f"Sahne: {self.scene_name} | Direksiyon Ekseni: {sign_label}"
+        )
 
     @staticmethod
     def build_control_packet(steering_norm: float, throttle_norm: float, brake_norm: float) -> Dict[str, str]:
@@ -546,6 +576,40 @@ class DonkeyOnlineRaceClient:
             self._config_sent = True
             return None
 
+        if msg_type == "cross_start":
+            ts_raw = pkt.get("lap_time", pkt.get("timeStamp"))
+            try:
+                ts_val = float(ts_raw) if ts_raw is not None else None
+            except (TypeError, ValueError):
+                ts_val = None
+            if "lap_time" in pkt and ts_val is not None and ts_val > 0.0:
+                lap_sec = ts_val
+            elif ts_val is not None:
+                if getattr(self, "_last_cross_start_ts", None) is None:
+                    self._last_cross_start_ts = ts_val
+                    lap_sec = None
+                else:
+                    lap_sec = max(0.0, ts_val - float(self._last_cross_start_ts))
+                    self._last_cross_start_ts = ts_val
+            else:
+                lap_sec = None
+            if lap_sec is not None and lap_sec > 0.2:
+                self.lap_count = int(getattr(self, "lap_count", 0)) + 1
+                self.last_lap_time = round(lap_sec, 3)
+                prev_best = float(getattr(self, "best_lap_time", 0.0))
+                if prev_best <= 0.0 or lap_sec < prev_best:
+                    self.best_lap_time = self.last_lap_time
+                print(
+                    f"[DonkeyClient] TUR {self.lap_count} TAMAMLANDI | "
+                    f"Tur Suresi: {self.last_lap_time:.2f}s | En Iyi: {self.best_lap_time:.2f}s"
+                )
+            return None
+
+        if msg_type == "aborted":
+            print("[DonkeyClient] Sunucu yarışı/sahneyi sonlandırdı ('aborted').")
+            self.running = False
+            return None
+
         if msg_type == "telemetry":
             if not self.in_scene:
                 self.in_scene = True
@@ -570,10 +634,12 @@ class DonkeyOnlineRaceClient:
                 time.sleep(0.05)
 
             frame_bgr = self.decode_base64_image(img_b64)
+            unity_sign = self._uses_unity_steering_sign()
+            cte_for_brain = -cte if unity_sign else cte
             ctrl = self.brain.compute_donkey_control(
                 frame_bgr=frame_bgr,
                 current_speed=speed,
-                cte=cte,
+                cte=cte_for_brain,
                 lidar_ranges=lidar_clean,
                 hit_obstacle=hit,
             )
@@ -635,12 +701,14 @@ class DonkeyOnlineRaceClient:
                 self.running = False
                 return ctrl
 
-            # DonkeyCar SDSandbox kontrol paketi
+            # DonkeyCar SDSandbox kontrol paketi (Unity ekseni: +1=sag, -1=sol)
+            out_steer = -ctrl.steering_norm if unity_sign else ctrl.steering_norm
             control_pkt = self.build_control_packet(
-                ctrl.steering_norm, ctrl.throttle_norm, ctrl.brake_norm
+                out_steer, ctrl.throttle_norm, ctrl.brake_norm
             )
             self.send_json(control_pkt)
             self.frames_processed += 1
+            self.total_telemetry_packets = int(getattr(self, "total_telemetry_packets", 0)) + 1
 
             now = time.monotonic()
             if now - self.last_log_ts >= 1.0:
@@ -650,7 +718,7 @@ class DonkeyOnlineRaceClient:
                 self.last_log_ts = now
                 print(
                     f"[DonkeyClient] {fps:.1f} Hz | Hız: {speed:.2f} m/s | CTE: {cte:+.2f}m | "
-                    f"Steer: {ctrl.steering_norm:+.3f} | Throttle: {ctrl.throttle_norm:+.3f} | "
+                    f"Steer: {out_steer:+.3f} | Throttle: {ctrl.throttle_norm:+.3f} | "
                     f"GPU: {self.brain.detector.last_infer_ms:.1f}ms | Durum: {ctrl.status_text}"
                 )
             return ctrl
@@ -883,6 +951,28 @@ def main() -> int:
         action="store_true",
         help="Kamera + 14 sinif kutular + BEV serit + LiDAR koridor OpenCV HUD penceresini ac",
     )
+    parser.add_argument(
+        "--no-viewer",
+        action="store_true",
+        help="Pygame spectator penceresini devre disi birak (yalnizca Unity/konsol)",
+    )
+    parser.add_argument(
+        "--steering-sign",
+        choices=("auto", "unity", "ackermann"),
+        default="auto",
+        help="Direksiyon/CTE eksen secimi (auto: dis Unity/sunucuda unity, dahili sunucuda ackermann)",
+    )
+    parser.add_argument(
+        "--max-speed",
+        type=float,
+        default=6.5,
+        help="Hedef azami hiz m/s (varsayilan: 6.5)",
+    )
+    parser.add_argument(
+        "--no-auto-launch",
+        action="store_true",
+        help="9091 kapaliysa yerel DonkeySimWin veya dahili sunucuyu otomatik baslatma",
+    )
     args = parser.parse_args()
 
     if args.self_test:
@@ -895,11 +985,14 @@ def main() -> int:
         racer_name=args.car_name,
         model_path=args.model,
         cls_model_path=args.classifier,
+        max_speed=args.max_speed,
         scene_name=args.scene,
         show_hud=args.show_hud,
+        steering_sign=args.steering_sign,
+        no_viewer=args.no_viewer,
     )
     try:
-        client.connect(auto_start_local_sim=True)
+        client.connect(auto_start_local_sim=(not args.no_auto_launch))
         client.run_loop(max_packets=args.max_packets)
     finally:
         client.close()
