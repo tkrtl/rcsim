@@ -1,18 +1,19 @@
-#!/home/taha/ai_env/bin/python
+#!/usr/bin/env python3
 """
 1:10 Ölçekli Otonom RC Araç Yarış ve Sensör Füzyonu Simülatörü
 Cascade YOLO11 (models/best_detector.onnx + models/best_sign_cls.onnx), 3B Perspektif Kamera,
-2B LiDAR Raycasting, Follow-The-Gap Engel Kaçınma ve 16-Bayt ESP32 UART Haberleşmesi.
+2B LiDAR Raycasting, Follow-The-Gap Engel Kaçınma, Yarışma Hakemi ve 16-Bayt ESP32 UART Haberleşmesi.
 """
 
 import os
 import sys
 
-# Eğer sistem python3 ile çağrıldıysa otomatik olarak GPU destekli ai_env sanal ortamına geç
-AI_ENV_DIR = "/home/taha/ai_env"
-AI_ENV_PYTHON = "/home/taha/ai_env/bin/python"
-if os.path.exists(AI_ENV_PYTHON) and os.path.abspath(sys.prefix) != os.path.abspath(AI_ENV_DIR):
-    os.execv(AI_ENV_PYTHON, [AI_ENV_PYTHON] + sys.argv)
+# Eğer sistem python3 ile çağrıldıysa (Linux) otomatik olarak GPU destekli ai_env sanal ortamına geç
+if sys.platform != "win32":
+    AI_ENV_DIR = "/home/taha/ai_env"
+    AI_ENV_PYTHON = "/home/taha/ai_env/bin/python"
+    if os.path.exists(AI_ENV_PYTHON) and os.path.abspath(sys.prefix) != os.path.abspath(AI_ENV_DIR):
+        os.execv(AI_ENV_PYTHON, [AI_ENV_PYTHON] + sys.argv)
 
 import math
 import time
@@ -22,10 +23,17 @@ import numpy as np
 import cv2
 
 # Modüler Simülatör Bileşenleri
-from config import load_config
+from config import configure_windows_console_utf8, load_config
+from competition_env import (
+    COMPETITION_PROFILES,
+    LIGHTING_PRESETS,
+    CompetitionProfile,
+    CompetitionReferee,
+    build_competition_scenario,
+)
 from perception_tracker import AsyncInferenceWorker
 from asset_generator import build_all_assets
-from track_and_physics import AckermannVehicle, RaceTrack, LiDAR2D, Obstacle
+from track_and_physics import AckermannVehicle, RaceTrack, LiDAR2D, Obstacle, RealismConfig
 from camera_3d_renderer import Camera3DRenderer
 from fusion_and_controller import (
     SensorFusionAndController,
@@ -36,13 +44,32 @@ from fusion_and_controller import (
 
 
 class SimulatorApp:
-    def __init__(self, model_path=None, conf_thresh=None, serial_port=None):
+    PROFILE_ORDER = ("bfmc_smart_city", "roboracer_f1tenth", "carolo_cup")
+
+    def __init__(
+        self,
+        model_path=None,
+        conf_thresh=None,
+        serial_port=None,
+        profile="bfmc_smart_city",
+        realism_mode="realistic",
+        seed=42,
+        pure_onnx=False,
+        smoke_steps=0,
+    ):
+        configure_windows_console_utf8()
         cfg = load_config()
         model_cfg = cfg.get("models", {})
         perc_cfg = cfg.get("perception", {})
         self.cfg = cfg
         model_path = model_path or model_cfg.get("detector", "models/best_detector.onnx")
         conf_thresh = float(model_cfg.get("confidence_threshold", 0.35) if conf_thresh is None else conf_thresh)
+
+        self.profile_name = str(profile or "bfmc_smart_city").strip().lower()
+        self.realism_mode = str(realism_mode or "realistic").strip().lower()
+        self.seed = int(seed)
+        self.pure_onnx = bool(pure_onnx)
+        self.smoke_steps = max(0, int(smoke_steps))
 
         # 1. Dokuları ve Varlıkları Kontrol Et / Üret
         build_all_assets("assets")
@@ -61,14 +88,22 @@ class SimulatorApp:
         self.font_large = pygame.font.SysFont("monospace", 18, bold=True)
         self.font_huge = pygame.font.SysFont("monospace", 24, bold=True)
 
-        # 3. Fizik, Pist ve Sensörler
-        self.track = RaceTrack()
-        self.vehicle = AckermannVehicle(x=3.5, y=2.2, heading=0.0)
-        self.lidar = LiDAR2D()
-        self.camera_renderer = Camera3DRenderer()
+        # 2B Harita Koordinat Dönüşüm Parametreleri (Sağ Panel: x=672, y=16, w=832, h=640)
+        self.map_x = 672
+        self.map_y = 16
+        self.map_w = 832
+        self.map_h = 640
+
+        # 3. Pist, Yarışma Profili, Fizik ve Sensörler
+        self.obstacles = []
+        self._load_scenario(self.profile_name)
+        sx, sy, sh = self.spawn_pose
+        self.vehicle = AckermannVehicle(x=sx, y=sy, heading=sh, cfg=cfg, realism=self.realism)
+        self.lidar = LiDAR2D(cfg=cfg, realism=self.realism)
+        self.camera_renderer = Camera3DRenderer(cfg=cfg)
 
         # 4. Çift Kademeli (Cascade) YOLO11 Motoru ve Füzyon + BEV Kontrolcüsü
-        self.yolo_engine = YOLOInferenceEngine(model_path=model_path, conf_thresh=conf_thresh)
+        self.yolo_engine = YOLOInferenceEngine(model_path=model_path, conf_thresh=conf_thresh, cfg=cfg)
         self.controller = SensorFusionAndController(
             fx=self.camera_renderer.fx,
             cx=self.camera_renderer.cx,
@@ -76,40 +111,101 @@ class SimulatorApp:
             cfg=cfg,
         )
         self._detector_worker = AsyncInferenceWorker(
-            infer_fn=lambda payload: self.yolo_engine.detect(payload[0], payload[1]),
+            infer_fn=lambda payload: self.yolo_engine.detect(
+                payload[0], payload[1], pure_onnx=self.pure_onnx
+            ),
             enabled=bool(perc_cfg.get("async_inference", True)),
             stale_after_sec=float(perc_cfg.get("stale_after_ms", 650)) / 1000.0,
             name="rc-sim-pygame-yolo-infer",
         )
         self._detector_primed = False
-        self._last_detection_result_id = None
+        self._last_detection_seq = -1
         self._last_fused_objects = None
-
-        # 5. Başlangıç Engelleri, Spesifik Tabelalar ve Dinamik Rakip RC Araçları
-        self.obstacles = []
-        self._init_default_obstacles()
+        self._last_ref_state = self.referee.get_hud_state()
 
         # 6. Kullanıcı Etkileşim Durumları
         self.is_autonomous = True
         self.draw_lidar_rays = True
-        self.white_line_mode = False  # [L] tuşu: Dubaları gizleyip sadece beyaz şerit (BEV IPM) ile sürüş modu
         self.selected_tool_cls = 1    # Varsayılan: 1 (Karton Kutu)
         self.next_obj_id = 100
-
-        # 2B Harita Koordinat Dönüşüm Parametreleri
-        # Sağ Panel: x=672, y=16, w=832, h=640
-        self.map_x = 672
-        self.map_y = 16
-        self.map_w = 832
-        self.map_h = 640
-        # Ölçekleme faktörü (metre -> piksel)
-        self.scale = min(self.map_w / (self.track.width_m + 1.5), self.map_h / (self.track.height_m + 1.5))
-        self.origin_x = self.map_x + (self.map_w - self.track.width_m * self.scale) / 2.0
-        self.origin_y = self.map_y + (self.map_h - self.track.height_m * self.scale) / 2.0
+        self.manual_reverse_hold = 0.0
 
         # Performans Sayaçları
         self.fps = 0.0
         self.sim_time = 0.0
+
+    def _update_map_projection(self):
+        self.scale = min(
+            self.map_w / (self.track.width_m + 1.5),
+            self.map_h / (self.track.height_m + 1.5),
+        )
+        self.origin_x = self.map_x + (self.map_w - self.track.width_m * self.scale) / 2.0
+        self.origin_y = self.map_y + (self.map_h - self.track.height_m * self.scale) / 2.0
+
+    def _load_scenario(self, profile_name: str, keep_lighting: bool = False):
+        prev_lighting = getattr(self, "lighting_preset", None)
+        if profile_name != "default":
+            if profile_name not in COMPETITION_PROFILES:
+                raise ValueError(f"Bilinmeyen yarışma profili: {profile_name}")
+            scenario = build_competition_scenario(
+                profile_name=profile_name,
+                realism_mode=self.realism_mode,
+                seed=self.seed,
+                cfg=self.cfg,
+            )
+            self.track = scenario.track
+            self.obstacles = scenario.obstacles
+            self.realism = scenario.realism
+            self.referee = scenario.referee
+            self.rng = scenario.rng
+            self.white_line_mode = bool(scenario.white_line_mode)
+            self.spawn_pose = tuple(scenario.spawn_pose)
+            self.lighting_preset = scenario.lighting_preset
+            self.has_parking_bay = bool(scenario.profile.has_parking_bay)
+        else:
+            self.track = RaceTrack(cfg=self.cfg)
+            self._init_default_obstacles()
+            self.realism = RealismConfig(mode=self.realism_mode)
+            self.rng = np.random.default_rng(self.seed)
+            self.white_line_mode = False
+            self.spawn_pose = (3.5, 2.2, 0.0)
+            self.lighting_preset = self.realism.lighting_preset
+            self.has_parking_bay = False
+            default_profile = CompetitionProfile(
+                name="default",
+                display_name="Default Legacy Track",
+                description="Standard 1:10 enclosed RC track",
+                is_two_lane=False,
+                right_lane_enforced=False,
+            )
+            self.referee = CompetitionReferee(
+                profile=default_profile,
+                track=self.track,
+                obstacles=self.obstacles,
+                cfg=self.cfg,
+            )
+
+        if keep_lighting and prev_lighting in LIGHTING_PRESETS:
+            self.lighting_preset = prev_lighting
+            self.realism.lighting_preset = prev_lighting
+
+        self.profile_name = profile_name
+        self._update_map_projection()
+
+    def _switch_profile(self, profile_name: str):
+        self._load_scenario(profile_name)
+        sx, sy, sh = self.spawn_pose
+        self.vehicle.realism = self.realism
+        self.vehicle.realism_mode = self.realism.mode
+        self.vehicle.reset(x=sx, y=sy, heading=sh)
+        self.lidar.realism = self.realism
+        self.controller.reset()
+        self.referee.reset(self.obstacles)
+        self.manual_reverse_hold = 0.0
+        self._detector_primed = False
+        self._last_detection_seq = -1
+        self._last_fused_objects = None
+        self._last_ref_state = self.referee.get_hud_state()
 
     def _init_default_obstacles(self):
         """Pist üzerine başlangıç engelleri, spesifik trafik tabelaları/ışıkları ve dinamik rakip araçları yerleştirir."""
@@ -160,14 +256,38 @@ class SimulatorApp:
         """Klavye ve fare girdilerini yönetir."""
         keys = pygame.key.get_pressed()
 
-        # Manuel Sürüş Kontrolleri (Otonom Mod Kapalıyken)
+        # Manuel Sürüş Kontrolleri (Otonom Mod Kapalıyken) - Fren Her Zaman Gaza Üstündür
         if not self.is_autonomous:
-            # İleri / Geri Hızlanma
-            if keys[pygame.K_w] or keys[pygame.K_UP]:
+            pure_brake = keys[pygame.K_b] or keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]
+            s_down = keys[pygame.K_s] or keys[pygame.K_DOWN]
+            w_down = keys[pygame.K_w] or keys[pygame.K_UP]
+
+            if pure_brake:
+                # B / Shift: Kesin fren (asla geri veya gaza geçmez)
+                self.manual_reverse_hold = 0.0
+                self.vehicle.emergency_brake = True
+                self.vehicle.target_speed = 0.0
+            elif s_down:
+                # S / Aşağı ok: İleri giderken önce 0'a kadar saf fren uygular, durunca kısa beklemeden sonra geri vitese geçer
+                if self.vehicle.speed > 0.12:
+                    self.manual_reverse_hold = 0.0
+                    self.vehicle.emergency_brake = True
+                    self.vehicle.target_speed = 0.0
+                else:
+                    self.manual_reverse_hold += dt
+                    if self.manual_reverse_hold >= 0.25:
+                        self.vehicle.emergency_brake = False
+                        self.vehicle.target_speed = max(-2.5, self.vehicle.target_speed - 5.5 * dt)
+                    else:
+                        self.vehicle.emergency_brake = True
+                        self.vehicle.target_speed = 0.0
+            elif w_down:
+                self.manual_reverse_hold = 0.0
+                self.vehicle.emergency_brake = False
                 self.vehicle.target_speed = min(self.vehicle.max_speed, self.vehicle.target_speed + 6.0 * dt)
-            elif keys[pygame.K_s] or keys[pygame.K_DOWN]:
-                self.vehicle.target_speed = max(-2.5, self.vehicle.target_speed - 7.5 * dt)
             else:
+                self.manual_reverse_hold = 0.0
+                self.vehicle.emergency_brake = False
                 # Gaz bırakıldığında doğal yavaşlama
                 if self.vehicle.target_speed > 0:
                     self.vehicle.target_speed = max(0.0, self.vehicle.target_speed - 4.0 * dt)
@@ -196,13 +316,39 @@ class SimulatorApp:
 
                 elif event.key == pygame.K_SPACE:
                     self.is_autonomous = not self.is_autonomous
-                    print(f"[*] Sürüş Modu Değiştirildi: {'OTONOM (AI + FTG)' if self.is_autonomous else 'MANUEL (WASD)'}")
+                    self.manual_reverse_hold = 0.0
+                    print(f"[*] Sürüş Modu Değiştirildi: {'OTONOM (AI + FTG)' if self.is_autonomous else 'MANUEL (WASD + B/Shift Fren)'}")
 
                 elif event.key == pygame.K_r:
-                    # Aracı başlangıca sıfırla
-                    self.vehicle.reset(x=3.5, y=2.2, heading=0.0)
-                    self._init_default_obstacles()
-                    print("[+] Araç ve engeller sıfırlandı.")
+                    # Aracı, kontrolcüyü, engelleri ve yarışma hakemini sıfırla
+                    self._load_scenario(self.profile_name, keep_lighting=True)
+                    sx, sy, sh = self.spawn_pose
+                    self.vehicle.reset(x=sx, y=sy, heading=sh)
+                    self.controller.reset()
+                    self.referee.reset(self.obstacles)
+                    self.manual_reverse_hold = 0.0
+                    self._detector_primed = False
+                    self._last_detection_seq = -1
+                    self._last_fused_objects = None
+                    self._last_ref_state = self.referee.get_hud_state()
+                    print(f"[+] Araç, kontrolcü ve hakem sıfırlandı ({self.profile_name}).")
+
+                elif event.key == pygame.K_c:
+                    # [C] Tuşu: Yarışma profilini değiştir (bfmc_smart_city -> roboracer_f1tenth -> carolo_cup)
+                    if self.profile_name in self.PROFILE_ORDER:
+                        next_idx = (self.PROFILE_ORDER.index(self.profile_name) + 1) % len(self.PROFILE_ORDER)
+                    else:
+                        next_idx = 0
+                    next_profile = self.PROFILE_ORDER[next_idx]
+                    self._switch_profile(next_profile)
+                    print(f"[*] Yarışma Profili Değiştirildi [C]: {next_profile}")
+
+                elif event.key == pygame.K_n:
+                    # [N] Tuşu: Aydınlatma önayarını değiştir (daylight_hall -> glare -> dim_indoor -> fog)
+                    idx = LIGHTING_PRESETS.index(self.lighting_preset) if self.lighting_preset in LIGHTING_PRESETS else -1
+                    self.lighting_preset = LIGHTING_PRESETS[(idx + 1) % len(LIGHTING_PRESETS)]
+                    self.realism.lighting_preset = self.lighting_preset
+                    print(f"[*] Aydınlatma Önayar Değiştirildi [N]: {self.lighting_preset}")
 
                 elif event.key == pygame.K_l:
                     # [L] Tuşu: Dubaları gizleyip sadece beyaz şerit çizgisiyle (BevWhiteLineTracker) sürüşü test et
@@ -263,7 +409,8 @@ class SimulatorApp:
                             meta=meta
                         )
                         self.obstacles.append(new_obs)
-                        print(f"[+] Engel/Tabela Eklendi: {TARGET_CLASSES[self.selected_tool_cls]} @ ({wx:.2f}m, {wy:.2f}m)")
+                        cls_label = TARGET_CLASSES.get(self.selected_tool_cls, f"cls_{self.selected_tool_cls}")
+                        print(f"[+] Engel/Tabela Eklendi: {cls_label} @ ({wx:.2f}m, {wy:.2f}m)")
 
                     elif event.button == 3:  # Sağ Tık: En Yakın Engeli Sil
                         if self.obstacles:
@@ -277,11 +424,19 @@ class SimulatorApp:
 
     def run(self):
         running = True
+        ticks = 0
         while running:
-            dt = self.clock.tick(60) / 1000.0  # 60 FPS hedefi
-            dt = min(0.05, max(0.001, dt))     # Kararlılık koruması
+            if self.smoke_steps > 0:
+                if ticks >= self.smoke_steps:
+                    break
+                dt = 0.02
+                self.fps = 50.0
+            else:
+                dt = self.clock.tick(60) / 1000.0  # 60 FPS hedefi
+                dt = min(0.05, max(0.001, dt))     # Kararlılık koruması
+                self.fps = self.clock.get_fps()
             self.sim_time += dt
-            self.fps = self.clock.get_fps()
+            ticks += 1
 
             # 1. Kullanıcı Girdilerini İşle
             if not self.handle_input(dt):
@@ -289,44 +444,66 @@ class SimulatorApp:
 
             # 2. Dinamik Engelleri, Trafik Işıklarını ve Rakip Araçları Güncelle
             for obs in self.obstacles:
-                obs.update(dt, self.track)
+                try:
+                    obs.update(dt, self.track, obstacles=self.obstacles, ego_vehicle=self.vehicle)
+                except TypeError:
+                    obs.update(dt, self.track, obstacles=self.obstacles)
 
             # Beyaz şerit test modunda ([L]) konileri (cls_id=2) sensör taramasından filtrele
             active_obstacles = [o for o in self.obstacles if not (self.white_line_mode and o.cls_id == 2)]
 
             # 3. 2B LiDAR Raycasting (270 Işın)
             lidar_ranges, lidar_angles, hit_points = self.lidar.scan(
-                self.vehicle.x, self.vehicle.y, self.vehicle.heading,
-                self.track.wall_segments, active_obstacles
+                self.vehicle.x,
+                self.vehicle.y,
+                self.vehicle.heading,
+                self.track.wall_segments,
+                active_obstacles,
+                realism=self.realism,
+                rng=self.rng,
             )
 
             # 4. 3B Perspektif Kamera Render Motoru (640x640)
             cam_frame_bgr, projected_boxes = self.camera_renderer.render(
-                self.vehicle.x, self.vehicle.y, self.vehicle.heading,
-                self.track, active_obstacles, white_line_mode=self.white_line_mode
+                self.vehicle.x,
+                self.vehicle.y,
+                self.vehicle.heading,
+                self.track,
+                active_obstacles,
+                white_line_mode=self.white_line_mode,
+                realism=self.realism,
+                rng=self.rng,
+                speed_mps=self.vehicle.speed,
+                yaw_rate_rps=self.vehicle.yaw_rate_rps,
+                pitch_offset_deg=self.vehicle.camera_pitch_offset_deg,
+                lighting_preset=self.lighting_preset,
             )
 
             # 5. Çift Kademeli (Cascade) 12/14 Sınıf YOLO11 Çıkarımı (asenkron)
             detections_fresh = False
             if self._detector_worker.enabled:
                 self._detector_worker.submit((cam_frame_bgr, projected_boxes))
-                detections = self._detector_worker.latest()
+                detections, _age_sec, seq = self._detector_worker.latest_with_seq()
                 if detections is None and not self._detector_primed:
-                    detections = self.yolo_engine.detect(cam_frame_bgr, projected_boxes)
+                    detections = self.yolo_engine.detect(
+                        cam_frame_bgr, projected_boxes, pure_onnx=self.pure_onnx
+                    )
                     self._detector_primed = True
                     detections_fresh = True
-                    self._last_detection_result_id = id(detections)
+                    self._last_detection_seq = seq
                 elif detections is not None:
-                    if id(detections) != self._last_detection_result_id:
-                        self._last_detection_result_id = id(detections)
+                    if seq != self._last_detection_seq:
+                        self._last_detection_seq = seq
                         detections_fresh = True
                 elif self._detector_primed:
-                    # Çıkarım bayatladı: eski tabela/ışık tespitlerini güvenlik için temizle
-                    self.controller.detection_tracker.reset()
+                    # Çıkarım bayatladı: onaylı temporal track'leri her kare sıfırlamadan bayat tespiti düşür
+                    detections = []
                     self._last_fused_objects = []
                 detections = detections or []
             else:
-                detections = self.yolo_engine.detect(cam_frame_bgr, projected_boxes)
+                detections = self.yolo_engine.detect(
+                    cam_frame_bgr, projected_boxes, pure_onnx=self.pure_onnx
+                )
                 detections_fresh = True
 
             # 6. Kamera-LiDAR Açısal Füzyon (aynı async sonucu tekrar işleyip hit şişirme)
@@ -345,12 +522,19 @@ class SimulatorApp:
                 obstacles=active_obstacles,
                 camera_frame_bgr=cam_frame_bgr,
                 white_line_mode=self.white_line_mode,
+                strict_stop_hold=(self.profile_name != "default"),
+                parking_maneuver_enabled=(self.profile_name != "default" and self.has_parking_bay),
             )
 
-            # 8. Ackermann Araç Fiziğini ve Duvar Çarpışmalarını Sayısal Entegre Et
-            self.vehicle.update(dt, self.track)
+            # 8. Ackermann Araç Fiziğini, Duvar ve Engel Çarpışmalarını Sayısal Entegre Et
+            self.vehicle.update(dt, self.track, obstacles=self.obstacles)
 
-            # 9. Tüm Panelleri Çiz ve Ekranı Güncelle
+            # 9. Yarışma Hakemi Adımı
+            self._last_ref_state = self.referee.step(
+                dt, self.vehicle, self.track, active_obstacles, telemetry
+            )
+
+            # 10. Tüm Panelleri Çiz ve Ekranı Güncelle
             self._render_gui(cam_frame_bgr, fused_objects, lidar_ranges, hit_points, telemetry)
 
         # Temizlik
@@ -358,7 +542,7 @@ class SimulatorApp:
         if self.controller.serial_conn is not None:
             self.controller.serial_conn.close()
         pygame.quit()
-        sys.exit(0)
+        return 0
 
     def _render_gui(self, cam_frame_bgr, fused_objects, lidar_ranges, hit_points, telemetry):
         """Pygame Split-Screen Dashboard arayüzünü çizer."""
@@ -412,7 +596,11 @@ class SimulatorApp:
                 1,
                 cv2.LINE_AA,
             )
-            cam_vis[36 : 36 + inset_h, 640 - inset_w - 10 : 640 - 10] = bev_small
+            cam_h, cam_w = cam_vis.shape[:2]
+            x_end = max(inset_w + 10, cam_w - 10)
+            x_start = x_end - inset_w
+            if cam_h >= 36 + inset_h and cam_w >= inset_w + 10:
+                cam_vis[36 : 36 + inset_h, x_start:x_end] = bev_small
 
         # Semantik Tabela / Işık Durum Makinesi Bilgi Bandı
         sign_rule_txt = f"KARAR: {telemetry.get('active_sign_rule', 'NORMAL SURUS')} | THROTTLE_MAX={telemetry.get('throttle_max', 0.50):.2f}"
@@ -651,8 +839,25 @@ class SimulatorApp:
         self.screen.blit(self.font_small.render(p_info, True, (160, 175, 195)), (x_col4, panel_y + 74))
 
         # Kontrol Kısayolları Bilgi Şeridi
-        shortcuts = "[SPACE]:Oto/Man | [L]:Dubasız Beyaz Şerit(BEV) | [1..0]:Tabela/Engel Seç | [V]:LiDAR | [R]:Sıfırla"
+        shortcuts = "[SPACE]:Oto/Man | [L]:BEV | [C]:Profil | [N]:Işık | [1..0]:Engel | [V]:LiDAR | [R]:Sıfırla"
         self.screen.blit(self.font_small.render(shortcuts, True, (240, 220, 120)), (x_col4, panel_y + 102))
+
+        # Yarışma Puan / Derece / Tur / Sektör / Ceza / Bayrak Şeridi
+        ref_state = getattr(self, "_last_ref_state", None) or self.referee.get_hud_state()
+        penalties = sum(self.referee.violation_counts.values())
+        comp_bg = (45, 18, 22) if ref_state.get("disqualified") else (16, 28, 42)
+        comp_fg = (255, 100, 100) if ref_state.get("disqualified") else (120, 235, 185)
+        comp_rect = pygame.Rect(24, panel_y + 130, self.screen_w - 48, 24)
+        pygame.draw.rect(self.screen, comp_bg, comp_rect)
+        pygame.draw.rect(self.screen, (55, 80, 110), comp_rect, 1)
+        dq_tag = " | [DQ]" if ref_state.get("disqualified") else ""
+        comp_text = (
+            f"PROFIL: {self.profile_name} ({self.realism_mode}) | ISIK: {self.lighting_preset} | "
+            f"PUAN: {ref_state.get('score', 100.0):.1f} ({ref_state.get('grade', 'A')}) | "
+            f"TUR: {ref_state.get('laps_completed', 0)} | SEKTOR: S{int(ref_state.get('current_sector', 0)) + 1}/4 | "
+            f"CEZA: {penalties} | BAYRAK: {ref_state.get('flags', 0)}/{ref_state.get('max_flags_dq', 3)}{dq_tag}"
+        )
+        self.screen.blit(self.font_small.render(comp_text, True, comp_fg), (32, panel_y + 135))
 
         pygame.display.flip()
 
@@ -674,7 +879,7 @@ class SimulatorApp:
         # Ön Tekerlekler (Direksiyon Açısı ile Döner)
         wheel_len = max(6, int(0.12 * self.scale))
         wheel_wid = max(3, int(0.05 * self.scale))
-        steer_deg = -math.degrees(self.vehicle.steer)
+        steer_deg = math.degrees(self.vehicle.steer)
 
         def draw_wheel(wx, wy, angle):
             w_surf = pygame.Surface((wheel_len + 4, wheel_wid + 4), pygame.SRCALPHA)
@@ -700,20 +905,41 @@ class SimulatorApp:
 
 
 def main():
+    configure_windows_console_utf8()
     parser = argparse.ArgumentParser(description="1:10 Otonom RC Araç Yarış ve Sensör Füzyonu Simülatörü")
     cfg = load_config()
     parser.add_argument("--model", type=str, default=cfg["models"]["detector"], help="1. Kademe YOLO11 model dosya yolu (.onnx veya .pt)")
     parser.add_argument("--conf", type=float, default=cfg["models"]["confidence_threshold"], help="YOLO güven eşiği (0.0 - 1.0)")
     parser.add_argument("--serial-port", type=str, default=None, help="ESP32 seri portu (ör. /dev/ttyUSB0 veya COM3)")
+    parser.add_argument(
+        "--profile",
+        choices=("default", "bfmc_smart_city", "roboracer_f1tenth", "carolo_cup"),
+        default="bfmc_smart_city",
+        help="Yarışma profili",
+    )
+    parser.add_argument(
+        "--realism",
+        choices=("realistic", "ideal"),
+        default="realistic",
+        help="Fizik ve sensör gerçekçilik modu",
+    )
+    parser.add_argument("--seed", type=int, default=42, help="Deterministik rastgelelik tohumu")
+    parser.add_argument("--pure-onnx", action="store_true", help="Canlı simülasyonda GT yedeklemesini kapat")
+    parser.add_argument("--smoke-steps", type=int, default=0, help=">0 ise N sabit adımlık duman testi çalıştırıp çık")
     args = parser.parse_args()
 
     app = SimulatorApp(
         model_path=args.model,
         conf_thresh=args.conf,
-        serial_port=args.serial_port
+        serial_port=args.serial_port,
+        profile=args.profile,
+        realism_mode=args.realism,
+        seed=args.seed,
+        pure_onnx=args.pure_onnx,
+        smoke_steps=args.smoke_steps,
     )
-    app.run()
+    return app.run()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
