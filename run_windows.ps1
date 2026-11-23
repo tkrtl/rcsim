@@ -1,0 +1,71 @@
+param(
+    [Parameter(Position = 0)]
+    [string]$Command = "help",
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$ExtraArgs
+)
+
+$ErrorActionPreference = "Stop"
+$ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $ProjectRoot
+
+$env:PYTHONUTF8 = "1"
+$VenvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
+
+function Show-Usage {
+    Write-Host "========================================================================" -ForegroundColor Cyan
+    Write-Host " RC Autonomous Simulator - Windows Launcher / Baslatici" -ForegroundColor Cyan
+    Write-Host "========================================================================" -ForegroundColor Cyan
+    Write-Host " Kullanim / Usage:"
+    Write-Host "   .\run_windows.ps1 <komut> [ek argumanlar]"
+    Write-Host ""
+    Write-Host " Komutlar / Commands:"
+    Write-Host "   gui           -> Pygame canli yarisma & sensor fuzyonu arayuzu (main.py)"
+    Write-Host "   web           -> Tarayici tabanli 3B Web kontrol paneli (run_web.py)"
+    Write-Host "   doctor        -> Ortam, bagimlilik, asset ve ONNX model saglik kontrolu"
+    Write-Host "   test          -> Pytest birim/entegrasyon test paketi"
+    Write-Host "   eval          -> 5 senaryolu headless pist degerlendirmesi"
+    Write-Host "   competition   -> Avrupa 1:10 yarisma profilleri (BFMC, RoboRacer, Carolo-Cup)"
+    Write-Host "   full-verify   -> Uctan uca dogrulama (doctor -> test -> eval -> benchmark)"
+    Write-Host "   visual-eval   -> 6 ortamli 1920x1080 gorsel teshis raporu"
+    Write-Host "   help          -> Bu kullanim menusunu goster"
+    Write-Host ""
+    Write-Host " Ornekler / Examples:"
+    Write-Host "   .\run_windows.ps1 gui --profile bfmc_smart_city --realism realistic"
+    Write-Host "   .\run_windows.ps1 competition --quick --use-onnx"
+    Write-Host "   .\run_windows.ps1 doctor"
+    Write-Host "========================================================================" -ForegroundColor Cyan
+}
+
+if ([string]::IsNullOrWhiteSpace($Command) -or $Command -in @("help", "-h", "--help", "/?")) {
+    Show-Usage
+    exit 0
+}
+
+if (-not (Test-Path $VenvPython)) {
+    Write-Host "[HATA / ERROR] Sanal ortam bulunamadi: $VenvPython" -ForegroundColor Red
+    Write-Host "Kurulum icin su komutu calistirin:" -ForegroundColor Yellow
+    Write-Host "  python -m venv .venv; .\.venv\Scripts\python.exe -m pip install -r requirements-windows.txt" -ForegroundColor White
+    exit 1
+}
+
+$cmdLower = $Command.ToLowerInvariant()
+switch ($cmdLower) {
+    "gui" {
+        & $VenvPython (Join-Path $ProjectRoot "main.py") @ExtraArgs
+        exit $LASTEXITCODE
+    }
+    "web" {
+        & $VenvPython (Join-Path $ProjectRoot "run_web.py") @ExtraArgs
+        exit $LASTEXITCODE
+    }
+    { $_ -in @("doctor", "test", "eval", "competition", "full-verify", "visual-eval") } {
+        & $VenvPython (Join-Path $ProjectRoot "orchestrator.py") $cmdLower @ExtraArgs
+        exit $LASTEXITCODE
+    }
+    default {
+        Write-Host "[HATA / ERROR] Bilinmeyen komut: $Command" -ForegroundColor Red
+        Show-Usage
+        exit 1
+    }
+}

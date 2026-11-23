@@ -99,3 +99,30 @@ server:
 evaluation:
   dt_sec: 0.02
   max_seconds: 60.0
+
+realism:
+  mode: realistic
+  tire_grip_mu: 0.85
+  cornering_stiffness: 18.0
+  esc_lag_sec: 0.06
+  servo_latency_sec: 0.03
+  servo_deadband_deg: 0.35
+  lidar_noise_std_m: 0.015
+  lidar_dropout_prob: 0.015
+  imu_gyro_noise_rps: 0.012
+  encoder_slip_std: 0.025
+  camera_lens_k1: -0.12
+  camera_noise_std: 3.5
+  camera_motion_blur: true
+  lighting_preset: daylight_hall
+  pitch_squat_deg_per_g: 2.2
+
+competition:
+  default_profile: bfmc_smart_city
+  stop_line_speed_thresh_mps: 0.15
+  stop_hold_required_sec: 3.0
+  max_flags_dq: 3
+  graze_threshold_m: 0.05
+  city_min_speed_mps: 0.20
+  highway_min_speed_mps: 0.40
+  random_seed: 42

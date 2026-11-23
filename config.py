@@ -8,6 +8,7 @@ PyYAML kurulu değilse aşağıdaki yerleşik varsayılanlar kullanılır.
 
 import copy
 import os
+import sys
 
 try:
     import yaml
@@ -114,6 +115,33 @@ DEFAULT_CONFIG = {
         "dt_sec": 0.02,
         "max_seconds": 60.0,
     },
+    "realism": {
+        "mode": "realistic",
+        "tire_grip_mu": 0.85,
+        "cornering_stiffness": 18.0,
+        "esc_lag_sec": 0.06,
+        "servo_latency_sec": 0.03,
+        "servo_deadband_deg": 0.35,
+        "lidar_noise_std_m": 0.015,
+        "lidar_dropout_prob": 0.015,
+        "imu_gyro_noise_rps": 0.012,
+        "encoder_slip_std": 0.025,
+        "camera_lens_k1": -0.12,
+        "camera_noise_std": 3.5,
+        "camera_motion_blur": True,
+        "lighting_preset": "daylight_hall",
+        "pitch_squat_deg_per_g": 2.2,
+    },
+    "competition": {
+        "default_profile": "bfmc_smart_city",
+        "stop_line_speed_thresh_mps": 0.15,
+        "stop_hold_required_sec": 3.0,
+        "max_flags_dq": 3,
+        "graze_threshold_m": 0.05,
+        "city_min_speed_mps": 0.20,
+        "highway_min_speed_mps": 0.40,
+        "random_seed": 42,
+    },
 }
 
 _CACHE = None
@@ -171,3 +199,83 @@ def resolve_path(path):
     if os.path.isabs(path):
         return path
     return os.path.join(BASE_DIR, path)
+
+
+def configure_windows_console_utf8() -> None:
+    """Windows konsollarında Türkçe/UTF-8 çıktıların bozulmasını ve UnicodeEncodeError'u önler."""
+    for stream in (getattr(sys, "stdout", None), getattr(sys, "stderr", None)):
+        if stream is None:
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def has_gui_display() -> bool:
+    """Windows, macOS ve X11/Wayland masaüstü ortamlarında GUI ekranının varlığını kontrol eder."""
+    if os.environ.get("HEADLESS", "").strip() == "1":
+        return False
+    if os.environ.get("SDL_VIDEODRIVER", "").strip().lower() == "dummy":
+        return False
+    if sys.platform in ("win32", "darwin"):
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def imread_unicode(path: str, flags: int = -1):
+    """Windows Türkçe/Unicode dosya yollarını destekleyerek OpenCV ile görüntü okur."""
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        import cv2
+        import numpy as np
+
+        data = np.fromfile(path, dtype=np.uint8)
+        if data.size == 0:
+            return None
+        return cv2.imdecode(data, flags)
+    except Exception:
+        return None
+
+
+def imwrite_unicode(path: str, img) -> bool:
+    """Windows Türkçe/Unicode dosya yollarını destekleyerek OpenCV görüntüsü kaydeder."""
+    if not path or img is None:
+        return False
+    try:
+        import cv2
+
+        parent = os.path.dirname(os.path.abspath(path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        _, ext = os.path.splitext(path)
+        ext = ext if ext else ".png"
+        ok, buf = cv2.imencode(ext, img)
+        if not ok:
+            return False
+        buf.tofile(path)
+        return True
+    except Exception:
+        return False
+
+
+def get_preferred_onnx_providers(ort_module) -> list:
+    """Kullanılabilir en hızlı ONNX Runtime execution provider sırasını döndürür."""
+    if ort_module is None:
+        return ["CPUExecutionProvider"]
+    try:
+        avail = list(ort_module.get_available_providers())
+    except Exception:
+        return ["CPUExecutionProvider"]
+
+    providers = []
+    if "CUDAExecutionProvider" in avail:
+        providers.append("CUDAExecutionProvider")
+    if "DmlExecutionProvider" in avail:
+        providers.append("DmlExecutionProvider")
+    if "CPUExecutionProvider" in avail or not providers:
+        providers.append("CPUExecutionProvider")
+    return providers

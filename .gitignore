@@ -10,8 +10,16 @@ dataset/labels/
 *.zip
 logs/
 *.log
+*.bak
 web/*.bak
+eval_outputs/
 DonkeySimLinux/
+DonkeySimWin/
+
+# Ortam degiskenleri ve gizli anahtarlar
+.env
+.env.*
 
 # Yerel araç durumu
 .opencode/
+

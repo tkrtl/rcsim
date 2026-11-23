@@ -1,0 +1,23 @@
+# Windows 10/11 + NVIDIA GPU (CUDA 12 wheels) runtime stack for rc_autonomous_sim
+# Note: Do NOT install both onnxruntime and onnxruntime-gpu in the same venv.
+# Ultralytics/PyTorch is optional because inference runs natively on models/*.onnx via ONNX Runtime.
+numpy>=1.26.0,<2.3.0
+scipy>=1.11.0
+opencv-python>=4.8.0
+pygame-ce>=2.5.0
+PyYAML>=6.0
+pyserial>=3.5
+python-socketio>=5.11.0
+websocket-client>=1.6.0
+requests>=2.31.0
+pytest>=8.0.0
+Pillow>=10.0.0
+
+# GPU Accelerated ONNX Runtime + CUDA 12 DLL wheels (no system CUDA toolkit required)
+onnxruntime-gpu>=1.19.0
+nvidia-cuda-runtime-cu12
+nvidia-cublas-cu12
+nvidia-cudnn-cu12
+nvidia-cufft-cu12
+nvidia-curand-cu12
+nvidia-cuda-nvrtc-cu12
