@@ -27,24 +27,78 @@ Tüm modüller bu iki dosyayı `config.yaml` üzerinden okur. Eski `weights/`, `
 
 ## Öne Çıkan Özellikler
 
-- **Asenkron çıkarım:** YOLO ayrı bir iş parçacığında çalışır; LiDAR + FTG + kontrol
-  döngüsü çıkarım gecikmesini beklemez (`perception.async_inference`).
+- **Asenkron çıkarım ve GPU hızlandırma:** YOLO ayrı bir iş parçacığında çalışır; LiDAR + FTG + kontrol
+  döngüsü çıkarım gecikmesini beklemez (`perception.async_inference`). Windows 11'de RTX 4060 / CUDA 12
+  pip wheel DLL'leri (`onnxruntime-gpu`) otomatik yüklenir; `--pure-onnx` ile GT yedeklemesi kapatılabilir.
 - **Zamansal tespit takibi:** IoU eşleştirme, çoklu-kare onayı, sınıf oylaması ve
   bbox/mesafe EMA ile tek karelik tabela/ışık titremesi filtrelenir
   (`perception.tracking`).
+- **Gerçekçi 1:10 araç dinamiği (`RealismConfig`):** Lastik kayması (tire slip), sürtünme çemberi,
+  ESC/servo gecikmesi, hızlanma/fren pitch (squat/dive), IMU, enkoder, park ToF sensörü,
+  vektörleştirilmiş gürültülü 2B LiDAR ve fiziksel engel çarpışmaları.
+- **Avrupa 1:10 Otonom Yarışma Motoru (`competition_env.py`):** `bfmc_smart_city` (Bosch Future Mobility
+  Challenge), `roboracer_f1tenth` (RoboRacer / F1TENTH Europe) ve `carolo_cup` (TU Braunschweig Carolo-Cup)
+  profilleri, `CompetitionReferee` canlı hakem puanlaması ve `DomainRandomizer` ışık/ortam varyasyonları.
+- **Yapay zeka sürücülü rakip RC araçlar (`AIRivalDriver` & Web `#chk-ai-rivals`):** Dinamik rakip araçlar
+  kendi Ackermann fiziği, 2B LiDAR tarayıcısı, FTG/Pure-Pursuit kontrolcüsü ve trafik kuralları ile
+  ego aracı algılayıp yarışır ve engellerden kaçar.
 - **Kamera + LiDAR açısal füzyonu:** Sınırlayıcı kutusundan yatay açı aralığı
-  hesaplanır, LiDAR sektöründen milimetrik mesafe çıkarılır.
-- **Follow-The-Gap + Disparity Extender + Safety Bubble:** Haritasız, ezberlemesiz
-  engelden kaçınma; ileri yön önceliği ve koridor merkezleme.
-- **Semantik durum makinesi:** DUR 3 sn + 5 sn cooldown, yaya/kırmızı ışık acil duruş,
-  yaya geçidi %40 hız, otoyol giriş/çıkış hız limiti, geçiş üstünlüğü, park ve girilmez.
-- **TTC acil fren:** Yönelinen koridorda `TTC < 0.28 s` ve mesafe `< 0.80 m` ise fren.
+  hesaplanır, LiDAR sektöründen milimetrik mesafe çıkarılır; 3B kamera motoru Z-sıralı duvarlar,
+  1B derinlik tamponu (occlusion), düz zemin yaya geçidi/park çizgileri ve optik efektler sunar.
+- **Follow-The-Gap + Disparity Extender + Safety Bubble:** İki şeritli sağ şerit sürüşü,
+  kesikli/düz çizgi sollama ve takip, eğrisel Ackermann TTC acil freni ve kapalı döngü paralel park.
+- **Semantik durum makinesi:** DUR 3 sn + cooldown, yaya/kırmızı-sarı-yeşil ışık yönetimi,
+  yaya geçidi hız sınırı, otoyol giriş/çıkış hız limiti, geçiş üstünlüğü, park ve girilmez.
 - **16 baytlık ESP32 UART paketi:** CRC-16/CCITT-FALSE ve 16 sektörlük açık koridor maskesi.
-- **Headless değerlendirme:** Tur süresi, en iyi tur, ortalama hız ve bariyer çarpışması.
-- **Testler:** `pytest` ile CRC, füzyon, FTG, semantik kurallar, takipçi, asenkron
-  çıkarım ve headless tur testleri.
+- **Headless ve görsel değerlendirme:** Tur süresi, en iyi tur, ortalama hız, bariyer/engel çarpışması,
+  hakem skoru ve 6 ortamlı 1920×1080 görsel tanı raporları.
+- **Testler:** 83 testlik `pytest` paketi ile Windows/CUDA, gerçekçi fizik, yarışma hakemi,
+  AI rakip sürüşü, CRC, füzyon, FTG, semantik kurallar, takipçi, asenkron çıkarım,
+  DonkeyCar/AutoDRIVE köprüleri ve headless tur doğrulaması.
 
 ## Kurulum
+
+### Windows 11 Hızlı Başlangıç ve RTX 4060 (CUDA 12) GPU Kurulumu
+
+Windows 10/11 üzerinde Python 3.10 sanal ortamı (`.venv`) ve sistem çapında ayrı bir CUDA Toolkit
+kurmadan pip üzerinden gelen CUDA 12 DLL'leriyle (`onnxruntime-gpu`) doğrudan RTX 4060 GPU hızlandırması
+için:
+
+```powershell
+# 1. Python 3.10 sanal ortamını oluşturun
+py -3.10 -m venv .venv
+
+# 2. Windows + CUDA 12 GPU bağımlılıklarını kurun
+# Not: Aynı .venv içine hem onnxruntime hem onnxruntime-gpu kurmayın.
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements-windows.txt
+
+# 3. Ortam, CUDAExecutionProvider ve ONNX modellerini doğrulayın
+.\run_windows.ps1 doctor
+```
+
+> **Windows Yardımcıları:** `run_windows.ps1` (PowerShell) ve `run_windows.bat` (CMD), `PYTHONUTF8=1`
+> ayarıyla konsol Türkçe karakterlerini ve Unicode dosya yollarını güvenle yönetir; CUDA 12 DLL
+> dizinleri çalışma zamanında otomatik kaydedilir.
+
+```powershell
+# PowerShell ile tek komutluk başlatıcılar (CMD için run_windows.bat kullanın)
+.\run_windows.ps1 gui --profile bfmc_smart_city --realism realistic
+.\run_windows.ps1 web
+.\run_windows.ps1 competition --quick --use-onnx
+.\run_windows.ps1 test
+.\run_windows.ps1 full-verify --quick
+.\run_windows.ps1 visual-eval --quick
+```
+
+```cmd
+:: Komut İstemi (CMD) eşdeğeri
+run_windows.bat doctor
+run_windows.bat gui --profile bfmc_smart_city --realism realistic
+run_windows.bat competition --quick --use-onnx
+```
+
+### Linux / Genel Kurulum
 
 ```bash
 python3 -m venv ~/ai_env
@@ -61,16 +115,55 @@ kütüphaneleri sanal ortamda yoksa `core_racing_brain.py` bunları sessizce atl
 # Pygame + OpenCV dashboard (kanonik model config'ten okunur)
 python main.py
 
+# Avrupa yarışma profili, gerçekçi fizik ve saf ONNX çıkarımı
+python main.py --profile bfmc_smart_city --realism realistic --pure-onnx
+python main.py --profile roboracer_f1tenth --realism realistic
+python main.py --profile carolo_cup --realism realistic
+
 # Farklı model / güven eşiği
 python main.py --model models/best_detector.onnx --conf 0.40
 
-# Gerçek ESP32 UART çıkışı
+# Gerçek ESP32 UART çıkışı (Linux: /dev/ttyUSB0, Windows: COM3)
 python main.py --serial-port /dev/ttyUSB0
 
-# Three.js WebGL test ortamı
+# Three.js WebGL 3B test ortamı (canlı GPU ONNX katmanı, Hakem HUD ve AI Rakipler)
 python run_web.py
 # http://localhost:8080/web/
 ```
+
+## Avrupa 1:10 Otonom Yarışma Modları (`competition_env.py`)
+
+Simülatör, üç standart Avrupa 1:10 otonom araç yarışmasının pist kurallarını, `CompetitionReferee`
+hakem motorunu ve `DomainRandomizer` ışık/ortam varyasyonlarını (`daylight_hall`, `glare`,
+`dim_indoor`, `fog`) yerel olarak destekler:
+
+| Profil | Yarışma | Temel Kurallar ve Özellikler |
+| :--- | :--- | :--- |
+| `bfmc_smart_city` | Bosch Future Mobility Challenge (BFMC) | İki şeritli akıllı şehir, kesikli/düz çizgi sollama, DUR (3 sn), 3 renkli trafik ışığı, yaya geçidi + yaya, otoyol giriş/çıkış, öncelik/girilmez kavşak, paralel park cebi ve dinamik AI trafik. |
+| `roboracer_f1tenth` | RoboRacer / F1TENTH Europe | Yüksek hızlı zamana karşı ve kafa kafaya (head-to-head) pist sürüşü, aktif AI rakip araçla temiz geçiş ve çarpışmasız tur performansı. |
+| `carolo_cup` | TU Braunschweig Carolo-Cup | Beyaz şerit odaklı şehir içi parkur, sağ şerit disiplini, engel geçişi, yaya geçidi ve DUR tabelası kural denetimi. |
+
+```bash
+# Tüm 3 Avrupa yarışma profilini saf ONNX dedektör + gerçekçi fizikle değerlendir
+python orchestrator.py competition --use-onnx --realism realistic
+python orchestrator.py competition --profiles bfmc_smart_city,carolo_cup --quick --use-onnx
+
+# Windows başlatıcı ile
+.\run_windows.ps1 competition --quick --use-onnx
+```
+
+## Yapay Zeka Sürücülü Rakip RC Araçlar (`AIRivalDriver`)
+
+- **Python Simülasyonu (`track_and_physics.py`, `competition_env.py`):** Tüm Avrupa yarışma
+  profillerindeki hareketli rakip RC araçlar (`is_dynamic=True`, `meta["ai_driven"]=True`)
+  kendi `AckermannVehicle` fiziği, 135 ışınlı 270° `LiDAR2D` sensörü ve `AIRivalDriver`
+  kontrolcüsü (Safety Bubble + Disparity Extender + Follow-The-Gap + Pure-Pursuit + TTC freni)
+  ile sürülür. `Obstacle.update(..., ego_vehicle=vehicle)` çağrısıyla ego aracı gerçek zamanlı
+  algılar, statik/dinamik engellerden kaçar ve kırmızı ışık, yaya ile DUR tabelasına uyar.
+- **3B Web Simülatörü (`web/index.html`):** Mühendislik Laboratuvarı panelindeki
+  **`🤖 Rakipleri Kendi AI Modelimizle Sür`** (`#chk-ai-rivals`, varsayılan açık) anahtarı ile
+  izole `computeRivalAIControl` + rakip bazlı `AckermannCar` AI sürüşü ile klasik yol noktası
+  (waypoint) sürüşü arasında canlı geçiş yapılabilir.
 
 ## Yapılandırma
 
@@ -85,12 +178,91 @@ burada tutulur. Kodda sabit model yolu veya sihirli eşik yoktur.
 docker compose up autodrive_agent
 docker compose up f1tenth_agent
 DONKEY_SIM_HOST=127.0.0.1 docker compose up donkeycar_agent
+
+# AutoDRIVE Unity + Socket.IO 4567 doğrudan köprü (ROS 2 gerektirmez)
+python3 scripts/setup_autodrive.py --mode docker
+python3 autodrive_direct_bridge.py --host 127.0.0.1 --port 4567 --show-hud
+docker compose -f docker-compose.autodrive.yml up
 ```
 
 Docker imajı `models/`, `config.yaml`, `config.py`, `perception_tracker.py`,
-`fusion_and_controller.py`, `core_racing_brain.py` ve `assets/` dosyalarını içerir.
+`fusion_and_controller.py`, `core_racing_brain.py`, `sim_hud.py`,
+`autodrive_direct_bridge.py`, `run_sim_suite.py` ve `assets/` dosyalarını içerir.
 `~/.bashrc` içine başlangıç komutu yazılmaz; tüm başlatma `autodrive_devkit.sh`
 entrypoint'indedir.
+
+GPU için `nvidia-container-toolkit` kurulu olmalıdır; imaj CUDA 12 pip
+kütüphanelerini içerir ve `--gpus all` ile CUDAExecutionProvider seçer:
+
+```bash
+sudo pacman -S nvidia-container-toolkit
+sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
+docker run --rm -it --gpus all --net=host --ipc=host \
+  tr_autonomous/universal_racing_stack:latest
+```
+
+## Tek Komutluk Orkestratör (`orchestrator.py`)
+
+Ortam/model sağlığı, pytest test paketi, 5 senaryolu headless pist değerlendirmesi,
+protokol benchmark'ları ve tüm simülatör/köprü hedeflerinin başlatılması için merkezi CLI:
+
+```bash
+# Ortam, bağımlılık, içe aktarma, config, varlık ve ONNX model doğrulaması
+python orchestrator.py doctor
+
+# Tüm pytest test paketini çalıştır
+python orchestrator.py test
+
+# 5 senaryolu headless değerlendirme (empty_fusion, obstacle_fusion, empty_core, obstacle_core, bev_white_line)
+python orchestrator.py eval
+python orchestrator.py eval --quick
+
+# Avrupa 1:10 yarışma profilleri (bfmc_smart_city, roboracer_f1tenth, carolo_cup)
+python orchestrator.py competition --quick --use-onnx
+python orchestrator.py competition --profiles bfmc_smart_city --realism realistic --use-onnx
+
+# 6 ortamlı görsel tanılama paketi (1920x1080 harita + 4x OpenCVHUD kareleri)
+python orchestrator.py visual-eval --quick
+python orchestrator.py visual-eval --out-dir /tmp/visual_eval
+
+# DonkeyCar + AutoDRIVE protokol benchmark'ları
+python orchestrator.py benchmark --frames 50
+
+# Uçtan uca doğrulama: doctor -> test -> eval -> benchmark
+python orchestrator.py full-verify --quick
+python orchestrator.py full-verify --json-out /tmp/verify.json
+
+# Simülatör / köprü hedeflerini tek noktadan başlat (gui, web, donkey, autodrive, ros2, sim-suite)
+python orchestrator.py launch gui
+python orchestrator.py launch web
+python orchestrator.py launch donkey -- --show-hud
+python orchestrator.py launch autodrive -- --host 127.0.0.1 --port 4567
+python orchestrator.py launch ros2 -- --self-test
+python orchestrator.py launch sim-suite -- --sim benchmark --frames 50
+```
+
+## Simülatör Test Paketi ve HUD
+
+```bash
+# DonkeyCar TCP 9091 canlı test + OpenCV HUD
+python3 run_sim_suite.py --sim donkeycar --show-hud
+
+# AutoDRIVE Socket.IO 4567 canlı test + OpenCV HUD
+python3 run_sim_suite.py --sim autodrive --show-hud
+
+# 100 karelik protokol / FPS / gecikme doğrulaması
+python3 run_sim_suite.py --sim benchmark --frames 100
+
+# Orkestratör modları (doctor, eval, visual-eval, full-verify)
+python3 run_sim_suite.py --sim doctor
+python3 run_sim_suite.py --sim eval --quick
+python3 run_sim_suite.py --sim visual-eval --quick
+python3 run_sim_suite.py --sim full-verify --quick
+```
+
+HUD; 14 sınıf YOLO kutularını, BEV şerit eğrilerini, LiDAR koridorunu,
+durum makinesi modunu, CTE ve FPS değerlerini tek pencerede gösterir.
+`--show-hud` verilmezse Pygame split-screen izleyici kullanılır.
 
 ## Testler ve Headless Değerlendirme
 
@@ -99,9 +271,12 @@ python -m pytest -q
 python core_racing_brain.py
 python headless_eval.py --seconds 30 --verbose
 python headless_eval.py --seconds 60 --json
+python run_sim_suite.py --sim benchmark --frames 100
 ```
 
 Örnek headless çıktısı: 30 saniyede 2 tur, ~10.5 sn ilk tur, 0 bariyer çarpışması.
+Örnek benchmark: DonkeyCar ~2600 FPS, AutoDRIVE ~6200 FPS protokol çözümü
+(uygulama FPS'i model çıkarımına bağlıdır).
 
 ## Dosya Yapısı
 
@@ -115,17 +290,29 @@ rc_autonomous_sim/
 ├── core_racing_brain.py      # Ortak yarış çekirdeği (async + tracking + semantik)
 ├── fusion_and_controller.py  # YOLO, füzyon, FTG, durum makinesi, UART
 ├── perception_tracker.py     # TemporalDetectionTracker + AsyncInferenceWorker
-├── track_and_physics.py      # Pist, Ackermann fiziği, çarpışma, LiDAR
-├── camera_3d_renderer.py     # 640x640 87° HFOV 3B kamera
+├── track_and_physics.py      # Pist, gerçekçi Ackermann fiziği, çarpışma, vektörlü LiDAR, AIRivalDriver
+├── competition_env.py        # Avrupa 1:10 yarışma profilleri, CompetitionReferee, DomainRandomizer
+├── camera_3d_renderer.py     # 640x640 87° HFOV Z-sıralı/depth-buffer 3B kamera
 ├── asset_generator.py        # Prosedürel doku/sprite üretimi
-├── main.py                   # Pygame + OpenCV dashboard
-├── run_web.py                # Three.js WebGL sunucusu
+├── main.py                   # Pygame + OpenCV dashboard (--profile/--realism/--pure-onnx)
+├── run_web.py                # Three.js WebGL sunucusu (canlı ONNX + Hakem HUD + AI Rakipler)
+├── run_windows.ps1           # Windows PowerShell tek komutluk başlatıcı
+├── run_windows.bat           # Windows CMD tek komutluk başlatıcı
+├── requirements-windows.txt  # Windows Python 3.10 + CUDA 12 onnxruntime-gpu bağımlılıkları
 ├── ros2_online_race_node.py  # AutoDRIVE / F1TENTH ROS 2 düğümü
 ├── donkey_online_client.py   # DonkeyCar TCP 9091 istemcisi
+├── autodrive_direct_bridge.py # AutoDRIVE Socket.IO 4567 doğrudan köprü
+├── sim_hud.py                # Ortak OpenCV HUD (kutu + BEV + LiDAR)
+├── orchestrator.py           # Merkezi CLI orkestratörü (doctor/test/eval/competition/visual-eval/benchmark/full-verify/launch)
+├── visual_eval_suite.py      # 6 ortamlı görsel tanı paketi (1920x1080 harita + 4x OpenCVHUD)
+├── run_sim_suite.py          # DonkeyCar/AutoDRIVE canlı test + benchmark + orkestratör köprüsü
+├── scripts/setup_autodrive.py # AutoDRIVE Docker/Unity kurulum doğrulama
 ├── headless_eval.py          # Tur süresi / çarpışma raporu
-├── tests/                    # pytest testleri
+├── CHANGELOG.md              # Sürüm geçmişi (Keep a Changelog / SemVer)
+├── tests/                    # 83 testlik pytest paketi
 ├── online_competitions/      # Yarışma adaptörleri
 ├── Dockerfile
 ├── docker-compose.yml
+├── docker-compose.autodrive.yml
 └── autodrive_devkit.sh
 ```

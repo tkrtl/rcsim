@@ -17,9 +17,13 @@ kontrolcüsünü üç resmi sanal yarışma platformunda çalıştırır.
 | `fusion_and_controller.py` | Kamera-LiDAR füzyonu, durum makinesi, 16 baytlık ESP32 UART |
 | `ros2_online_race_node.py` | AutoDRIVE ve F1TENTH ROS 2 düğümü (`cv_bridge` gerektirmez) |
 | `donkey_online_client.py` | DonkeyCar TCP 9091 istemcisi + dahili 3B sim sunucusu |
+| `autodrive_direct_bridge.py` | AutoDRIVE Unity Socket.IO 4567 doğrudan köprüsü (ROS 2'siz) |
+| `sim_hud.py` | Ortak OpenCV HUD: YOLO kutuları, BEV şerit, LiDAR koridor, mod, FPS |
+| `run_sim_suite.py` | DonkeyCar/AutoDRIVE canlı test ve 100 karelik protokol benchmark'ı |
+| `scripts/setup_autodrive.py` | AutoDRIVE Docker imajı / Unity binary kurulum ve Port 4567 doğrulaması |
 | `autodrive_devkit.sh` | `~/.bashrc` dosyasına dokunmayan Docker entrypoint |
 | `headless_eval.py` | Tur süresi / en iyi tur / çarpışma raporu |
-| `tests/` | CRC, füzyon, FTG, semantik, takipçi ve headless testleri |
+| `tests/` | CRC, füzyon, FTG, semantik, takipçi, protokol ve headless testleri |
 
 ## 1. Docker İmajını Derleme ve Yükleme
 
@@ -33,8 +37,23 @@ docker push <dockerhub_kullanici_adiniz>/roboracer_submission:latest
 ```
 
 Dockerfile `models/`, `config.yaml`, `config.py`, `perception_tracker.py`,
-`fusion_and_controller.py`, `core_racing_brain.py` ve `assets/` dizinini imaja kopyalar.
+`fusion_and_controller.py`, `core_racing_brain.py`, `sim_hud.py`,
+`autodrive_direct_bridge.py`, `run_sim_suite.py` ve `assets/` dizinini imaja kopyalar.
 `YOLO_MODEL_PATH` ve `YOLO_CLS_MODEL_PATH` kanonik yolları gösterir.
+
+GPU kullanımı için `nvidia-container-toolkit` gerekir. İmaj CUDA 12 pip
+kütüphanelerini (`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`, ...) içerir:
+
+```bash
+sudo pacman -S nvidia-container-toolkit
+sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
+
+docker run --rm -it --gpus all --net=host --ipc=host \
+  <dockerhub_kullanici_adiniz>/roboracer_submission:latest
+```
+
+Konteyner içi doğrulama: `--mode autodrive --self-test` CUDAExecutionProvider
+ile ~5 ms çıkarım gecikmesi raporlar.
 
 ## 2. MOD 1: AutoDRIVE RoboRacer Sim Racing League
 
@@ -63,6 +82,32 @@ docker run --rm -it --net=host --ipc=host \
 `autodrive_devkit.sh` başlangıç komutlarını `~/.bashrc` içine yazmaz; hakemler
 ikinci bir terminal açtığında düğümler tekrar başlamaz.
 
+### Doğrudan Socket.IO 4567 Köprüsü (ROS 2'siz)
+
+AutoDRIVE Unity sahnesi `front_camera_image`, `lidar_range_array` (1080 nokta),
+`speed` ve `ips` olaylarını yayınlar. Köprü, Base64 JPEG'i BGR'ye çevirip
+kanonik 14 sınıflı YOLO + BEV + LiDAR füzyonunu çalıştırır ve
+`{"autodrive/roboracer_1/steering_command": "<str>",
+"autodrive/roboracer_1/throttle_command": "<str>"}` payload'ını gönderir.
+
+```bash
+# Docker imajı + Port 4567 doğrulama (Docker yoksa Unity kurulum rehberi)
+python3 scripts/setup_autodrive.py --mode auto
+
+# Yerel Unity simülatörüne bağlan + HUD
+python3 autodrive_direct_bridge.py --host 127.0.0.1 --port 4567 --show-hud
+
+# İki konteynerli akış (sim + devkit)
+docker compose -f docker-compose.autodrive.yml up
+
+# Canlı test / benchmark
+python3 run_sim_suite.py --sim autodrive --show-hud
+python3 run_sim_suite.py --sim benchmark --frames 100
+```
+
+Gerekli istemci paketleri: `python-socketio`, `websocket-client`, `eventlet`.
+`~/.bashrc` içine başlatma komutu eklenmez.
+
 ## 3. MOD 2: F1TENTH Gym ROS 2
 
 ### ROS 2 Konuları
@@ -89,6 +134,9 @@ python3 donkey_online_client.py --host 127.0.0.1 --port 9091 \
   --model models/best_detector.onnx \
   --classifier models/best_sign_cls.onnx
 
+# Aynı istemci + OpenCV HUD (BEV şerit, LiDAR koridor, FPS)
+python3 run_sim_suite.py --sim donkeycar --show-hud
+
 python3 donkey_online_client.py --host <YARIS_SUNUCU_IP> --port 9091
 
 DONKEY_SIM_HOST=<YARIS_SUNUCU_IP> DONKEY_RACER_NAME="TR_Autonomous_YOLO11n" \
@@ -107,6 +155,9 @@ python core_racing_brain.py
 
 # DonkeyCar mock TCP sunucusu ile uçtan uca test
 ./autodrive_devkit.sh --mode donkeycar --self-test
+
+# Protokol / FPS / gecikme benchmark'ı (100 kare)
+python run_sim_suite.py --sim benchmark --frames 100
 
 # Birim testleri ve headless tur değerlendirmesi
 python -m pytest -q
