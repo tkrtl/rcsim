@@ -22,6 +22,10 @@ function Show-Usage {
     Write-Host " Komutlar / Commands:"
     Write-Host "   gui           -> Pygame canli yarisma & sensor fuzyonu arayuzu (main.py)"
     Write-Host "   web           -> Tarayici tabanli 3B Web kontrol paneli (run_web.py)"
+    Write-Host "   install-sims  -> Resmi Unity/Gym yarisma simulatorlerini kur (DonkeySimWin, AutoDRIVE, F1TENTH)"
+    Write-Host "   donkey-live   -> Resmi DonkeyCar Unity (DonkeySimWin TCP 9091) ile canli yaris"
+    Write-Host "   autodrive-live-> Resmi AutoDRIVE RoboRacer 2026-IROS Unity (Port 4567) ile canli yaris"
+    Write-Host "   f1tenth-live  -> Resmi F1TENTH Gym (Spielberg/Monza + AI Rakipler) canli yaris"
     Write-Host "   doctor        -> Ortam, bagimlilik, asset ve ONNX model saglik kontrolu"
     Write-Host "   test          -> Pytest birim/entegrasyon test paketi"
     Write-Host "   eval          -> 5 senaryolu headless pist degerlendirmesi"
@@ -31,7 +35,10 @@ function Show-Usage {
     Write-Host "   help          -> Bu kullanim menusunu goster"
     Write-Host ""
     Write-Host " Ornekler / Examples:"
-    Write-Host "   .\run_windows.ps1 gui --profile bfmc_smart_city --realism realistic"
+    Write-Host "   .\run_windows.ps1 install-sims --all"
+    Write-Host "   .\run_windows.ps1 autodrive-live"
+    Write-Host "   .\run_windows.ps1 donkey-live --scene roboracingleague_1"
+    Write-Host "   .\run_windows.ps1 f1tenth-live --map Spielberg --rivals 1"
     Write-Host "   .\run_windows.ps1 competition --quick --use-onnx"
     Write-Host "   .\run_windows.ps1 doctor"
     Write-Host "========================================================================" -ForegroundColor Cyan
@@ -57,6 +64,23 @@ switch ($cmdLower) {
     }
     "web" {
         & $VenvPython (Join-Path $ProjectRoot "run_web.py") @ExtraArgs
+        exit $LASTEXITCODE
+    }
+    "install-sims" {
+        $installArgs = if ($ExtraArgs -and $ExtraArgs.Count -gt 0) { $ExtraArgs } else { @("--all") }
+        & $VenvPython (Join-Path $ProjectRoot "scripts\install_official_sims.py") @installArgs
+        exit $LASTEXITCODE
+    }
+    "donkey-live" {
+        & $VenvPython (Join-Path $ProjectRoot "donkey_online_client.py") --host 127.0.0.1 --port 9091 --show-hud @ExtraArgs
+        exit $LASTEXITCODE
+    }
+    "autodrive-live" {
+        & $VenvPython (Join-Path $ProjectRoot "autodrive_direct_bridge.py") --mode server --launch-sim --show-hud @ExtraArgs
+        exit $LASTEXITCODE
+    }
+    "f1tenth-live" {
+        & $VenvPython (Join-Path $ProjectRoot "f1tenth_gym_runner.py") @ExtraArgs
         exit $LASTEXITCODE
     }
     { $_ -in @("doctor", "test", "eval", "competition", "full-verify", "visual-eval") } {

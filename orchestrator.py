@@ -32,7 +32,9 @@ LAUNCH_TARGETS: Dict[str, str] = {
     "donkey": "donkey_online_client.py",
     "autodrive": "autodrive_direct_bridge.py",
     "ros2": "ros2_online_race_node.py",
+    "f1tenth": "f1tenth_gym_runner.py",
     "sim-suite": "run_sim_suite.py",
+    "install-sims": os.path.join("scripts", "install_official_sims.py"),
 }
 
 REQUIRED_PACKAGES = (

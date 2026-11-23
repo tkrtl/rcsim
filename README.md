@@ -83,7 +83,10 @@ py -3.10 -m venv .venv
 
 ```powershell
 # PowerShell ile tek komutluk başlatıcılar (CMD için run_windows.bat kullanın)
-.\run_windows.ps1 gui --profile bfmc_smart_city --realism realistic
+.\run_windows.ps1 install-sims --all
+.\run_windows.ps1 autodrive-live
+.\run_windows.ps1 donkey-live --scene roboracingleague_1
+.\run_windows.ps1 f1tenth-live --map Spielberg --rivals 1
 .\run_windows.ps1 web
 .\run_windows.ps1 competition --quick --use-onnx
 .\run_windows.ps1 test
@@ -94,8 +97,10 @@ py -3.10 -m venv .venv
 ```cmd
 :: Komut İstemi (CMD) eşdeğeri
 run_windows.bat doctor
-run_windows.bat gui --profile bfmc_smart_city --realism realistic
-run_windows.bat competition --quick --use-onnx
+run_windows.bat install-sims --all
+run_windows.bat autodrive-live
+run_windows.bat donkey-live --scene roboracingleague_1
+run_windows.bat f1tenth-live --map Spielberg --rivals 1
 ```
 
 ### Linux / Genel Kurulum
@@ -179,9 +184,10 @@ docker compose up autodrive_agent
 docker compose up f1tenth_agent
 DONKEY_SIM_HOST=127.0.0.1 docker compose up donkeycar_agent
 
-# AutoDRIVE Unity + Socket.IO 4567 doğrudan köprü (ROS 2 gerektirmez)
-python3 scripts/setup_autodrive.py --mode docker
-python3 autodrive_direct_bridge.py --host 127.0.0.1 --port 4567 --show-hud
+# AutoDRIVE RoboRacer 2026-IROS Unity WebSocket 4567 köprüsü + simülatör başlatma
+python autodrive_direct_bridge.py --mode server --launch-sim --show-hud
+python scripts/install_official_sims.py --check
+python f1tenth_gym_runner.py --map Spielberg --rivals 1
 docker compose -f docker-compose.autodrive.yml up
 ```
 

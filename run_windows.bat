@@ -45,6 +45,31 @@ if /I "%CMD%"=="web" (
     popd >nul
     exit /b %RC%
 )
+if /I "%CMD%"=="install-sims" (
+    if "%EXTRA_ARGS%"=="" set "EXTRA_ARGS= --all"
+    "%VENV_PYTHON%" "%PROJECT_ROOT%\scripts\install_official_sims.py"%EXTRA_ARGS%
+    set "RC=%ERRORLEVEL%"
+    popd >nul
+    exit /b %RC%
+)
+if /I "%CMD%"=="donkey-live" (
+    "%VENV_PYTHON%" "%PROJECT_ROOT%\donkey_online_client.py" --host 127.0.0.1 --port 9091 --show-hud%EXTRA_ARGS%
+    set "RC=%ERRORLEVEL%"
+    popd >nul
+    exit /b %RC%
+)
+if /I "%CMD%"=="autodrive-live" (
+    "%VENV_PYTHON%" "%PROJECT_ROOT%\autodrive_direct_bridge.py" --mode server --launch-sim --show-hud%EXTRA_ARGS%
+    set "RC=%ERRORLEVEL%"
+    popd >nul
+    exit /b %RC%
+)
+if /I "%CMD%"=="f1tenth-live" (
+    "%VENV_PYTHON%" "%PROJECT_ROOT%\f1tenth_gym_runner.py"%EXTRA_ARGS%
+    set "RC=%ERRORLEVEL%"
+    popd >nul
+    exit /b %RC%
+)
 for %%C in (doctor test eval competition full-verify visual-eval) do (
     if /I "%CMD%"=="%%C" (
         "%VENV_PYTHON%" "%PROJECT_ROOT%\orchestrator.py" %%C%EXTRA_ARGS%
@@ -69,6 +94,10 @@ echo.
 echo  Komutlar / Commands:
 echo    gui           -^> Pygame canli yarisma ^& sensor fuzyonu arayuzu (main.py)
 echo    web           -^> Tarayici tabanli 3B Web kontrol paneli (run_web.py)
+echo    install-sims  -^> Resmi Unity/Gym yarisma simulatorlerini kur
+echo    donkey-live   -^> Resmi DonkeyCar Unity (DonkeySimWin TCP 9091) canli yaris
+echo    autodrive-live-^> Resmi AutoDRIVE RoboRacer 2026-IROS Unity (Port 4567) yaris
+echo    f1tenth-live  -^> Resmi F1TENTH Gym (Spielberg/Monza + AI Rakipler) yaris
 echo    doctor        -^> Ortam, bagimlilik, asset ve ONNX model saglik kontrolu
 echo    test          -^> Pytest birim/entegrasyon test paketi
 echo    eval          -^> 5 senaryolu headless pist degerlendirmesi
@@ -78,7 +107,10 @@ echo    visual-eval   -^> 6 ortamli 1920x1080 gorsel teshis raporu
 echo    help          -^> Bu kullanim menusunu goster
 echo.
 echo  Ornekler / Examples:
-echo    run_windows.bat gui --profile bfmc_smart_city --realism realistic
+echo    run_windows.bat install-sims --all
+echo    run_windows.bat autodrive-live
+echo    run_windows.bat donkey-live --scene roboracingleague_1
+echo    run_windows.bat f1tenth-live --map Spielberg --rivals 1
 echo    run_windows.bat competition --quick --use-onnx
 echo    run_windows.bat doctor
 echo ========================================================================

@@ -82,40 +82,30 @@ docker run --rm -it --net=host --ipc=host \
 `autodrive_devkit.sh` başlangıç komutlarını `~/.bashrc` içine yazmaz; hakemler
 ikinci bir terminal açtığında düğümler tekrar başlamaz.
 
-### Doğrudan Socket.IO 4567 Köprüsü (ROS 2'siz)
+### Doğrudan WebSocket / Socket.IO 4567 Köprüsü (ROS 2'siz, Windows 11 Native)
 
-AutoDRIVE Unity sahnesi `front_camera_image`, `lidar_range_array` (1080 nokta),
-`speed` ve `ips` olaylarını yayınlar. Köprü, Base64 JPEG'i BGR'ye çevirip
-kanonik 14 sınıflı YOLO + BEV + LiDAR füzyonunu çalıştırır ve
-`{"autodrive/roboracer_1/steering_command": "<str>",
-"autodrive/roboracer_1/throttle_command": "<str>"}` payload'ını gönderir.
+Resmi **AutoDRIVE RoboRacer 2026-IROS Unity** çalıştırılabilir dosyası Python'a `ws://127.0.0.1:4567/socket.io/?EIO=3&transport=websocket` üzerinden bağlanır ve `"Bridge"` olayında `"V1 Front Camera Image"` (Base64), `"V1 LIDAR Range Array"` (Base64 + GZIP 1080 ışın) ve `"V1 Linear Velocity"` gönderir.
 
-```bash
-# Docker imajı + Port 4567 doğrulama (Docker yoksa Unity kurulum rehberi)
-python3 scripts/setup_autodrive.py --mode auto
+```powershell
+# 1. Üç resmi Windows simülatörünü (DonkeySimWin + AutoDRIVE Practice + F1TENTH Gym) tek komutla kurun
+.\run_windows.ps1 install-sims --all
 
-# Yerel Unity simülatörüne bağlan + HUD
-python3 autodrive_direct_bridge.py --host 127.0.0.1 --port 4567 --show-hud
-
-# İki konteynerli akış (sim + devkit)
-docker compose -f docker-compose.autodrive.yml up
-
-# Canlı test / benchmark
-python3 run_sim_suite.py --sim autodrive --show-hud
-python3 run_sim_suite.py --sim benchmark --frames 100
+# 2. Resmi AutoDRIVE 2026-IROS Unity + Port 4567 WebSocket sunucusunu + HUD'ı başlatın
+.\run_windows.ps1 autodrive-live
+# veya doğrudan:
+.\.venv\Scripts\python.exe autodrive_direct_bridge.py --mode server --launch-sim --show-hud
 ```
 
-Gerekli istemci paketleri: `python-socketio`, `websocket-client`, `eventlet`.
-`~/.bashrc` içine başlatma komutu eklenmez.
+## 3. MOD 2: F1TENTH Gym (Native Windows & ROS 2)
 
-## 3. MOD 2: F1TENTH Gym ROS 2
+```powershell
+# Native Windows F1TENTH Gym (Spielberg, Monza, Austin, Budapest + Pure Pursuit AI Rakip)
+.\run_windows.ps1 f1tenth-live --map Spielberg --rivals 1
+```
 
-### ROS 2 Konuları
-
+Linux/Docker ROS 2 Modu:
 - Subscribe: `/scan`, `/ego_racecar/odom`, `/opp_racecar/odom` veya `/opp_odom`
 - Publish: `/drive` (`ackermann_msgs/msg/AckermannDriveStamped`)
-
-### Çalıştırma
 
 ```bash
 docker compose up f1tenth_agent
@@ -128,19 +118,12 @@ docker compose up f1tenth_agent
 
 ## 4. MOD 3: DonkeyCar Virtual Race League (TCP 9091)
 
-```bash
-python3 donkey_online_client.py --host 127.0.0.1 --port 9091 \
-  --car-name "TR_Autonomous_YOLO11n" \
-  --model models/best_detector.onnx \
-  --classifier models/best_sign_cls.onnx
+```powershell
+# Resmi DonkeySimWin v25.10.06 Unity 3B simülatörü otomatik başlatıp yarışma
+.\run_windows.ps1 donkey-live --scene roboracingleague_1
 
-# Aynı istemci + OpenCV HUD (BEV şerit, LiDAR koridor, FPS)
-python3 run_sim_suite.py --sim donkeycar --show-hud
-
-python3 donkey_online_client.py --host <YARIS_SUNUCU_IP> --port 9091
-
-DONKEY_SIM_HOST=<YARIS_SUNUCU_IP> DONKEY_RACER_NAME="TR_Autonomous_YOLO11n" \
-  docker compose up donkeycar_agent
+# Uzak online yarışma sunucusuna bağlanma (DIY Robocars / trainmydonkey.com vb.)
+.\.venv\Scripts\python.exe donkey_online_client.py --host <YARIS_SUNUCU_IP> --port 9091 --steering-sign unity --show-hud
 ```
 
 ## 5. Hızlı Doğrulama

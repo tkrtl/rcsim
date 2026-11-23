@@ -131,32 +131,38 @@ def setup_docker(host: str, port: int, no_pull: bool) -> int:
 
 
 def native_guide() -> int:
+    from autodrive_direct_bridge import find_autodrive_unity_binary
+
     system = platform.system()
-    print("=" * 68)
-    print(" AutoDRIVE Simulator - Standalone Unity Kurulum Rehberi")
-    print("=" * 68)
+    practice_exe = find_autodrive_unity_binary("practice")
+    compete_exe = find_autodrive_unity_binary("compete")
+    print("=" * 72)
+    print(" AutoDRIVE RoboRacer 2026-IROS Simulator - Standalone Unity Kurulumu")
+    print("=" * 72)
     print(f" İşletim sistemi: {system} ({platform.release()})")
-    print(" 1. AutoDRIVE Ecosystem deposunu ve Releases sayfasını açın:")
-    print("    https://github.com/Tinker-Twins/AutoDRIVE")
-    print(" 2. Robot: RoboRacer (1:10 Ackermann) sahnesini indirin.")
-    print(" 3. Arşivi çıkarın ve çalıştırılabilir dosyayı başlatın.")
-    if sys.platform == "win32" or system == "Windows":
-        print("    AutoDRIVE_Simulator.exe dosyasını çalıştırın.")
-        print("    Docker Desktop + WSL2 alternatifi:")
-        print(f"      docker run -d --rm --name {CONTAINER} -p {DEFAULT_PORT}:{DEFAULT_PORT} {IMAGE}")
-        print("    Yerel Python .venv kurulumu:")
-        print("      .\\.venv\\Scripts\\python.exe -m pip install python-socketio websocket-client")
-        print("      .\\.venv\\Scripts\\python.exe autodrive_direct_bridge.py")
-    elif system == "Linux":
-        print("    chmod +x AutoDRIVE_Simulator.x86_64")
-        print("    ./AutoDRIVE_Simulator.x86_64")
-    elif system == "Darwin":
-        print("    open AutoDRIVE_Simulator.app")
+    if practice_exe or compete_exe:
+        print(f" [+] Kurulu AutoDRIVE Practice Unity : {practice_exe or 'YOK'}")
+        print(f" [+] Kurulu AutoDRIVE Compete Unity  : {compete_exe or 'YOK'}")
+        print(" Başlatma:")
+        print("   .\\run_windows.ps1 autodrive-live")
+        print("   veya:")
+        print("   .\\.venv\\Scripts\\python.exe autodrive_direct_bridge.py --mode server --launch-sim --show-hud")
     else:
-        print("    Platforma uygun Unity binary'sini çalıştırın.")
-    print(" 4. Sol alttaki WebSocket/Socket.IO bağlantısının Port 4567 olduğunu doğrulayın.")
-    print(" 5. Bu betiği --check-only ile tekrar çalıştırın.")
-    print("=" * 68)
+        print(" 1. Otomatik kurulum (Önerilen — Windows 2026-IROS Practice ~184 MB):")
+        print("    .\\.venv\\Scripts\\python.exe scripts\\install_official_sims.py --autodrive")
+        print(" 2. Resmi sürüm sayfası (Linux/Windows/macOS):")
+        print("    https://github.com/AutoDRIVE-Ecosystem/AutoDRIVE-RoboRacer-Sim-Racing/releases/tag/2026-iros")
+        if sys.platform == "win32" or system == "Windows":
+            print("    Kurulumdan sonra Port 4567 WebSocket köprüsü + Unity otomatik başlatma:")
+            print("      .\\run_windows.ps1 autodrive-live")
+        elif system == "Linux":
+            print("    chmod +x 'AutoDRIVE Simulator.x86_64'")
+            print("    python3 autodrive_direct_bridge.py --mode server --launch-sim --show-hud")
+        elif system == "Darwin":
+            print("    open 'AutoDRIVE Simulator.app'")
+    print(" Not: AutoDRIVE Unity açıldığında 127.0.0.1:4567 köprüsüne otomatik bağlanır")
+    print("      veya GUI üzerindeki IP/Port -> Connect düğmesiyle bağlanabilirsiniz.")
+    print("=" * 72)
     return 0
 
 
