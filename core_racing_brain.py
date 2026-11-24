@@ -480,6 +480,7 @@ class CoreRacingBrain:
         self.max_steer_rad = float(max_steer_rad) if max_steer_rad is not None else math.radians(
             float(control_cfg.get("max_steer_deg", 26.0))
         )
+        self.max_steer_rate_rad_s = math.radians(float(vehicle_cfg.get("max_steer_rate_dps", 160.0)))
         self.hfov_deg = hfov_deg
 
         # Zaman içi tespit takibi (flicker önleme) ve asenkron çıkarım
@@ -511,6 +512,16 @@ class CoreRacingBrain:
         self._donkey_prev_steer: float = 0.0
         self.prev_cte: float = 0.0
         self.last_cmd_throttle: float = 0.0
+        self._has_prev_steer: bool = False
+        self._prev_raw_steer_rad: float = 0.0
+        self._steer_deriv_lpf: float = 0.0
+        self._overtake_side: float = 0.0
+        self._overtake_hold_until: float = 0.0
+        self._donkey_has_prev_step: bool = False
+        self._donkey_prev_vis_steer: float = 0.0
+        self._donkey_vis_deriv_lpf: float = 0.0
+        self._donkey_turn_sev_lpf: float = 0.0
+        self._donkey_has_prev_vis: bool = False
 
         # Stuck Recovery (Takılma Kurtarma) Durum Makinesi Değişkenleri
         self._clock: float = time.monotonic()
@@ -544,6 +555,15 @@ class CoreRacingBrain:
         self.stall_Accum_sec = 0.0
         self.recovery_remaining_sec = 0.0
         self.recovery_cooldown_until = 0.0
+        self._donkey_prev_steer = 0.0
+        self.prev_cte = 0.0
+        self._donkey_has_prev_step = False
+        self._donkey_has_prev_vis = False
+        self._donkey_prev_vis_steer = 0.0
+        self._donkey_vis_deriv_lpf = 0.0
+        self._donkey_turn_sev_lpf = 0.0
+        self._overtake_side = 0.0
+        self._overtake_hold_until = 0.0
 
     def _infer_frame(self, frame_bgr: np.ndarray) -> List[VisualDetection]:
         """Asenkron iş parçacığının çağırdığı saf çıkarım fonksiyonu."""
@@ -892,8 +912,13 @@ class CoreRacingBrain:
         clean_ranges[invalid_mask] = self.max_lidar_range_m
         clean_ranges = np.clip(clean_ranges, 0.05, self.max_lidar_range_m)
 
-        kernel = np.ones(5, dtype=np.float32) / 5.0
-        padded_ranges = np.pad(clean_ranges, (2, 2), mode="edge")
+        med_pad = np.pad(clean_ranges, (1, 1), mode="edge")
+        med_ranges = np.median(
+            np.stack((med_pad[:-2], med_pad[1:-1], med_pad[2:]), axis=0), axis=0
+        ).astype(np.float32)
+        ma_w = 3 if len(clean_ranges) <= 360 else 5
+        kernel = np.ones(ma_w, dtype=np.float32) / ma_w
+        padded_ranges = np.pad(med_ranges, (ma_w // 2, ma_w // 2), mode="edge")
         proc_ranges = np.convolve(padded_ranges, kernel, mode="valid")
 
         # 3. Kamera + LiDAR Açısal Füzyon ve Zamansal Takip
@@ -923,7 +948,7 @@ class CoreRacingBrain:
         if opponent_rel_xy is not None:
             ox, oy = opponent_rel_xy
             opp_dist = math.hypot(ox, oy)
-            if 0.2 < opp_dist < 5.0:
+            if ox > -0.25 and 0.2 < opp_dist < 5.0:
                 opp_angle = math.atan2(oy, ox)
                 opp_sector = np.abs(angles - opp_angle) < math.atan2(0.28, opp_dist)
                 proc_ranges[opp_sector] = np.minimum(proc_ranges[opp_sector], opp_dist)
@@ -1013,13 +1038,15 @@ class CoreRacingBrain:
         r_min = max(0.12, float(raw_fov[min_idx]))
         masked_ranges = fov_ranges.copy()
         if r_min < 0.90:
-            bubble_ratio = min(0.90, 0.21 / r_min)
-            bubble_angle = math.asin(bubble_ratio)
-            bubble_radius_rays = max(1, int(math.ceil(bubble_angle / max(1e-4, angle_inc))))
-
-            b_start = max(0, min_idx - bubble_radius_rays)
-            b_end = min(n_fov, min_idx + bubble_radius_rays + 1)
-            masked_ranges[b_start:b_end] = 0.0
+            bubble_scale = float(np.clip((0.90 - r_min) / 0.25, 0.0, 1.0))
+            eff_bubble_w = 0.21 * bubble_scale
+            if eff_bubble_w >= 0.02:
+                bubble_ratio = min(0.90, eff_bubble_w / r_min)
+                bubble_angle = math.asin(bubble_ratio)
+                bubble_radius_rays = max(1, int(math.ceil(bubble_angle / max(1e-4, angle_inc))))
+                b_start = max(0, min_idx - bubble_radius_rays)
+                b_end = min(n_fov, min_idx + bubble_radius_rays + 1)
+                masked_ranges[b_start:b_end] = 0.0
 
         # Girilmez yönü (sign_no_entry) yalnızca boşluk seçicisinde kapat (d_left/d_right duvar itmesini bozmadan)
         if now < self.no_entry_until:
@@ -1028,9 +1055,12 @@ class CoreRacingBrain:
             masked_ranges[ne_mask_fov] = 0.0
 
         # 8. En İyi Boşluk (Max-Gap) Bulucu ve Dinamik Sollama (Overtake) Planlayıcısı
-        front_center_mask = (angles >= -math.radians(22.0)) & (angles <= math.radians(22.0))
-        d_front_center = float(np.percentile(proc_ranges[front_center_mask], 15)) if np.any(front_center_mask) else 6.0
-        has_front_obstruction = (d_front_center < 3.8) or any(d.cls_id == 0 and d.est_dist_m < 4.0 for d in detections)
+        front_center_mask = (angles >= -math.radians(11.0)) & (angles <= math.radians(11.0))
+        d_front_center = float(np.percentile(proc_ranges[front_center_mask], 20)) if np.any(front_center_mask) else 6.0
+        has_front_obstruction = (d_front_center < 3.2) or any(
+            d.cls_id == 0 and d.est_dist_m < 3.8 and abs(d.theta_center) < math.radians(18.0)
+            for d in detections
+        )
         overtake_angle = 0.0
         overtake_active = False
         tail_target_speed: Optional[float] = None
@@ -1073,15 +1103,11 @@ class CoreRacingBrain:
         d_left = float(np.percentile(proc_ranges[left_mask], 20)) if np.any(left_mask) else 1.2
         d_right = float(np.percentile(proc_ranges[right_mask], 20)) if np.any(right_mask) else 1.2
 
-        corridor_bias = 0.0
-        if d_left < 0.70:
-            corridor_bias -= math.radians(16.0) * ((0.70 - d_left) / 0.70)
-        elif d_right < 0.70:
-            corridor_bias += math.radians(16.0) * ((0.70 - d_right) / 0.70)
-        else:
-            corridor_w = d_left + d_right
-            if corridor_w > 0.5:
-                corridor_bias = math.radians(6.0) * ((d_left - d_right) / corridor_w)
+        corridor_w = max(0.5, d_left + d_right)
+        center_bias = math.radians(5.0) * ((d_left - d_right) / corridor_w)
+        left_rep = math.radians(16.0) * (max(0.0, (0.70 - d_left) / 0.70) ** 1.25)
+        right_rep = math.radians(16.0) * (max(0.0, (0.70 - d_right) / 0.70) ** 1.25)
+        corridor_bias = center_bias + (right_rep - left_rep)
 
         if has_front_obstruction:
             left_pass_mask = (angles >= math.radians(14.0)) & (angles <= math.radians(45.0))
@@ -1092,16 +1118,32 @@ class CoreRacingBrain:
             left_viable = (d_pass_left >= 1.30 and d_left >= 0.55)
             right_viable = (d_pass_right >= 1.30 and d_right >= 0.55)
 
-            if left_viable and (not right_viable or d_pass_left >= d_pass_right):
+            chosen_side = 0.0
+            if left_viable or right_viable:
+                if (now < self._overtake_hold_until) and (self._overtake_side != 0.0):
+                    if self._overtake_side > 0.0 and left_viable:
+                        chosen_side = 1.0 if ((not right_viable) or (d_pass_right - d_pass_left < 0.45)) else -1.0
+                    elif self._overtake_side < 0.0 and right_viable:
+                        chosen_side = -1.0 if ((not left_viable) or (d_pass_left - d_pass_right < 0.45)) else 1.0
+                if chosen_side == 0.0:
+                    if left_viable and (not right_viable or d_pass_left >= d_pass_right + 0.10):
+                        chosen_side = 1.0
+                    elif right_viable and (not left_viable or d_pass_right > d_pass_left + 0.10):
+                        chosen_side = -1.0
+                    elif left_viable:
+                        chosen_side = 1.0
+
+            if chosen_side != 0.0:
+                if chosen_side != self._overtake_side or now >= self._overtake_hold_until:
+                    self._overtake_side = chosen_side
+                    self._overtake_hold_until = now + 0.65
                 overtake_active = True
-                overtake_angle = math.radians(18.0)
-                if corridor_bias < 0:
+                ov_mag = math.radians(11.0 + 7.0 * float(np.clip((3.2 - d_front_center) / 1.6, 0.0, 1.0)))
+                overtake_angle = chosen_side * ov_mag
+                if (chosen_side > 0.0 and corridor_bias < 0.0) or (chosen_side < 0.0 and corridor_bias > 0.0):
                     corridor_bias *= 0.35
-            elif right_viable:
-                overtake_active = True
-                overtake_angle = -math.radians(18.0)
-                if corridor_bias > 0:
-                    corridor_bias *= 0.35
+        elif now >= self._overtake_hold_until:
+            self._overtake_side = 0.0
 
         gap_threshold = 1.50
         open_mask = masked_ranges > gap_threshold
@@ -1123,7 +1165,8 @@ class CoreRacingBrain:
                     obs_side = (1.0 if angle_b >= 0.0 else -1.0) if abs(angle_b) >= math.radians(3.0) else (1.0 if d_left < d_right else -1.0)
                     raw_steer_rad -= obs_side * math.radians(16.0) * min(1.0, (1.35 - r_min) / 0.65)
         else:
-            best_start, best_end = self._find_max_gap(open_mask, masked_ranges)
+            gap_ref_angle = overtake_angle if overtake_active else 0.5 * self.prev_steer_rad
+            best_start, best_end = self._find_max_gap(open_mask, masked_ranges, angles=fov_angles, ref_angle=gap_ref_angle)
             gap_slice = masked_ranges[best_start : best_end + 1]
             if len(gap_slice) > 0:
                 gap_angles = fov_angles[best_start : best_end + 1]
@@ -1141,19 +1184,31 @@ class CoreRacingBrain:
                             obs_side = (1.0 if angle_b >= 0.0 else -1.0) if abs(angle_b) >= math.radians(3.0) else (1.0 if d_left < d_right else -1.0)
                             raw_steer_rad -= obs_side * math.radians(16.0) * min(1.0, (1.35 - r_min) / 0.65)
                 else:
-                    ref_target_angle = overtake_angle if overtake_active else 0.0
-                    angle_pen = 0.20 if overtake_active else 0.15
+                    ref_target_angle = overtake_angle if overtake_active else 0.5 * self.prev_steer_rad
+                    angle_pen = 0.22 if overtake_active else 0.18
                     weighted_depths = gap_slice * (1.0 - angle_pen * (np.abs(gap_angles - ref_target_angle) / fov_limit))
-                    best_rel_idx = int(np.argmax(weighted_depths))
-                    best_point_idx = best_start + best_rel_idx
-                    gap_center_idx = (best_start + best_end) // 2
-
-                    best_point_angle = float(fov_angles[best_point_idx])
-                    gap_center_angle = float(fov_angles[gap_center_idx])
+                    w_max = float(np.max(weighted_depths))
+                    seed_idx = int(np.argmax(weighted_depths))
+                    plateau_thresh = 0.94 * w_max
+                    lo = seed_idx
+                    while lo > 0 and weighted_depths[lo - 1] >= plateau_thresh:
+                        lo -= 1
+                    hi = seed_idx
+                    n_w = len(weighted_depths)
+                    while hi + 1 < n_w and weighted_depths[hi + 1] >= plateau_thresh:
+                        hi += 1
+                    p_weights = weighted_depths[lo : hi + 1]
+                    w_sum = float(np.sum(p_weights))
+                    if w_sum > 1e-6:
+                        best_point_angle = float(np.sum(gap_angles[lo : hi + 1] * p_weights) / w_sum)
+                    else:
+                        best_point_angle = float(gap_angles[seed_idx])
+                    gap_center_angle = 0.5 * (float(gap_angles[0]) + float(gap_angles[-1]))
                     base_gap_steer = 0.60 * best_point_angle + 0.40 * gap_center_angle
                     bias_eff = corridor_bias
-                    if gap_depth > 2.2 and abs(base_gap_steer) > math.radians(9.0) and (base_gap_steer * bias_eff < 0):
-                        bias_eff *= 0.30
+                    if gap_depth > 2.2 and (base_gap_steer * bias_eff < 0.0):
+                        att_t = float(np.clip((abs(base_gap_steer) - math.radians(5.0)) / math.radians(10.0), 0.0, 1.0))
+                        bias_eff *= (1.0 - 0.70 * att_t)
                     raw_steer_rad = base_gap_steer + bias_eff
             else:
                 raw_steer_rad = float(fov_angles[int(np.argmax(fov_ranges))]) + corridor_bias
@@ -1172,10 +1227,15 @@ class CoreRacingBrain:
             rl_x = float(la_cx) - la_ty * target_lat
             rl_y = float(la_cy) + la_tx * target_lat
             rl_goal = math.atan2(rl_y - float(vehicle.y), rl_x - float(vehicle.x))
-            rl_steer = (rl_goal - float(vehicle.heading) + math.pi) % (2.0 * math.pi) - math.pi
-            rl_steer += float(np.clip(0.35 * (target_lat - lat_err_m), -math.radians(14.0), math.radians(14.0)))
-            if lat_err_m < -0.55 or d_right < 0.48:
-                rl_steer = max(rl_steer, 0.0)
+            wheelbase_rl = max(0.15, float(getattr(vehicle, "L", 0.32)))
+            actual_ld_rl = max(0.8, math.hypot(rl_x - float(vehicle.x), rl_y - float(vehicle.y)))
+            alpha_rl = (rl_goal - float(vehicle.heading) + math.pi) % (2.0 * math.pi) - math.pi
+            rl_steer = math.atan2(2.0 * wheelbase_rl * math.sin(alpha_rl), actual_ld_rl)
+            rl_steer += float(np.clip(0.14 * (target_lat - lat_err_m), -math.radians(6.0), math.radians(6.0)))
+            soft_lift_lat = float(np.clip((-0.48 - lat_err_m) / 0.18, 0.0, 1.0)) * math.radians(3.5)
+            soft_lift_wall = float(np.clip((0.54 - d_right) / 0.16, 0.0, 1.0)) * math.radians(4.5)
+            if soft_lift_lat > 0.0 or soft_lift_wall > 0.0:
+                rl_steer = max(rl_steer, max(soft_lift_lat, soft_lift_wall) - math.radians(1.5))
             rl_steer = float(np.clip(rl_steer, -self.max_steer_rad, self.max_steer_rad))
             blend_w = 0.72 if (two_lane_solid and lat_err_m > 0.16) else 0.56
             if r_min < 0.75:
@@ -1184,12 +1244,58 @@ class CoreRacingBrain:
 
         # Pistte duba (traffic_cone) olmadığında Kuşbakışı BEV Beyaz Şerit Takipçisi desteği (ön engel yoksa)
         cone_detected = any(d.cls_id == 2 for d in detections)
-        if not cone_detected and bev_res is not None and r_min > 1.8 and d_front_center > 2.4 and bev_res["valid"]:
-            bev_w = 0.18 if two_lane_active else 0.35
+        if (
+            not cone_detected
+            and bev_res is not None
+            and bev_res.get("mode") == "BOTH_LINES"
+            and r_min > 2.0
+            and d_front_center > 2.6
+            and bev_res["valid"]
+        ):
+            clr_factor = min(
+                float(np.clip((r_min - 2.0) / 0.6, 0.0, 1.0)),
+                float(np.clip((d_front_center - 2.6) / 0.8, 0.0, 1.0)),
+            )
+            bev_w = (0.14 if two_lane_active else 0.18) * clr_factor
             raw_steer_rad = bev_w * bev_res["steer_rad"] + (1.0 - bev_w) * raw_steer_rad
 
-        steer_rad = float(np.clip(0.75 * raw_steer_rad + 0.25 * self.prev_steer_rad, -self.max_steer_rad, self.max_steer_rad))
+        dt_safe = max(0.002, min(0.20, float(dt)))
+        if not overtake_active and r_min > 1.0:
+            small_blend = 1.0 - float(np.clip((abs(raw_steer_rad) - math.radians(10.0)) / math.radians(3.0), 0.0, 1.0))
+            speed_atten = 1.0 / (1.0 + 0.08 * max(0.0, float(current_speed_mps) - 2.5))
+            raw_steer_rad *= (1.0 - small_blend) + small_blend * speed_atten
+
+        if self._has_prev_steer:
+            raw_dsteer = float(np.clip((raw_steer_rad - self._prev_raw_steer_rad) / dt_safe, -8.0, 8.0))
+            alpha_d_filt = 1.0 - math.exp(-dt_safe / 0.08)
+            self._steer_deriv_lpf += alpha_d_filt * (raw_dsteer - self._steer_deriv_lpf)
+            if not overtake_active and r_min > 0.9:
+                raw_steer_rad += float(np.clip(0.045 * self._steer_deriv_lpf, -math.radians(3.5), math.radians(3.5)))
+        else:
+            self._steer_deriv_lpf = 0.0
+        self._prev_raw_steer_rad = raw_steer_rad
+
+        tau_steer = 0.030 if (r_min < 0.95 or overtake_active) else 0.065
+        if not self._has_prev_steer:
+            ema_cold = 0.80 if (r_min < 0.95 or overtake_active) else 0.75
+            steer_rad = float(np.clip(ema_cold * raw_steer_rad + (1.0 - ema_cold) * self.prev_steer_rad, -self.max_steer_rad, self.max_steer_rad))
+        else:
+            alpha_dt = 1.0 - math.exp(-dt_safe / tau_steer)
+            steer_rad = alpha_dt * raw_steer_rad + (1.0 - alpha_dt) * self.prev_steer_rad
+            if r_min < 0.65:
+                slew_mult = 2.30
+            elif r_min < 0.90 or overtake_active:
+                slew_mult = 1.50
+            else:
+                slew_mult = 1.0
+            max_rate = self.max_steer_rate_rad_s * slew_mult
+            max_delta = max_rate * dt_safe
+            delta_s = steer_rad - self.prev_steer_rad
+            if abs(delta_s) > max_delta:
+                steer_rad = self.prev_steer_rad + math.copysign(max_delta, delta_s)
+            steer_rad = float(np.clip(steer_rad, -self.max_steer_rad, self.max_steer_rad))
         self.prev_steer_rad = steer_rad
+        self._has_prev_steer = True
         steer_norm = float(np.clip(steer_rad / self.max_steer_rad, -1.0, 1.0))
 
         # 9. Yönelinen Seyir Koridoru (Kavisli Ackermann Yörüngesi) Boyunca Dinamik TTC ve Acil Fren Analizi
@@ -1396,7 +1502,7 @@ class CoreRacingBrain:
         yellow = (rg_rb >= 24.0) & (rb >= 52.0) & (S >= 85) & (V >= 85) & (H >= 14) & (H <= 36)
 
         y_h = h * 0.36
-        y_top = max(8, int(h * 0.41))
+        y_top = max(8, int(h * 0.42))
         y_bot = min(h - 3, int(h * 0.92))
         step = max(2, int(round(h * 0.017)))
         mid_x = w * 0.5
@@ -1474,7 +1580,7 @@ class CoreRacingBrain:
                 if ys_c:
                     if prev_xl is not None:
                         dy_l = min(3, max(1, (prev_y_l - y) // step)) if prev_y_l is not None else 1
-                        cands = [x for x in ys_c if (prev_xl - 8 * dy_l) <= x <= (prev_xl + 16 * dy_l)]
+                        cands = [x for x in ys_c if (prev_xl - 14 * dy_l) <= x <= (prev_xl + 16 * dy_l)]
                         xl = min(cands, key=lambda x: abs(x - (prev_xl + 3.0 * dy_l))) if cands else None
                     else:
                         xl = max(ys_c)
@@ -1497,7 +1603,7 @@ class CoreRacingBrain:
                 min_gap = max(14.0, nom_w_prior * 0.35)
                 if prev_xl is not None:
                     dy_l = min(2, max(1, (prev_y_l - y) // step)) if prev_y_l is not None else 1
-                    lo = prev_xl - 6 * dy_l
+                    lo = prev_xl - 14 * dy_l
                     hi = prev_xl + 16 * dy_l
                     cands = [x for x in all_ws if lo <= x <= hi and (prev_xr is None or x < prev_xr - min_gap)]
                     if cands:
@@ -1541,9 +1647,9 @@ class CoreRacingBrain:
         else:
             k_eff = k_prior
 
-        u_rows: List[Tuple[int, float, float]] = []
+        u_rows: List[Tuple[int, float, float, float]] = []
         for (y, xl, xr, frac) in raw_rows:
-            nom_w = max(16.0, k_eff * max(5.0, float(y) - y_h))
+            nom_w = max(20.0 * (w / 160.0), k_eff * max(5.0, float(y) - y_h))
             if xl is not None and xr is not None and (xr - xl) >= max(12.0, nom_w * 0.35):
                 xc = 0.5 * (xl + xr)
                 w_row = 2.0
@@ -1557,8 +1663,8 @@ class CoreRacingBrain:
                 continue
 
             u_err = float(np.clip((mid_x - xc) / nom_w, -1.6, 1.6))
-            look_w = 0.6 + 2.8 * ((1.0 - frac) ** 1.6)
-            u_rows.append((y, u_err, w_row * look_w))
+            look_w = 0.65 + 2.2 * ((1.0 - frac) ** 1.4)
+            u_rows.append((y, u_err, w_row, w_row * look_w))
 
         if len(u_rows) < 3:
             if bev_res.get("valid"):
@@ -1568,22 +1674,31 @@ class CoreRacingBrain:
             return 0.0, 0.0, 0.0
 
         us = np.array([r[1] for r in u_rows], dtype=np.float32)
-        ws = np.array([r[2] for r in u_rows], dtype=np.float32)
-        u_weighted = float(np.sum(us * ws) / np.sum(ws))
+        if len(us) >= 5:
+            us_f = us.copy()
+            us_f[1:-1] = np.median(np.stack([us[:-2], us[1:-1], us[2:]], axis=0), axis=0)
+            us_f[-1] = float(np.clip(us_f[-1], us_f[-2] - 0.40, us_f[-2] + 0.40))
+        else:
+            us_f = us
+        w_rows = np.array([r[2] for r in u_rows], dtype=np.float32)
+        ws = np.array([r[3] for r in u_rows], dtype=np.float32)
+        u_weighted = float(np.sum(us_f * ws) / np.sum(ws))
 
         n_top = max(2, len(u_rows) // 4)
         n_bot = max(2, len(u_rows) // 3)
-        u_top = float(np.mean(us[-n_top:]))
-        u_bot = float(np.mean(us[:n_bot]))
-        u_curve = u_top - u_bot
-        max_abs_top2 = float(np.mean(np.abs(us[-2:])))
+        u_top = float(np.sum(us_f[-n_top:] * w_rows[-n_top:]) / max(1e-6, float(np.sum(w_rows[-n_top:]))))
+        u_bot = float(np.sum(us_f[:n_bot] * w_rows[:n_bot]) / max(1e-6, float(np.sum(w_rows[:n_bot]))))
+        u_curve = float(np.clip(u_top - u_bot, -0.55, 0.55))
 
-        base_steer = float(np.clip(1.45 * u_weighted + 0.55 * u_curve, -1.0, 1.0))
+        u_comb = u_weighted + 0.32 * u_curve
+        eff_gain = 0.72 + 0.66 * float(np.clip((abs(u_comb) - 0.10) / 0.30, 0.0, 1.0))
+        base_steer = float(np.clip(eff_gain * u_comb, -1.0, 1.0))
+        max_abs_top2 = float(np.median(np.abs(us_f[-3:]))) if len(us_f) >= 3 else float(np.mean(np.abs(us_f[-2:])))
         turn_sev = max(
-            abs(u_weighted) * 75.0,
-            abs(u_top) * 95.0,
-            abs(u_curve) * 105.0,
-            max_abs_top2 * 110.0,
+            abs(u_weighted) * 70.0,
+            abs(u_top) * 90.0,
+            abs(u_curve) * 95.0,
+            max_abs_top2 * 100.0,
         )
         vis_conf = 1.0 if len(u_rows) >= 4 else 0.75
         return base_steer, turn_sev, vis_conf
@@ -1736,13 +1851,28 @@ class CoreRacingBrain:
         self.prev_cte = float(cte)
 
         if vis_conf > 0.5:
-            base_steer = vis_steer
+            self._donkey_prev_vis_steer = float(vis_steer)
+            self._donkey_has_prev_vis = True
+            self._donkey_vis_deriv_lpf = 0.0
+            small_ang = 1.0 - float(np.clip((abs(vis_steer) - 0.25) / 0.25, 0.0, 1.0))
+            v_att = 1.0 / (1.0 + 0.16 * max(0.0, abs(float(current_speed)) - 1.2))
+            base_steer = float(np.clip(vis_steer * ((1.0 - small_ang) + small_ang * v_att), -1.0, 1.0))
             turn_severity = vis_turn_sev
             status_nav = "BEV + SAF GORU OTONOM"
         else:
+            self._donkey_has_prev_vis = False
+            self._donkey_vis_deriv_lpf = 0.0
             base_steer = float(np.clip(-0.48 * float(np.clip(cte, -3.5, 3.5)) - 0.30 * d_cte_dt, -1.0, 1.0))
             turn_severity = abs(base_steer) * 28.0
             status_nav = "YEDEK CTE DENGELEME"
+
+        if not self._donkey_has_prev_step:
+            self._donkey_turn_sev_lpf = turn_severity
+        elif turn_severity > self._donkey_turn_sev_lpf:
+            self._donkey_turn_sev_lpf = 0.65 * turn_severity + 0.35 * self._donkey_turn_sev_lpf
+        else:
+            self._donkey_turn_sev_lpf = 0.22 * turn_severity + 0.78 * self._donkey_turn_sev_lpf
+        turn_severity = self._donkey_turn_sev_lpf
 
         lidar_steer_donkey = 0.0
         lidar_weight = 0.0
@@ -1823,12 +1953,24 @@ class CoreRacingBrain:
                     w_front = float(np.clip(base_lidar_w + (3.8 - min_lidar_front) / 2.5 * (0.98 - base_lidar_w), base_lidar_w, 0.98))
                     w_side = max(base_lidar_w, 0.88 if min_side_dist < 0.75 else 0.65) if min_side_dist < 1.15 else base_lidar_w
                     lidar_weight = min(0.98, max(base_lidar_w, w_front, w_side))
+                prox = max(
+                    float(np.clip((4.5 - min_lidar_front) / 1.5, 0.0, 1.0)),
+                    float(np.clip((2.2 - min_side_dist) / 0.8, 0.0, 1.0)),
+                )
+                lidar_weight *= prox
             else:
                 lidar_weight = 0.0
 
-        if (not lidar_has_geometry) and vis_conf > 0.5 and abs(cte) > 2.2:
-            cte_pull = float(np.clip(-0.48 * cte - 0.25 * d_cte_dt, -1.0, 1.0))
-            w_cte = min(0.85, (abs(cte) - 2.2) / 1.4)
+        cte_off = float(np.clip((abs(cte) - 2.6) / 1.0, 0.0, 1.0))
+        if cte_off > 0.0:
+            lidar_weight *= (1.0 - cte_off)
+
+        if vis_conf > 0.5 and abs(cte) > 2.3 and ((not lidar_has_geometry) or cte_off > 0.0):
+            cte_clamped = float(np.clip(cte, -2.8, 2.8))
+            cte_pull = float(np.clip(-0.38 * cte_clamped - 0.42 * d_cte_dt, -1.0, 1.0))
+            w_cte = min(0.92, (abs(cte) - 2.3) / 1.4)
+            if lidar_has_geometry:
+                w_cte *= cte_off
             base_steer = (1.0 - w_cte) * base_steer + w_cte * cte_pull
             status_nav = "BEV + CTE PIST KURTARMA"
 
@@ -1853,12 +1995,29 @@ class CoreRacingBrain:
                 avoid_steer = 0.0
             else:
                 avoid_steer *= (1.0 - 0.6 * lidar_weight)
+        if cte_off > 0.5 and avoid_steer * base_steer < 0.0:
+            avoid_steer = 0.0
         combined_steer = (1.0 - lidar_weight) * base_steer + lidar_weight * lidar_steer_donkey + avoid_steer
         raw_donkey_steer = float(np.clip(combined_steer, -1.0, 1.0))
 
-        smooth_factor = 0.78 if abs(raw_donkey_steer) > 0.28 else 0.52
-        donkey_steer = smooth_factor * raw_donkey_steer + (1.0 - smooth_factor) * self._donkey_prev_steer
+        dt_d = max(0.01, min(0.20, float(dt)))
+        if not self._donkey_has_prev_step:
+            cold_scale = 0.75 if lidar_weight > 0.35 else 0.55
+            donkey_steer = float(np.clip(cold_scale * raw_donkey_steer, -1.0, 1.0))
+        else:
+            urgency = float(np.clip((abs(raw_donkey_steer) - 0.35) / 0.35, 0.0, 1.0))
+            if (lidar_weight > 0.35) or (abs(cte) > 2.3):
+                urgency = 1.0
+            tau_d = 0.085 - 0.040 * urgency
+            alpha_d = 1.0 - math.exp(-dt_d / tau_d)
+            donkey_steer = alpha_d * raw_donkey_steer + (1.0 - alpha_d) * self._donkey_prev_steer
+            max_delta_d = (3.2 + 2.2 * urgency) * dt_d
+            delta_d = donkey_steer - self._donkey_prev_steer
+            if abs(delta_d) > max_delta_d:
+                donkey_steer = self._donkey_prev_steer + math.copysign(max_delta_d, delta_d)
+            donkey_steer = float(np.clip(donkey_steer, -1.0, 1.0))
         self._donkey_prev_steer = donkey_steer
+        self._donkey_has_prev_step = True
 
         ttc_sec = min_est_dist / max(0.1, abs(current_speed))
         path_blocked = (min_est_dist < 0.42) or (max_open_front_donkey < 0.95 and min_est_dist < 0.95)
@@ -1894,7 +2053,7 @@ class CoreRacingBrain:
 
         speed_err = target_spd - current_speed
 
-        if speed_err < -0.20:
+        if speed_err < -0.35:
             # Fren sırasında gaz kesinlikle kapalı olmalıdır (throttle=0.0)
             throttle = 0.0
             brake = min(0.60, abs(speed_err) * 0.45)
@@ -1921,7 +2080,12 @@ class CoreRacingBrain:
         )
 
     @staticmethod
-    def _find_max_gap(open_mask: np.ndarray, ranges: np.ndarray) -> Tuple[int, int]:
+    def _find_max_gap(
+        open_mask: np.ndarray,
+        ranges: np.ndarray,
+        angles: Optional[np.ndarray] = None,
+        ref_angle: Optional[float] = None,
+    ) -> Tuple[int, int]:
         """En geniş ve ortalama derinliği en yüksek açık koridorun (start_idx, end_idx) aralığını döndürür."""
         if len(open_mask) == 0:
             return 0, -1
@@ -1932,29 +2096,38 @@ class CoreRacingBrain:
         best_start = 0
         best_end = len(open_mask) - 1
         best_score = -1.0
+        use_ref = angles is not None and ref_angle is not None and len(angles) == len(open_mask)
 
         cur_start = None
         for i, is_open in enumerate(open_mask):
             if is_open and cur_start is None:
                 cur_start = i
             elif not is_open and cur_start is not None:
+                end_idx = i - 1
                 length = i - cur_start
                 mean_depth = float(np.mean(ranges[cur_start:i]))
                 score = length * (0.6 + 0.4 * mean_depth)
+                if use_ref:
+                    mid_ang = 0.5 * (float(angles[cur_start]) + float(angles[end_idx]))
+                    score *= math.exp(-0.55 * abs(mid_ang - float(ref_angle)))
                 if score > best_score:
                     best_score = score
                     best_start = cur_start
-                    best_end = i - 1
+                    best_end = end_idx
                 cur_start = None
 
         if cur_start is not None:
+            end_idx = len(open_mask) - 1
             length = len(open_mask) - cur_start
             mean_depth = float(np.mean(ranges[cur_start:]))
             score = length * (0.6 + 0.4 * mean_depth)
+            if use_ref:
+                mid_ang = 0.5 * (float(angles[cur_start]) + float(angles[end_idx]))
+                score *= math.exp(-0.55 * abs(mid_ang - float(ref_angle)))
             if score > best_score:
                 best_score = score
                 best_start = cur_start
-                best_end = len(open_mask) - 1
+                best_end = end_idx
 
         if best_score < 0.0:
             best_idx = int(np.argmax(ranges))

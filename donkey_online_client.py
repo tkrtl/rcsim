@@ -751,6 +751,7 @@ class DonkeyOnlineRaceClient:
                     break
 
                 decoder = json.JSONDecoder()
+                batch: List[Dict[str, Any]] = []
                 while buffer:
                     if "\n" in buffer:
                         line, buffer = buffer.split("\n", 1)
@@ -782,12 +783,31 @@ class DonkeyOnlineRaceClient:
 
                     if not isinstance(pkt, dict) or "msg_type" not in pkt:
                         continue
+                    batch.append(pkt)
+
+                if not batch:
+                    continue
+
+                last_tel_idx = max(
+                    (i for i, p in enumerate(batch) if p.get("msg_type") == "telemetry"),
+                    default=-1,
+                )
+                if last_tel_idx != -1:
+                    batch = [
+                        p
+                        for i, p in enumerate(batch)
+                        if p.get("msg_type") != "telemetry" or i == last_tel_idx
+                    ]
+
+                for pkt in batch:
                     res = self.handle_packet(pkt)
                     if res is not None:
                         processed += 1
                         if max_packets is not None and processed >= max_packets:
                             self.running = False
                             break
+                    if not self.running:
+                        break
         except KeyboardInterrupt:
             print("\n[DonkeyClient] Kullanıcı tarafından durduruldu.")
         finally:

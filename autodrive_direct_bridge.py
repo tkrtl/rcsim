@@ -213,6 +213,7 @@ def parse_autodrive_bridge_packet(data: Dict[str, Any], max_range: float = 10.0)
             "speed_mps": 0.0,
             "position": [0.0, 0.0, 0.0],
             "quaternion": [0.0, 0.0, 0.0, 1.0],
+            "angular_velocity": [0.0, 0.0, 0.0],
             "throttle": 0.0,
             "steering": 0.0,
             "lidar_scan_rate": 40.0,
@@ -233,6 +234,7 @@ def parse_autodrive_bridge_packet(data: Dict[str, Any], max_range: float = 10.0)
     speed_mps = float(math.hypot(float(lin_vel[0]), float(lin_vel[1])))
     pos = _parse_float_vector(data.get("V1 Position"), min_len=3)
     quat = _parse_float_vector(data.get("V1 Orientation Quaternion"), min_len=4)
+    ang_vel = _parse_float_vector(data.get("V1 Angular Velocity"), min_len=3)
 
     return {
         "frame": frame,
@@ -240,6 +242,7 @@ def parse_autodrive_bridge_packet(data: Dict[str, Any], max_range: float = 10.0)
         "speed_mps": speed_mps,
         "position": [float(pos[0]), float(pos[1]), float(pos[2])],
         "quaternion": [float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3])],
+        "angular_velocity": [float(ang_vel[0]), float(ang_vel[1]), float(ang_vel[2])],
         "throttle": _safe_float_token(data.get("V1 Throttle"), 0.0),
         "steering": _safe_float_token(data.get("V1 Steering"), 0.0),
         "lidar_scan_rate": _safe_float_token(data.get("V1 LIDAR Scan Rate"), 40.0),
@@ -357,7 +360,7 @@ class AutoDriveUnityBridgeServer:
         self.cfg = cfg or load_config()
         self.host = host
         self.port = int(port)
-        self.compute_hz = max(1.0, float(compute_hz))
+        self.compute_hz = max(10.0, float(compute_hz))
         self.lidar_fov_deg = float(
             self.cfg.get("lidar", {}).get("fov_deg", 270.0)
             if lidar_fov_deg is None
@@ -401,6 +404,7 @@ class AutoDriveUnityBridgeServer:
         self.last_ctrl: Optional[ControlOutput] = None
         self.last_payload: Optional[Dict[str, str]] = None
         self.last_send_ts = 0.0
+        self._last_compute_ts: float = 0.0
         self.max_frames_limit: Optional[int] = None
 
     @staticmethod
@@ -551,9 +555,32 @@ class AutoDriveUnityBridgeServer:
         frame = tel["frame"]
         ranges = tel["ranges"]
         speed = float(tel["speed_mps"])
+        now = time.monotonic()
+
+        if (
+            self.last_payload is not None
+            and self._last_compute_ts > 0.0
+            and (now - self._last_compute_ts) < (1.0 / max(10.0, self.compute_hz))
+        ):
+            self.last_telemetry = tel
+            self.total_frames += 1
+            self._fps_frames += 1
+            self.max_speed_seen = max(self.max_speed_seen, speed)
+            pos = tel["position"]
+            self.positions_seen.append((float(pos[0]), float(pos[1])))
+            if len(self.positions_seen) > 2000:
+                self.positions_seen = self.positions_seen[-1000:]
+            if self.max_frames_limit is not None and self.total_frames >= self.max_frames_limit:
+                self.running = False
+                self._stop_event.set()
+            return dict(self.last_payload)
 
         if ranges is None:
             ranges = np.full(1080, self.max_range_m, dtype=np.float32)
+
+        dt_eff = (now - self._last_compute_ts) if self._last_compute_ts > 0.0 else (1.0 / max(10.0, self.compute_hz))
+        dt_eff = max(0.005, min(0.15, dt_eff))
+        self._last_compute_ts = now
 
         ctrl = self.brain.compute_lidar_camera_control(
             ranges=ranges,
@@ -561,6 +588,7 @@ class AutoDriveUnityBridgeServer:
             angle_max=math.radians(self.lidar_fov_deg) / 2.0,
             current_speed_mps=speed,
             camera_frame_bgr=frame,
+            dt=dt_eff,
         )
         cmd_dict = build_unity_bridge_command(ctrl, current_speed_mps=speed, reset=False)
 
