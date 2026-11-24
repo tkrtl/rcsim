@@ -324,6 +324,20 @@
                                 Aktifken pistteki rakip RC araçlar 16 sektör LiDAR, kavisli TTC ve kural algılama ile tam otonom yarışır. Kapalıyken klasik waypoint takibi yapılır.
                             </div>
                         </div>
+
+                        <!-- 7. YARIŞMA MODU — SAF SENSÖR (ORACLESİZ) -->
+                        <div class="bg-slate-950/80 p-2.5 rounded-xl border border-emerald-500/40 space-y-2">
+                            <div class="font-bold text-emerald-400 flex justify-between items-center">
+                                <span>7. YARIŞMA MODU — SAF SENSÖR (ORACLESİZ)</span>
+                                <input id="chk-pure-sensor" type="checkbox" checked class="accent-emerald-400">
+                            </div>
+                            <label for="chk-pure-sensor" class="text-[11px] text-slate-300 flex items-center gap-1.5 cursor-pointer">
+                                <span>📡 Sıfır Pist Ezberi (270° LiDAR + GPU ONNX)</span>
+                            </label>
+                            <div class="text-[10px] text-slate-400">
+                                Aktifken CENTERLINE, OPT_SPEEDS, OPT_OFFSETS ve OBSTACLES tamamen devre dışı bırakılır; araç yalnızca canlı 270° LiDAR ve GPU ONNX (/api/gpu_yolo_infer: pure_onnx: true, gt_boxes: []) ile yarışır.
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -489,21 +503,99 @@
         }
         computeNormals();
 
-        const OPT_OFFSETS = new Float32Array([0.0115, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, 0.0074, 0.0087, 0.0102, 0.0121, 0.0144, 0.0175, 0.0214, 0.0265, 0.0698, 0.0777, 0.0858, 0.0937, 0.101, 0.1072, 0.1117, 0.1142, 0.2009, 0.2499, 0.2912, 0.3103, 0.2989, 0.2621, 0.2137, 0.1665, -0.1489, -0.1594, -0.1638, -0.1612, -0.1522, -0.1385, -0.1222, -0.1054, 0.0594, 0.0636, 0.0676, 0.0713, 0.0745, 0.0771, 0.0789, 0.0798, 0.118, 0.1292, 0.1379, 0.1429, 0.1435, 0.1397, 0.1319, 0.1213, 0.1592, 0.1748, 0.183, 0.182, 0.1718, 0.155, 0.1347, 0.114, -0.0684, -0.0614, -0.0547, -0.0486, -0.0431, -0.0381, -0.0338, -0.0299, 0.0213, 0.0211, 0.0208, 0.0205, 0.0202, 0.0198, 0.0194, 0.019, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, -0.0008, 0.0201, 0.0233, 0.0271, 0.0317, 0.0372, 0.0439, 0.052, 0.0618, 0.1384, 0.1591, 0.1758, 0.1854, 0.1854, 0.1758, 0.1591, 0.1384, 0.1517, 0.2065, 0.2717, 0.333, 0.35, 0.35, 0.3028, 0.2369, 0.1639, 0.1492, 0.1316, 0.1134, 0.0961, 0.0806, 0.0673, 0.0561, -0.0535, -0.055, -0.0561, -0.0567, -0.0567, -0.0561, -0.055, -0.0535, 0.0625, 0.0646, 0.0658, 0.0662, 0.0657, 0.0643, 0.0622, 0.0594, -0.0664, -0.0718, -0.0766, -0.0804, -0.0828, -0.0837, -0.083, -0.0806, -0.0099, -0.0108, -0.0118, -0.0129, -0.0142, -0.0156, -0.0172, -0.0191, -0.1467, -0.1932, -0.2475, -0.3005, -0.3364, -0.3401, -0.31, -0.259, -0.2377, -0.2844, -0.3166, -0.3226, -0.2998, -0.2572, -0.2082, -0.1627, -0.1019, -0.0898, -0.0785, -0.0682, -0.0591, -0.0511, -0.0442, -0.0383, 0.0637, 0.0639, 0.0633, 0.0619, 0.0598, 0.0571, 0.0539, 0.0505, -0.0505, -0.0539, -0.0571, -0.0598, -0.0619, -0.0633, -0.0639, -0.0637, 0.0493, 0.0555, 0.0621, 0.069, 0.0761, 0.083, 0.0893, 0.0947, 0.0477, 0.0536, 0.0603, 0.0676, 0.0756, 0.0843, 0.0934, 0.1027, 0.1003, 0.119, 0.1406, 0.1649, 0.1909, 0.2169, 0.2403, 0.258, 0.2634, 0.3487, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.1837, 0.0951, 0.0548, 0.0343, 0.0228, 0.0159]);
-        // 5 cyclic smoothing passes eliminate step discontinuities along the closed racing line
-        {
-            const nOff = OPT_OFFSETS.length;
-            let prev = new Float32Array(OPT_OFFSETS);
-            let next = new Float32Array(nOff);
-            for (let pass = 0; pass < 5; pass++) {
-                for (let i = 0; i < nOff; i++) {
-                    next[i] = 0.25 * prev[(i - 1 + nOff) % nOff] + 0.50 * prev[i] + 0.25 * prev[(i + 1) % nOff];
-                }
-                prev.set(next);
+        // Canlı Mühendislik Kalibrasyon Parametreleri (Live Tuning)
+        const TUNING = {
+            lookaheadMult: 1.0,
+            bubbleRadius: 0.18,
+            disparityThresh: 0.35,
+            maxSpeedLimit: 9.5,
+            ttcThreshold: 0.35,
+            lidarNoiseCm: 0.0,
+            tireGrip: 1.00
+        };
+
+        let OPT_OFFSETS = new Float32Array(N_CL);
+        let OPT_SPEEDS = new Float32Array(N_CL);
+
+        function recomputeTrackDynamics() {
+            const n = N_CL;
+            if (n < 3) return;
+            if (!OPT_OFFSETS || OPT_OFFSETS.length !== n) {
+                OPT_OFFSETS = new Float32Array(n);
             }
-            OPT_OFFSETS.set(prev);
+            if (!OPT_SPEEDS || OPT_SPEEDS.length !== n) {
+                OPT_SPEEDS = new Float32Array(n);
+            }
+
+            const ds = new Float32Array(n);
+            const kappa = new Float32Array(n);
+            for (let i = 0; i < n; i++) {
+                const pPrev = CENTERLINE[(i - 1 + n) % n];
+                const pCurr = CENTERLINE[i];
+                const pNext = CENTERLINE[(i + 1) % n];
+                const a = Math.hypot(pCurr[0] - pPrev[0], pCurr[1] - pPrev[1]);
+                const b = Math.hypot(pNext[0] - pCurr[0], pNext[1] - pCurr[1]);
+                const c = Math.hypot(pNext[0] - pPrev[0], pNext[1] - pPrev[1]);
+                ds[i] = Math.max(1e-4, b);
+                const cross = (pCurr[0] - pPrev[0]) * (pNext[1] - pPrev[1]) - (pCurr[1] - pPrev[1]) * (pNext[0] - pPrev[0]);
+                const rawKappa = (a > 1e-4 && b > 1e-4 && c > 1e-4) ? (2.0 * cross) / (a * b * c) : 0.0;
+                kappa[i] = Math.max(-3.5, Math.min(3.5, rawKappa));
+            }
+
+            // Smooth signed curvature (3 cyclic passes) before computing apex offsets
+            const smoothedKappa = new Float32Array(kappa);
+            const tmpKappa = new Float32Array(n);
+            for (let pass = 0; pass < 3; pass++) {
+                for (let i = 0; i < n; i++) {
+                    tmpKappa[i] = 0.25 * smoothedKappa[(i - 1 + n) % n] + 0.50 * smoothedKappa[i] + 0.25 * smoothedKappa[(i + 1) % n];
+                }
+                smoothedKappa.set(tmpKappa);
+            }
+
+            for (let i = 0; i < n; i++) {
+                OPT_OFFSETS[i] = Math.max(-0.34, Math.min(0.34, smoothedKappa[i] * 0.45));
+            }
+            // 5 cyclic smoothing passes eliminate step discontinuities along the closed racing line
+            {
+                const nOff = OPT_OFFSETS.length;
+                let prev = new Float32Array(OPT_OFFSETS);
+                let next = new Float32Array(nOff);
+                for (let pass = 0; pass < 5; pass++) {
+                    for (let i = 0; i < nOff; i++) {
+                        next[i] = 0.25 * prev[(i - 1 + nOff) % nOff] + 0.50 * prev[i] + 0.25 * prev[(i + 1) % nOff];
+                    }
+                    prev.set(next);
+                }
+                OPT_OFFSETS.set(prev);
+            }
+
+            // Lateral-grip speed ceiling + backward braking + forward acceleration passes
+            const maxV = Math.max(0.5, Number(TUNING.maxSpeedLimit) || 9.5);
+            const grip = Math.max(0.1, Number(TUNING.tireGrip) || 1.0);
+            for (let i = 0; i < n; i++) {
+                const v_grip = Math.sqrt((0.85 * grip * 9.81) / Math.max(0.05, Math.abs(kappa[i])));
+                OPT_SPEEDS[i] = Math.min(maxV, v_grip);
+            }
+
+            const aBrake = 5.2;
+            for (let pass = 0; pass < 2; pass++) {
+                for (let i = n - 1; i >= 0; i--) {
+                    const next = (i + 1) % n;
+                    const vAllowed = Math.sqrt(OPT_SPEEDS[next] * OPT_SPEEDS[next] + 2.0 * aBrake * ds[i]);
+                    if (vAllowed < OPT_SPEEDS[i]) OPT_SPEEDS[i] = vAllowed;
+                }
+            }
+
+            const aAccel = 4.5;
+            for (let pass = 0; pass < 2; pass++) {
+                for (let i = 0; i < n; i++) {
+                    const next = (i + 1) % n;
+                    const vAllowed = Math.sqrt(OPT_SPEEDS[i] * OPT_SPEEDS[i] + 2.0 * aAccel * ds[i]);
+                    if (vAllowed < OPT_SPEEDS[next]) OPT_SPEEDS[next] = vAllowed;
+                }
+            }
         }
-        const OPT_SPEEDS = new Float32Array([7.76, 8.39, 8.97, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.36, 8.9, 8.49, 8.01, 7.51, 6.99, 6.43, 5.82, 5.22, 4.83, 4.68, 4.77, 5.09, 5.54, 5.98, 6.42, 6.53, 6.44, 6.49, 6.68, 7.01, 7.4, 7.8, 8.19, 8.56, 8.9, 9.22, 9.5, 9.06, 8.6, 8.11, 7.59, 7.25, 7.02, 6.9, 6.88, 6.98, 7.18, 7.12, 6.53, 6.24, 6.09, 6.11, 6.29, 6.62, 7.04, 7.44, 7.86, 8.26, 8.66, 9.06, 9.45, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.28, 8.72, 8.16, 7.59, 7.01, 6.54, 6.22, 6.06, 6.06, 6.22, 6.54, 6.93, 6.29, 5.65, 5.0, 4.52, 4.31, 4.38, 4.74, 5.2, 5.66, 6.1, 6.53, 6.94, 7.36, 7.77, 8.19, 8.61, 9.03, 9.43, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.42, 9.2, 9.06, 9.01, 9.05, 9.18, 9.5, 9.5, 9.5, 9.18, 8.67, 8.14, 7.6, 7.03, 6.44, 5.84, 5.24, 4.76, 4.5, 4.47, 4.68, 5.11, 5.35, 4.89, 4.63, 4.59, 4.76, 5.14, 5.55, 5.97, 6.39, 6.8, 7.2, 7.6, 8.0, 8.39, 8.79, 9.19, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.5, 9.45, 9.05, 8.73, 8.47, 8.81, 9.13, 9.42, 9.5, 9.19, 8.8, 8.4, 8.0, 7.6, 7.19, 6.79, 6.38, 5.97, 5.6, 5.32, 5.13, 4.78, 4.34, 3.89, 3.52, 3.32, 3.3, 3.46, 3.78, 4.07, 4.47, 4.93, 5.43, 5.98, 6.55, 7.15]);
+        recomputeTrackDynamics();
 
         let RACING_LINE = [];
         function computeRacingLine() {
@@ -517,17 +609,6 @@
             }
         }
         computeRacingLine();
-
-        // Canlı Mühendislik Kalibrasyon Parametreleri (Live Tuning)
-        const TUNING = {
-            lookaheadMult: 1.0,
-            bubbleRadius: 0.18,
-            disparityThresh: 0.35,
-            maxSpeedLimit: 9.5,
-            ttcThreshold: 0.35,
-            lidarNoiseCm: 0.0,
-            tireGrip: 1.00
-        };
 
         // Dünya (x, y metre) -> Three.js (X, Y=yukarı, Z)
         function worldToThree(wx, wy, yElevation = 0.0) {
@@ -1131,6 +1212,192 @@ function applySteerFilterAndSlew(prevSteer, targetSteer, maxSteer, dtc) {
     return Math.max(-maxSteer, Math.min(maxSteer, nextSteer));
 }
 
+/** Non-mutating Follow-The-Gap Disparity Extender + Safety Bubble (returns new Float32Array). */
+function computeFtgRangesWithBubble(lidarData) {
+    const R_CAR = TUNING.bubbleRadius;
+    const SAFETY_MARGIN = 0.10;
+    const DISPARITY_THRESH = TUNING.disparityThresh;
+    const rawFtgRanges = lidarData.ranges;
+    let ftgRanges = new Float32Array(rawFtgRanges);
+
+    for (let i = 0; i < LIDAR_NUM_RAYS - 1; i++) {
+        let aDeg = lidarData.relAngles[i] * (180.0 / Math.PI);
+        if (aDeg < -90.0 || aDeg > 90.0) continue;
+        let diff = rawFtgRanges[i + 1] - rawFtgRanges[i];
+        if (Math.abs(diff) > DISPARITY_THRESH) {
+            let rClose = Math.min(rawFtgRanges[i], rawFtgRanges[i + 1]);
+            if (rClose > 0.15) {
+                let deltaTheta = Math.asin(Math.min(1.0, (R_CAR + SAFETY_MARGIN) / rClose));
+                let numBeams = Math.round(deltaTheta / (LIDAR_FOV_RAD / LIDAR_NUM_RAYS));
+                if (diff > 0) {
+                    let endK = Math.min(LIDAR_NUM_RAYS, i + 1 + numBeams);
+                    for (let k = i + 1; k < endK; k++) ftgRanges[k] = Math.min(ftgRanges[k], rClose);
+                } else {
+                    let startK = Math.max(0, i - numBeams);
+                    for (let k = startK; k <= i; k++) ftgRanges[k] = Math.min(ftgRanges[k], rClose);
+                }
+            }
+        }
+    }
+
+    // Safety Bubble (En yakın engel etrafında delta_theta = arcsin(R_car / r_min))
+    let minFrontIdx = Math.floor(LIDAR_NUM_RAYS / 2);
+    let minFrontR = LIDAR_MAX_RANGE;
+    for (let i = 0; i < LIDAR_NUM_RAYS; i++) {
+        let aDeg = lidarData.relAngles[i] * (180.0 / Math.PI);
+        if (aDeg >= -90.0 && aDeg <= 90.0 && ftgRanges[i] < minFrontR) {
+            minFrontR = ftgRanges[i];
+            minFrontIdx = i;
+        }
+    }
+    if (minFrontR < 2.2) {
+        let bubbleRad = Math.asin(Math.min(1.0, R_CAR / Math.max(0.2, minFrontR)));
+        let bubbleBeams = Math.round(bubbleRad / (LIDAR_FOV_RAD / LIDAR_NUM_RAYS));
+        for (let k = Math.max(0, minFrontIdx - bubbleBeams); k < Math.min(LIDAR_NUM_RAYS, minFrontIdx + bubbleBeams); k++) {
+            ftgRanges[k] = 0.0;
+        }
+    }
+    return ftgRanges;
+}
+
+/** Measure minimum LiDAR distance inside the curved Ackermann swept corridor (|yRelCurve| < 0.34m). */
+function computeSweptCurveMinDist(lidarData, steerAngle, wheelbaseL) {
+    let sweptCenterMin = LIDAR_MAX_RANGE;
+    const kappaCurve = Math.tan(0.65 * steerAngle) / Math.max(0.1, wheelbaseL);
+    for (let i = 0; i < LIDAR_NUM_RAYS; i++) {
+        const a = lidarData.relAngles[i];
+        const r = lidarData.ranges[i];
+        const aDeg = a * (180.0 / Math.PI);
+        if (aDeg >= -50.0 && aDeg <= 50.0) {
+            const xFwd = r * Math.cos(a);
+            const yLatSigned = r * Math.sin(a);
+            const yRelCurve = yLatSigned - 0.5 * kappaCurve * xFwd * xFwd;
+            if (xFwd > 0.05 && Math.abs(yRelCurve) < 0.34 && xFwd < sweptCenterMin) {
+                sweptCenterMin = xFwd;
+            }
+        }
+    }
+    return sweptCenterMin;
+}
+
+/** Compute minimum LiDAR distance in the rear-side blind-spot sectors (105..135 deg). */
+function computeRearSideMinDist(lidarData) {
+    let rearSideMin = LIDAR_MAX_RANGE;
+    if (!lidarData || !lidarData.ranges || !lidarData.relAngles) return rearSideMin;
+    const n = Math.min(lidarData.ranges.length, lidarData.relAngles.length);
+    for (let i = 0; i < n; i++) {
+        const absDeg = Math.abs(lidarData.relAngles[i] * (180.0 / Math.PI));
+        if (absDeg >= 105.0 && absDeg <= 135.0) {
+            const r = lidarData.ranges[i];
+            if (r > 0.01 && r < rearSideMin) rearSideMin = r;
+        }
+    }
+    return rearSideMin;
+}
+
+/** Advance semantic sign / pedestrian / speed-limit / park mission timers strictly from detections. */
+function stepSemanticDetectionsState(detections, dtc) {
+    if (stopCooldown > 0) stopCooldown -= dtc;
+    if (speedLimitTimer > 0) {
+        speedLimitTimer -= dtc;
+        if (speedLimitTimer <= 0) activeSpeedLimit = null;
+    }
+
+    if (!isStoppedForSign && parkingPhase === 0 && stopCooldown <= 0 && Array.isArray(detections)) {
+        for (const det of detections) {
+            if (!det) continue;
+            const distM = Number(det.distM);
+            const thetaDeg = Number.isFinite(Number(det.thetaDeg)) ? Number(det.thetaDeg) : 0.0;
+            const conf = Number.isFinite(Number(det.conf)) ? Number(det.conf) : 1.0;
+            if (!Number.isFinite(distM) || conf < 0.25) continue;
+            const sub = det.signSubType || null;
+            const clsId = Number(det.clsId);
+            const clsName = String(det.clsName || '');
+
+            if (distM < 1.8 && Math.abs(thetaDeg) < 32.0) {
+                if (sub === 'park' || clsId === 6 || clsName === 'sign_parking') {
+                    parkingPhase = 1;
+                    parkingTimer = 1.1;
+                    stopCooldown = 9.0;
+                    break;
+                } else if (sub === 'speed20' || clsName === 'speed20') {
+                    activeSpeedLimit = 2.5; // 20 km/h ölçekli hız limiti
+                    speedLimitTimer = 6.0;
+                } else if (
+                    (clsId === 3 || clsId === 4 || clsId === 14 ||
+                     sub === 'stop' || sub === 'light_red' ||
+                     clsName === 'pedestrian' || clsName === 'sign_stop' || clsName === 'light_red') &&
+                    distM < 1.65
+                ) {
+                    isStoppedForSign = true;
+                    stopTimer = (clsId === 14 || sub === 'light_red' || clsName === 'light_red') ? 2.5 : 3.0;
+                    break;
+                }
+            }
+        }
+    }
+    if (isStoppedForSign) {
+        stopTimer -= dtc;
+        if (stopTimer <= 0) {
+            isStoppedForSign = false;
+            stopCooldown = 5.0;
+        }
+    }
+}
+
+/** Sensor-gated 5-phase closed-loop parallel parking state machine (LiDAR rear-side abort < 0.35m). */
+function stepClosedLoopParallelPark(dtc, lidarData, sweptCenterMin) {
+    parkingTimer -= dtc;
+    const rearSideMin = computeRearSideMinDist(lidarData);
+    let targetSpeed = 0.0;
+    let targetSteer = 0.0;
+    let corridorStatus = "OTONOM PARK";
+
+    if (parkingPhase === 1) {
+        targetSpeed = 1.4;
+        targetSteer = 0.0;
+        corridorStatus = "OTONOM PARK [1/5]: CEBE HİZALANIYOR";
+        if (parkingTimer <= 0 || sweptCenterMin < 0.45) {
+            parkingPhase = 2;
+            parkingTimer = 1.35;
+        }
+    } else if (parkingPhase === 2) {
+        targetSpeed = -1.2;
+        targetSteer = -0.42; // Sağa kırıp geri gir
+        corridorStatus = "OTONOM PARK [2/5]: GERİ MANEVRA (SAĞ)";
+        if (rearSideMin < 0.35 || parkingTimer <= 0) {
+            if (rearSideMin < 0.35) targetSpeed = 0.0;
+            parkingPhase = 3;
+            parkingTimer = 1.25;
+        }
+    } else if (parkingPhase === 3) {
+        targetSpeed = -1.1;
+        targetSteer = +0.42; // Sola kırıp paralel hizala
+        corridorStatus = "OTONOM PARK [3/5]: PARALEL DÜZELTME (SOL)";
+        if (rearSideMin < 0.35 || parkingTimer <= 0) {
+            if (rearSideMin < 0.35) targetSpeed = 0.0;
+            parkingPhase = 4;
+            parkingTimer = 2.5;
+        }
+    } else if (parkingPhase === 4) {
+        targetSpeed = 0.0;
+        targetSteer = 0.0;
+        corridorStatus = "OTONOM PARK [4/5]: PARK TAMAMLANDI!";
+        if (parkingTimer <= 0) {
+            parkingPhase = 5;
+            parkingTimer = 1.0;
+        }
+    } else if (parkingPhase === 5) {
+        targetSpeed = 1.4;
+        targetSteer = +0.22; // Sola yumuşak direksiyonla şeride geri çık
+        corridorStatus = "OTONOM PARK [5/5]: ŞERİDE ÇIKIŞ (SOL)";
+        if (parkingTimer <= 0) {
+            parkingPhase = 0;
+        }
+    }
+    return { targetSpeed, targetSteer, corridorStatus, rearSideMin };
+}
+
 function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [], dt = 1/60) {
     let nCl = N_CL;
     let dtc = dt || (1 / 60);
@@ -1181,83 +1448,10 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
     let corridor = analyze16CorridorSectors(lidarData);
 
     // 2.1 Follow-The-Gap + Disparity Extender + Safety Bubble (TUNING Sliderlarıyla Canlı Ayarlanır)
-    const R_CAR = TUNING.bubbleRadius;
-    const SAFETY_MARGIN = 0.10;
-    const DISPARITY_THRESH = TUNING.disparityThresh;
-    const rawFtgRanges = lidarData.ranges;
-    let ftgRanges = new Float32Array(rawFtgRanges);
-
-    for (let i = 0; i < LIDAR_NUM_RAYS - 1; i++) {
-        let aDeg = lidarData.relAngles[i] * (180.0 / Math.PI);
-        if (aDeg < -90.0 || aDeg > 90.0) continue;
-        let diff = rawFtgRanges[i + 1] - rawFtgRanges[i];
-        if (Math.abs(diff) > DISPARITY_THRESH) {
-            let rClose = Math.min(rawFtgRanges[i], rawFtgRanges[i + 1]);
-            if (rClose > 0.15) {
-                let deltaTheta = Math.asin(Math.min(1.0, (R_CAR + SAFETY_MARGIN) / rClose));
-                let numBeams = Math.round(deltaTheta / (LIDAR_FOV_RAD / LIDAR_NUM_RAYS));
-                if (diff > 0) {
-                    let endK = Math.min(LIDAR_NUM_RAYS, i + 1 + numBeams);
-                    for (let k = i + 1; k < endK; k++) ftgRanges[k] = Math.min(ftgRanges[k], rClose);
-                } else {
-                    let startK = Math.max(0, i - numBeams);
-                    for (let k = startK; k <= i; k++) ftgRanges[k] = Math.min(ftgRanges[k], rClose);
-                }
-            }
-        }
-    }
-
-    // Safety Bubble (En yakın engel etrafında delta_theta = arcsin(R_car / r_min))
-    let minFrontIdx = Math.floor(LIDAR_NUM_RAYS / 2);
-    let minFrontR = LIDAR_MAX_RANGE;
-    for (let i = 0; i < LIDAR_NUM_RAYS; i++) {
-        let aDeg = lidarData.relAngles[i] * (180.0 / Math.PI);
-        if (aDeg >= -90.0 && aDeg <= 90.0 && ftgRanges[i] < minFrontR) {
-            minFrontR = ftgRanges[i];
-            minFrontIdx = i;
-        }
-    }
-    if (minFrontR < 2.2) {
-        let bubbleRad = Math.asin(Math.min(1.0, R_CAR / Math.max(0.2, minFrontR)));
-        let bubbleBeams = Math.round(bubbleRad / (LIDAR_FOV_RAD / LIDAR_NUM_RAYS));
-        for (let k = Math.max(0, minFrontIdx - bubbleBeams); k < Math.min(LIDAR_NUM_RAYS, minFrontIdx + bubbleBeams); k++) {
-            ftgRanges[k] = 0.0;
-        }
-    }
+    let ftgRanges = computeFtgRangesWithBubble(lidarData);
 
     // 2.2 Görev Durum Makinesi (DUR Levhası, Yaya, Hız Limiti 20, Otonom Paralel Park [P])
-    if (stopCooldown > 0) stopCooldown -= dtc;
-    if (speedLimitTimer > 0) {
-        speedLimitTimer -= dtc;
-        if (speedLimitTimer <= 0) activeSpeedLimit = null;
-    }
-
-    if (!isStoppedForSign && parkingPhase === 0 && stopCooldown <= 0) {
-        for (let det of fusedDetections) {
-            if (det.distM < 1.8 && Math.abs(det.thetaDeg) < 32.0) {
-                if (det.signSubType === "park") {
-                    parkingPhase = 1;
-                    parkingTimer = 1.1;
-                    stopCooldown = 9.0;
-                    break;
-                } else if (det.signSubType === "speed20") {
-                    activeSpeedLimit = 2.5; // 20 km/h ölçekli hız limiti
-                    speedLimitTimer = 6.0;
-                } else if ((det.clsId === 3 || det.clsId === 4 || det.clsId === 14) && det.distM < 1.65) {
-                    isStoppedForSign = true;
-                    stopTimer = det.clsId === 14 ? 2.5 : 3.0;
-                    break;
-                }
-            }
-        }
-    }
-    if (isStoppedForSign) {
-        stopTimer -= dtc;
-        if (stopTimer <= 0) {
-            isStoppedForSign = false;
-            stopCooldown = 5.0;
-        }
-    }
+    stepSemanticDetectionsState(fusedDetections, dtc);
 
     // 3. Optimum Konum, Yanal Süpürme Filtresi ve Dinamik Sollama Planlayıcı
     const HALF_SWEPT_CAR = car.width * 0.5 + 0.08; // 0.22m gövde yarısı + pay
@@ -1267,21 +1461,7 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
     let corridorStatus = "ÖN KORİDOR AÇIK (YARIŞ ÇİZGİSİ)";
 
     // Gerçek LiDAR ışınlarından kavisli Ackermann süpürme koridoruna (|yRelCurve| < 0.34m) düşen engelleri ölç
-    let sweptCenterMin = LIDAR_MAX_RANGE;
-    let kappaCurve = Math.tan(0.65 * filteredSteer) / car.L;
-    for (let i = 0; i < LIDAR_NUM_RAYS; i++) {
-        let a = lidarData.relAngles[i];
-        let r = lidarData.ranges[i];
-        let aDeg = a * (180.0 / Math.PI);
-        if (aDeg >= -50.0 && aDeg <= 50.0) {
-            let xFwd = r * Math.cos(a);
-            let yLatSigned = r * Math.sin(a);
-            let yRelCurve = yLatSigned - 0.5 * kappaCurve * xFwd * xFwd;
-            if (xFwd > 0.05 && Math.abs(yRelCurve) < 0.34 && xFwd < sweptCenterMin) {
-                sweptCenterMin = xFwd;
-            }
-        }
-    }
+    let sweptCenterMin = computeSweptCurveMinDist(lidarData, filteredSteer, car.L);
 
     let nearestObs = null;
     let blockingObs = null;
@@ -1539,35 +1719,12 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
         }
     }
 
-    // Otonom Paralel Park Durum Makinesi (5 Aşamalı Geri Manevra + Şeride Çıkış)
+    // Otonom Paralel Park Durum Makinesi (Sensör Kapılı 5 Aşamalı Geri Manevra + Şeride Çıkış)
     if (parkingPhase > 0) {
-        parkingTimer -= dtc;
-        if (parkingPhase === 1) {
-            targetSpeed = 1.4;
-            targetSteer = 0.0;
-            corridorStatus = "OTONOM PARK [1/5]: CEBE HİZALANIYOR";
-            if (parkingTimer <= 0) { parkingPhase = 2; parkingTimer = 1.35; }
-        } else if (parkingPhase === 2) {
-            targetSpeed = -1.2;
-            targetSteer = -0.42; // Sağa kırıp geri gir
-            corridorStatus = "OTONOM PARK [2/5]: GERİ MANEVRA (SAĞ)";
-            if (parkingTimer <= 0) { parkingPhase = 3; parkingTimer = 1.25; }
-        } else if (parkingPhase === 3) {
-            targetSpeed = -1.1;
-            targetSteer = +0.42; // Sola kırıp paralel hizala
-            corridorStatus = "OTONOM PARK [3/5]: PARALEL DÜZELTME (SOL)";
-            if (parkingTimer <= 0) { parkingPhase = 4; parkingTimer = 2.5; }
-        } else if (parkingPhase === 4) {
-            targetSpeed = 0.0;
-            targetSteer = 0.0;
-            corridorStatus = "OTONOM PARK [4/5]: PARK TAMAMLANDI!";
-            if (parkingTimer <= 0) { parkingPhase = 5; parkingTimer = 1.0; }
-        } else if (parkingPhase === 5) {
-            targetSpeed = 1.4;
-            targetSteer = +0.22; // Sola yumuşak direksiyonla şeride geri çık
-            corridorStatus = "OTONOM PARK [5/5]: ŞERİDE ÇIKIŞ (SOL)";
-            if (parkingTimer <= 0) { parkingPhase = 0; }
-        }
+        const parkRes = stepClosedLoopParallelPark(dtc, lidarData, sweptCenterMin);
+        targetSpeed = parkRes.targetSpeed;
+        targetSteer = parkRes.targetSteer;
+        corridorStatus = parkRes.corridorStatus;
     }
 
     // 8. TTC & Net Gaz/Fren Ayrımı (Yan engelde asla dip fren yok)
@@ -1634,6 +1791,172 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
         sectorAvgDist: corridor.sectorAvgDist,
         bestSector: corridor.bestSector,
         lookaheadWp: [aimX, aimY],
+        dLeft: corridor.leftSideDist,
+        dRight: corridor.rightSideDist
+    };
+}
+
+// =========================================================================
+// 5.0.1 SAF SENSÖR YARIŞMA KONTROLCÜSÜ (ZERO-ORACLE: SADECE LiDAR + ONNX)
+// =========================================================================
+function computePureSensorControl(car, lidarData, sensorDetections = [], dt = 1/60) {
+    const dtc = dt || (1 / 60);
+
+    // 1. 16-sektör LiDAR koridor analizi + Non-mutating Disparity Extender & Safety Bubble
+    const corridor = analyze16CorridorSectors(lidarData);
+    const ftgRanges = computeFtgRangesWithBubble(lidarData);
+
+    // 2. Sadece GPU ONNX / görsel sensör tespitlerinden gelen semantik görev durumu
+    stepSemanticDetectionsState(sensorDetections, dtc);
+
+    // 3. Kavisli Ackermann süpürme koridorundaki en yakın LiDAR mesafesi
+    const sweptCenterMin = computeSweptCurveMinDist(lidarData, filteredSteer, car.L);
+
+    // 4. Saf LiDAR koridor ortalama eğilimi + Follow-The-Gap boşluk yönlendirmesi
+    const sideDiff = Math.max(-1.2, Math.min(1.2, corridor.leftSideDist - corridor.rightSideDist));
+    const centeringAngle = Math.max(-0.42, Math.min(0.42, 0.36 * sideDiff));
+    const ftgBestAngle = findFtgBestAngle(ftgRanges, lidarData.relAngles, centeringAngle);
+    const ftgLookahead = Math.max(0.80, Math.min(2.4, 0.75 * sweptCenterMin));
+    const ftgSteer = Math.atan2(2.0 * car.L * Math.sin(ftgBestAngle), ftgLookahead);
+    const centerSteer = Math.atan2(2.0 * car.L * Math.sin(centeringAngle), 1.4);
+
+    let targetFtgBlend = 0.72;
+    if (sweptCenterMin < 3.5 || Math.abs(ftgBestAngle) > 0.14) {
+        targetFtgBlend = Math.min(0.96, 0.72 + Math.max(0.0, (3.5 - sweptCenterMin) / 3.5) * 0.24);
+    }
+    const alphaFtgBlend = 1.0 - Math.exp(-dtc / 0.08);
+    smoothedFtgBlend += alphaFtgBlend * (targetFtgBlend - smoothedFtgBlend);
+    let targetSteer = (1.0 - smoothedFtgBlend) * centerSteer + smoothedFtgBlend * ftgSteer;
+
+    // Yan duvar güvenlik tamponu (LiDAR sol/sağ koridor mesafeleri)
+    const WALL_LIMIT = 0.38;
+    if (corridor.leftSideDist < WALL_LIMIT) {
+        targetSteer -= 18.0 * (Math.PI / 180.0) * (WALL_LIMIT - corridor.leftSideDist) / WALL_LIMIT;
+    }
+    if (corridor.rightSideDist < WALL_LIMIT) {
+        targetSteer += 18.0 * (Math.PI / 180.0) * (WALL_LIMIT - corridor.rightSideDist) / WALL_LIMIT;
+    }
+
+    filteredSteer = applySteerFilterAndSlew(filteredSteer, targetSteer, car.maxSteer, dtc);
+    targetSteer = filteredSteer;
+
+    // 5. Öngörülü LiDAR koridor hız tavanı + direksiyon eğrilik limiti
+    const v_lidar = Math.sqrt(2.0 * 4.8 * Math.max(0.20, sweptCenterMin - 0.55));
+    const v_steer = TUNING.maxSpeedLimit * Math.exp(-1.7 * Math.abs(targetSteer));
+    const gripScale = (TUNING.tireGrip < 0.95) ? Math.sqrt(Math.max(0.30, TUNING.tireGrip) / 0.95) : 1.0;
+    let targetSpeed = Math.min(TUNING.maxSpeedLimit, v_lidar, v_steer) * gripScale;
+
+    let corridorStatus = "SAF SENSÖR KORİDOR AÇIK (270° LiDAR + ONNX)";
+    if (Math.abs(targetSteer) > 0.14) {
+        corridorStatus = targetSteer > 0 ? "SAF SENSÖR: SOL VİRAJ / KAÇIŞ" : "SAF SENSÖR: SAĞ VİRAJ / KAÇIŞ";
+    }
+    if (scrapeExitSlowTimer > 0.0) {
+        scrapeExitSlowTimer = Math.max(0.0, scrapeExitSlowTimer - dtc);
+        targetSpeed = Math.min(targetSpeed, 3.0);
+    }
+    if (activeSpeedLimit !== null) {
+        targetSpeed = Math.min(targetSpeed, activeSpeedLimit);
+        corridorStatus = `SAF SENSÖR: HIZ LİMİTİ 20 (${speedLimitTimer.toFixed(1)}s)`;
+    }
+
+    // 6. Duvar / Engel Tıkanma Kurtarması (Sadece LiDAR ile)
+    if (scrapeCooldownTimer > 0.0) scrapeCooldownTimer -= dtc;
+    if (parkingPhase === 0 && !isStoppedForSign && scrapeCooldownTimer <= 0.0) {
+        const isStalledNearWall = (
+            car.speed < 0.40 &&
+            targetSpeed > 0.5 &&
+            (sweptCenterMin < 0.85 || corridor.leftSideDist < 0.25 || corridor.rightSideDist < 0.25)
+        );
+        if (isStalledNearWall) {
+            stallAccumTimer += dtc;
+            if (stallAccumTimer > 0.35 && scrapeRecoveryTimer <= 0.0) {
+                scrapeRecoveryTimer = 0.45;
+                scrapeCooldownTimer = 1.60;
+                scrapeExitSlowTimer = 0.85;
+                scrapeRecoveryDir = (corridor.leftSideDist >= corridor.rightSideDist) ? 1 : -1;
+                stallAccumTimer = 0.0;
+            }
+        } else {
+            stallAccumTimer = Math.max(0.0, stallAccumTimer - dtc * 2.0);
+        }
+    }
+
+    let inScrapeRecovery = false;
+    if (scrapeRecoveryTimer > 0.0 && parkingPhase === 0) {
+        if (sweptCenterMin > 1.5 && corridor.leftSideDist > 0.35 && corridor.rightSideDist > 0.35) {
+            scrapeRecoveryTimer = 0.0;
+        } else {
+            scrapeRecoveryTimer -= dtc;
+            inScrapeRecovery = true;
+            targetSpeed = -1.25;
+            targetSteer = (scrapeRecoveryDir > 0) ? -0.36 : 0.36;
+            corridorStatus = `SAF SENSÖR KURTARMA (${scrapeRecoveryTimer.toFixed(2)}s)`;
+        }
+    }
+
+    // 7. Sensör Kapılı Kapalı Döngü Paralel Park
+    if (parkingPhase > 0) {
+        const parkRes = stepClosedLoopParallelPark(dtc, lidarData, sweptCenterMin);
+        targetSpeed = parkRes.targetSpeed;
+        targetSteer = parkRes.targetSteer;
+        corridorStatus = parkRes.corridorStatus;
+    }
+
+    // 8. Kavisli TTC Acil Fren & Net Gaz/Fren Ayrımı
+    const vRef = Math.max(0.1, Math.abs(car.speed));
+    const ttc = sweptCenterMin / vRef;
+    const emergencyBrake = (parkingPhase === 0 && !inScrapeRecovery) && (
+        (ttc < TUNING.ttcThreshold && car.speed > 0.6 && sweptCenterMin < 0.65) ||
+        (sweptCenterMin < 0.42 && car.speed > 0.9)
+    );
+    if (isStoppedForSign) {
+        targetSpeed = 0.0;
+        corridorStatus = `SAF SENSÖR DURUŞU (${stopTimer.toFixed(1)}s)`;
+    }
+
+    let brakeCmd = 0.0;
+    let throttleCmd = 0.0;
+    if (emergencyBrake || isStoppedForSign || (parkingPhase === 4)) {
+        brakeCmd = 1.0;
+        throttleCmd = 0.0;
+        targetSpeed = 0.0;
+    } else if (!inScrapeRecovery && parkingPhase === 0 && targetSpeed < car.speed - 0.85) {
+        brakeCmd = Math.min(0.65, (car.speed - targetSpeed) * 0.25);
+        throttleCmd = 0.0;
+    } else if (targetSpeed > 0.05) {
+        throttleCmd = Math.min(1.0, Math.max(0.15, targetSpeed / Math.max(1.0, TUNING.maxSpeedLimit)));
+        brakeCmd = 0.0;
+    }
+
+    const mBadge = document.getElementById('active-mission-badge');
+    if (mBadge) {
+        if (parkingPhase > 0) mBadge.innerText = "GÖREV: OTONOM PARK";
+        else if (isStoppedForSign) mBadge.innerText = "GÖREV: DUR BEKLEME";
+        else if (activeSpeedLimit !== null) mBadge.innerText = "GÖREV: HIZ LİMİTİ 20";
+        else if (car.isDrifting) mBadge.innerText = "GÖREV: SAF SENSÖR (DRIFT!)";
+        else mBadge.innerText = "GÖREV: SAF SENSÖR";
+    }
+
+    return {
+        targetSteer,
+        targetSpeed,
+        throttleCmd,
+        brakeCmd,
+        emergencyBrake,
+        isStoppedForSign,
+        ttc,
+        minFrontDist: sweptCenterMin,
+        minObsAngleDecideg: 0,
+        latErr: 0,
+        dCl: 0,
+        isOnTrack: true,
+        laneOffset: 0,
+        corridorStatus,
+        sectorMask: corridor.sectorMask,
+        sectorMinDist: corridor.sectorMinDist,
+        sectorAvgDist: corridor.sectorAvgDist,
+        bestSector: corridor.bestSector,
+        lookaheadWp: null,
         dLeft: corridor.leftSideDist,
         dRight: corridor.rightSideDist
     };
@@ -3513,6 +3836,8 @@ function computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt = 1/60
             sMax.oninput = () => {
                 TUNING.maxSpeedLimit = parseFloat(sMax.value);
                 document.getElementById('val-maxspeed').innerText = TUNING.maxSpeedLimit.toFixed(1) + ' m/s';
+                recomputeTrackDynamics();
+                computeRacingLine();
             };
             sTtc.oninput = () => {
                 TUNING.ttcThreshold = parseFloat(sTtc.value);
@@ -3526,6 +3851,8 @@ function computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt = 1/60
                 TUNING.tireGrip = parseFloat(sGrip.value);
                 let label = TUNING.tireGrip >= 0.85 ? ' (Kuru Asfalt)' : (TUNING.tireGrip >= 0.55 ? ' (Islak Zemin)' : ' (Buz / Drift)');
                 document.getElementById('val-grip').innerText = TUNING.tireGrip.toFixed(2) + label;
+                recomputeTrackDynamics();
+                computeRacingLine();
             };
 
             document.getElementById('btn-reset-tuning').onclick = () => {
@@ -3692,13 +4019,27 @@ function computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt = 1/60
         }
         pollInitialGPUStatus();
 
+        function isPureSensorMode() {
+            const chk = document.getElementById('chk-pure-sensor');
+            return chk ? !!chk.checked : true;
+        }
+        const chkPureSensorEl = document.getElementById('chk-pure-sensor');
+        if (chkPureSensorEl) {
+            chkPureSensorEl.addEventListener('change', (e) => {
+                filteredSteer = 0.0;
+                smoothedFtgBlend = 0.0;
+                e.target.blur();
+            });
+        }
+
         async function dispatchRTXGPUInference(detections) {
             if (gpuInferBusy) return;
             gpuInferBusy = true;
             try {
                 offscreenCombineCtx.drawImage(cameraCanvas, 0, 0, 640, 640);
                 const dataUrl = offscreenCombineCanvas.toDataURL('image/jpeg', 0.75);
-                const gt_boxes = detections.map((d, idx) => {
+                const pureSensor = isPureSensorMode();
+                const gt_boxes = pureSensor ? [] : (Array.isArray(detections) ? detections : []).map((d, idx) => {
                     const box = extractDetectionBox(d);
                     return {
                         x1: Math.round(box.x1),
@@ -3713,7 +4054,11 @@ function computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt = 1/60
                 const res = await fetch('/api/gpu_yolo_infer', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ image: dataUrl, gt_boxes })
+                    body: JSON.stringify({
+                        image: dataUrl,
+                        gt_boxes: pureSensor ? [] : gt_boxes,
+                        pure_onnx: pureSensor
+                    })
                 });
                 const out = await res.json();
                 updateGPUBadges(out);
@@ -3726,9 +4071,11 @@ function computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt = 1/60
                         const clsId = Number.isFinite(Number(d.cls)) ? Number(d.cls) : 0;
                         const conf = Number.isFinite(Number(d.conf)) ? Number(d.conf) : 0.0;
                         const fused = fuseBoxWithLidar(x1, y1, x2, y2, latestLidarSnapshot);
+                        const signSubType = d.signSubType || (clsId === 6 ? 'park' : (clsId === 4 ? 'stop' : (clsId === 14 ? 'light_red' : null)));
                         return {
                             clsId,
                             clsName: TARGET_CLASSES[clsId] || `cls_${clsId}`,
+                            signSubType,
                             conf,
                             distM: fused.distM,
                             thetaDeg: fused.thetaDeg,
@@ -4026,6 +4373,8 @@ function computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt = 1/60
                     sMax.oninput();
                 } else {
                     TUNING.maxSpeedLimit = Number(prof.max_speed_mps);
+                    recomputeTrackDynamics();
+                    computeRacingLine();
                 }
             }
             if (resetScore) resetRefereeState();
@@ -4443,6 +4792,7 @@ function computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt = 1/60
             N_CL = CENTERLINE.length;
             BOUNDARIES = buildBoundaryWalls(CENTERLINE, ROAD_WIDTH_M);
             computeNormals();
+            recomputeTrackDynamics();
             computeRacingLine();
 
             // 1. Asfalt şerit mesh güncelle
@@ -4690,16 +5040,22 @@ function computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt = 1/60
             let lidarData = scanLiDAR(car.x, car.y, car.heading, BOUNDARIES.wallSegments, OBSTACLES);
             latestLidarSnapshot = lidarData;
 
-            // 4. Kamera + LiDAR Açısal Füzyon Tespiti
+            // 4. Kamera + LiDAR Açısal Füzyon Tespiti (Saf Sensör Modunda Sadece GPU ONNX)
             let carPosThreePre = worldToThree(car.x, car.y);
             let fwdX = Math.cos(car.heading);
             let fwdZ = -Math.sin(car.heading);
             bumperCam.position.set(carPosThreePre.x + fwdX * 0.24, 0.15, carPosThreePre.z + fwdZ * 0.24);
             bumperCam.lookAt(carPosThreePre.x + fwdX * 6.0, 0.08, carPosThreePre.z + fwdZ * 6.0);
-            let detections = computeVisualDetections(car, lidarData);
+            const pureSensor = isPureSensorMode();
+            const nowMs = performance.now();
+            const hasFreshGpuDets = latestGpuDetectionsTime > 0 && (nowMs - latestGpuDetectionsTime) < 650;
+            const freshGpuDets = hasFreshGpuDets ? latestGpuDetections : [];
+            let detections = (!pureSensor || isRecordingDataset) ? computeVisualDetections(car, lidarData) : [];
 
-            // 5. Otonom Kontrolcü (16 Sektör Koridor + FTG Disparity/Safety Bubble + Dur-Kalk + Paralel Park)
-            let telemetry = computeTrackAwareControl(car, lidarData, OBSTACLES, detections, dt);
+            // 5. Otonom Kontrolcü (Saf Sensör Yarışma Modu vs Pist Farkında Karşılaştırma Modu)
+            let telemetry = pureSensor
+                ? computePureSensorControl(car, lidarData, freshGpuDets, dt)
+                : computeTrackAwareControl(car, lidarData, OBSTACLES, detections, dt);
             if (isAutonomous) {
                 car.targetSteer = telemetry.targetSteer;
                 car.brakeCmd = telemetry.brakeCmd || 0.0;
@@ -4799,6 +5155,7 @@ function computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt = 1/60
 
             lidarPuck.rotation.y += 18.0 * dt;
 
+            targetRingMesh.visible = Boolean(telemetry.lookaheadWp);
             if (telemetry.lookaheadWp) {
                 targetRingMesh.position.copy(worldToThree(telemetry.lookaheadWp[0], telemetry.lookaheadWp[1], 0.03));
             }
@@ -4822,19 +5179,22 @@ function computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt = 1/60
             bumperCam.position.set(carPosThree.x + fwdX * 0.24, 0.15, carPosThree.z + fwdZ * 0.24);
             bumperCam.lookAt(carPosThree.x + fwdX * 6.0, 0.08, carPosThree.z + fwdZ * 6.0);
 
+            const nowSec = nowMs / 1000.0;
             if (layoutMode === 'split') {
                 bumperRenderer.render(scene, bumperCam);
-                const nowMs = performance.now();
-                const hasFreshGpuDets = latestGpuDetections.length > 0 && (nowMs - latestGpuDetectionsTime) < 650;
-                const overlayDets = hasFreshGpuDets ? latestGpuDetections : detections;
-                const overlaySource = hasFreshGpuDets ? 'GPU ONNX' : 'GT SIM';
-                renderYOLOBoundingBoxes(overlayDets, overlaySource);
+                if (pureSensor) {
+                    renderYOLOBoundingBoxes(freshGpuDets, 'GPU ONNX');
+                } else {
+                    const hasNonEmptyGpu = latestGpuDetections.length > 0 && hasFreshGpuDets;
+                    const overlayDets = hasNonEmptyGpu ? latestGpuDetections : detections;
+                    const overlaySource = hasNonEmptyGpu ? 'GPU ONNX' : 'GT SIM';
+                    renderYOLOBoundingBoxes(overlayDets, overlaySource);
+                }
 
-                let nowSec = nowMs / 1000.0;
                 // Her 90 ms'de bir 640x640 kamera karesini RTX 4060 GPU (best_detector.onnx CUDAExecutionProvider) üzerinde koştur
                 if ((nowSec - lastGpuInferTime) > 0.09) {
                     lastGpuInferTime = nowSec;
-                    dispatchRTXGPUInference(detections);
+                    dispatchRTXGPUInference(pureSensor ? [] : detections);
                 }
 
                 // Otomatik YOLO Veri Seti Kaydı Aktifse (Her 0.35 saniyede bir etiketli kare kaydet)
@@ -4842,6 +5202,10 @@ function computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt = 1/60
                     lastDatasetSnapTime = nowSec;
                     captureAndSaveYOLOFrame(detections);
                 }
+            } else if (pureSensor && (nowSec - lastGpuInferTime) > 0.09) {
+                bumperRenderer.render(scene, bumperCam);
+                lastGpuInferTime = nowSec;
+                dispatchRTXGPUInference([]);
             }
 
             // 9.5 SAĞ PANEL: SEÇİLİ 3D KAMERA İLE RENDER ET

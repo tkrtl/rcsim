@@ -283,7 +283,7 @@ def test_web_index_steering_stability_guards():
 
     # 1. Cyclic OPT_OFFSETS smoothing loop before computeRacingLine()
     smooth_match = re.search(
-        r"const\s+OPT_OFFSETS\s*=\s*new\s+Float32Array\([\s\S]*?"
+        r"(?:const|let)\s+OPT_OFFSETS\s*=\s*new\s+Float32Array\([\s\S]*?"
         r"for\s*\(\s*let\s+pass\s*=\s*0[\s\S]*?"
         r"\(i\s*-\s*1\s*\+\s*nOff\)\s*%\s*nOff[\s\S]*?"
         r"\(i\s*\+\s*1\)\s*%\s*nOff[\s\S]*?"
