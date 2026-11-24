@@ -25,4 +25,5 @@ f1tenth_gym_maps/
 
 # Yerel araç durumu
 .opencode/
+.launcher_state.json
 

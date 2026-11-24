@@ -27,6 +27,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 LAUNCH_TARGETS: Dict[str, str] = {
+    "launcher": "launcher_gui.py",
     "gui": "main.py",
     "web": "run_web.py",
     "donkey": "donkey_online_client.py",

@@ -33,6 +33,12 @@ shift
 goto :collect_args
 
 :dispatch
+if /I "%CMD%"=="launcher" (
+    "%VENV_PYTHON%" "%PROJECT_ROOT%\launcher_gui.py"%EXTRA_ARGS%
+    set "RC=%ERRORLEVEL%"
+    popd >nul
+    exit /b %RC%
+)
 if /I "%CMD%"=="gui" (
     "%VENV_PYTHON%" "%PROJECT_ROOT%\main.py"%EXTRA_ARGS%
     set "RC=%ERRORLEVEL%"
@@ -92,6 +98,7 @@ echo  Kullanim / Usage:
 echo    run_windows.bat ^<komut^> [ek argumanlar]
 echo.
 echo  Komutlar / Commands:
+echo    launcher      -^> Grafik Start Launcher menusu (tum simulator ve testler)
 echo    gui           -^> Pygame canli yarisma ^& sensor fuzyonu arayuzu (main.py)
 echo    web           -^> Tarayici tabanli 3B Web kontrol paneli (run_web.py)
 echo    install-sims  -^> Resmi Unity/Gym yarisma simulatorlerini kur

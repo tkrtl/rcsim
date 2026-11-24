@@ -20,6 +20,7 @@ function Show-Usage {
     Write-Host "   .\run_windows.ps1 <komut> [ek argumanlar]"
     Write-Host ""
     Write-Host " Komutlar / Commands:"
+    Write-Host "   launcher      -> Grafik Start Launcher menusu (tum simulator ve testler)"
     Write-Host "   gui           -> Pygame canli yarisma & sensor fuzyonu arayuzu (main.py)"
     Write-Host "   web           -> Tarayici tabanli 3B Web kontrol paneli (run_web.py)"
     Write-Host "   install-sims  -> Resmi Unity/Gym yarisma simulatorlerini kur (DonkeySimWin, AutoDRIVE, F1TENTH)"
@@ -58,6 +59,10 @@ if (-not (Test-Path $VenvPython)) {
 
 $cmdLower = $Command.ToLowerInvariant()
 switch ($cmdLower) {
+    "launcher" {
+        & $VenvPython (Join-Path $ProjectRoot "launcher_gui.py") @ExtraArgs
+        exit $LASTEXITCODE
+    }
     "gui" {
         & $VenvPython (Join-Path $ProjectRoot "main.py") @ExtraArgs
         exit $LASTEXITCODE
