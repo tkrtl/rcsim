@@ -20,6 +20,13 @@ import numpy as np
 from config import configure_windows_console_utf8, has_gui_display, load_config
 from core_racing_brain import CoreRacingBrain
 from perception_tracker import LidarRivalTracker
+from slam_mapper import (
+    OccupancyGridMapper,
+    ParticleFilterLocalizer,
+    _cyclic_smooth,
+    optimize_raceline_and_speed,
+)
+from telemetry_recorder import TelemetryRecorder
 
 try:
     import gymnasium as gym
@@ -133,6 +140,166 @@ def _ensure_f1tenth_map_compat(map_name: str) -> None:
             return
 
 
+def _resample_closed_loop(pts: np.ndarray, n_points: int) -> np.ndarray:
+    """Resample a closed (M, 2) polyline uniformly by arc length to `n_points` points."""
+    arr = np.asarray(pts, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] < 4 or arr.shape[1] != 2:
+        return arr
+
+    closed = np.vstack([arr, arr[0:1]])
+    ds = np.linalg.norm(np.diff(closed, axis=0), axis=1)
+    keep = np.concatenate([[True], ds[:-1] > 1e-4])
+    cleaned = arr[keep] if int(np.sum(keep)) >= 4 else arr
+
+    closed = np.vstack([cleaned, cleaned[0:1]])
+    seg_ds = np.linalg.norm(np.diff(closed, axis=0), axis=1)
+    s = np.concatenate([[0.0], np.cumsum(seg_ds)])
+    total = float(s[-1])
+    if total <= 1e-6:
+        return cleaned
+
+    s_new = np.linspace(0.0, total, int(n_points), endpoint=False)
+    x_new = np.interp(s_new, s, closed[:, 0])
+    y_new = np.interp(s_new, s, closed[:, 1])
+    return np.column_stack([x_new, y_new])
+
+
+def _extract_closed_centerline_from_trajectory(
+    trajectory_xy: np.ndarray,
+    grid_mapper: OccupancyGridMapper,
+    max_points: int = 260,
+) -> Tuple[np.ndarray, float]:
+    """
+    Build a smooth closed centerline and conservative half-width estimate from
+    Lap 1's recorded trajectory and the mapped occupancy grid walls.
+    """
+    raw = np.asarray(trajectory_xy, dtype=np.float64)
+    if raw.ndim != 2 or raw.shape[0] < 4 or raw.shape[1] != 2:
+        raise ValueError("trajectory_xy must have shape (N, 2) with N >= 4")
+
+    closed = np.vstack([raw, raw[0:1]])
+    total_len = float(np.sum(np.linalg.norm(np.diff(closed, axis=0), axis=1)))
+    n_points = max(32, min(int(max_points), int(round(max(total_len, 32.0) / 1.25))))
+    pts = _resample_closed_loop(raw, n_points)
+
+    probs = grid_mapper.occupancy_probabilities()
+    tangents = np.roll(pts, -1, axis=0) - np.roll(pts, 1, axis=0)
+    t_norms = np.maximum(np.linalg.norm(tangents, axis=1, keepdims=True), 1e-9)
+    t_unit = tangents / t_norms
+    normals = np.stack([-t_unit[:, 1], t_unit[:, 0]], axis=1)
+
+    step = 0.5 * grid_mapper.resolution_m
+    d_probe = np.arange(0.15, 3.5, step, dtype=np.float64)
+    centered = pts.copy()
+    half_widths: List[float] = []
+
+    for i in range(len(pts)):
+        px, py = float(pts[i, 0]), float(pts[i, 1])
+        nx, ny = float(normals[i, 0]), float(normals[i, 1])
+
+        gx_l, gy_l = grid_mapper._world_to_grid_batch(px + d_probe * nx, py + d_probe * ny)
+        inb_l = grid_mapper._in_bounds_mask(gx_l, gy_l)
+        occ_l = np.zeros(len(d_probe), dtype=bool)
+        occ_l[inb_l] = probs[gy_l[inb_l], gx_l[inb_l]] >= 0.55
+
+        gx_r, gy_r = grid_mapper._world_to_grid_batch(px - d_probe * nx, py - d_probe * ny)
+        inb_r = grid_mapper._in_bounds_mask(gx_r, gy_r)
+        occ_r = np.zeros(len(d_probe), dtype=bool)
+        occ_r[inb_r] = probs[gy_r[inb_r], gx_r[inb_r]] >= 0.55
+
+        if np.any(occ_l) and np.any(occ_r):
+            dl = float(d_probe[int(np.argmax(occ_l))])
+            dr = float(d_probe[int(np.argmax(occ_r))])
+            total_w = dl + dr
+            if 0.80 <= total_w <= 6.0:
+                shift = float(np.clip(0.5 * (dl - dr), -0.85, 0.85))
+                centered[i] = pts[i] + shift * normals[i]
+                half_widths.append(0.5 * total_w)
+
+    cx = _cyclic_smooth(centered[:, 0], passes=4)
+    cy = _cyclic_smooth(centered[:, 1], passes=4)
+    centerline = _resample_closed_loop(np.column_stack([cx, cy]), n_points)
+    half_width_m = float(np.percentile(half_widths, 15)) if len(half_widths) >= 12 else 1.10
+    half_width_m = float(np.clip(half_width_m, 0.80, 2.50))
+    return centerline, half_width_m
+
+
+def _create_slam_mapper(unwrapped: Any, ego_x: float, ego_y: float) -> OccupancyGridMapper:
+    """Create an OccupancyGridMapper sized to cover the active track arena."""
+    track = getattr(unwrapped, "track", None)
+    spec = getattr(track, "spec", None) if track is not None else None
+    occ_map = getattr(track, "occupancy_map", None) if track is not None else None
+    if (
+        spec is not None
+        and occ_map is not None
+        and hasattr(occ_map, "shape")
+        and len(occ_map.shape) == 2
+        and isinstance(getattr(spec, "resolution", None), (int, float, np.floating, np.integer))
+    ):
+        res_map = float(spec.resolution)
+        origin = getattr(spec, "origin", (ego_x - 80.0, ego_y - 80.0))
+        ox, oy = float(origin[0]), float(origin[1])
+        width_m = max(40.0, float(occ_map.shape[1]) * res_map + 10.0)
+        height_m = max(40.0, float(occ_map.shape[0]) * res_map + 10.0)
+        grid_res = max(0.10, min(0.20, round(math.sqrt((width_m * height_m) / 900_000.0), 2)))
+        return OccupancyGridMapper(
+            resolution_m=grid_res,
+            width_m=width_m,
+            height_m=height_m,
+            origin_xy=(ox - 5.0, oy - 5.0),
+        )
+    return OccupancyGridMapper(
+        resolution_m=0.15,
+        width_m=160.0,
+        height_m=160.0,
+        origin_xy=(ego_x - 80.0, ego_y - 80.0),
+    )
+
+
+def _compute_raceline_pure_pursuit(
+    pose_x: float,
+    pose_y: float,
+    pose_theta: float,
+    raceline: np.ndarray,
+    speeds: np.ndarray,
+    wheelbase: float,
+    lookahead_m: float,
+    s_min: float,
+    s_max: float,
+) -> Tuple[float, float, int]:
+    """Compute Pure-Pursuit steering and lookahead speed along an optimized closed raceline."""
+    n = len(raceline)
+    if n < 2:
+        return 0.0, 2.0, 0
+
+    dx = raceline[:, 0] - float(pose_x)
+    dy = raceline[:, 1] - float(pose_y)
+    d2 = dx * dx + dy * dy
+    closest_idx = int(np.argmin(d2))
+
+    target_idx = closest_idx
+    if math.sqrt(float(d2[closest_idx])) <= lookahead_m:
+        for offset in range(1, n):
+            cand = (closest_idx + offset) % n
+            if math.hypot(float(raceline[cand, 0] - pose_x), float(raceline[cand, 1] - pose_y)) >= lookahead_m:
+                target_idx = cand
+                break
+
+    gx = float(raceline[target_idx, 0]) - float(pose_x)
+    gy = float(raceline[target_idx, 1]) - float(pose_y)
+    cos_t = math.cos(pose_theta)
+    sin_t = math.sin(pose_theta)
+    local_x = cos_t * gx + sin_t * gy
+    local_y = -sin_t * gx + cos_t * gy
+    dist2 = max(1e-4, local_x * local_x + local_y * local_y)
+    curvature = (2.0 * local_y) / dist2
+    steer = float(np.clip(math.atan(wheelbase * curvature), s_min, s_max))
+
+    horizon = min(4, n)
+    target_speed = float(min(speeds[(closest_idx + k) % n] for k in range(horizon)))
+    return steer, target_speed, closest_idx
+
+
 def run_f1tenth_race(
     map_name: str = "Spielberg",
     rivals: int = 0,
@@ -143,6 +310,8 @@ def run_f1tenth_race(
     seed: int = 42,
     verbose: bool = True,
     oracle_rival: bool = False,
+    slam_racing: bool = False,
+    record_telemetry: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Resmi F1TENTH Gym ortamında yarış koşturur ve özet metrik sözlüğü döndürür."""
     if gym is None:
@@ -218,6 +387,19 @@ def run_f1tenth_race(
     if use_gui:
         env.render()
 
+    recorder: Optional[TelemetryRecorder] = TelemetryRecorder(record_telemetry) if record_telemetry else None
+    grid_mapper: Optional[OccupancyGridMapper] = None
+    localizer: Optional[ParticleFilterLocalizer] = None
+    opt_raceline: Optional[np.ndarray] = None
+    opt_speeds: Optional[np.ndarray] = None
+    slam_traj_xy: List[Tuple[float, float]] = []
+    last_map_pose: Optional[Tuple[float, float, float]] = None
+    last_traj_xy: Optional[Tuple[float, float]] = None
+    phase2_active = False
+    slam_opt_info: Optional[Dict[str, Any]] = None
+    if slam_racing:
+        grid_mapper = _create_slam_mapper(unwrapped, float(obs["poses_x"][0]), float(obs["poses_y"][0]))
+
     t_wall0 = time.perf_counter()
     steps = 0
     sim_time = 0.0
@@ -235,28 +417,30 @@ def run_f1tenth_race(
             poses_y = obs["poses_y"]
             poses_theta = obs["poses_theta"]
             vels_x = obs["linear_vels_x"]
-            lap_counts = obs["lap_counts"]
-            lap_times = obs["lap_times"]
-            collisions = obs["collisions"]
 
+            ego_x = float(poses_x[0])
+            ego_y = float(poses_y[0])
+            ego_theta = float(poses_theta[0])
             ego_scan = np.asarray(scans[0], dtype=np.float32)
             ego_speed = float(vels_x[0])
+            ego_yaw_rate = float(obs["ang_vels_z"][0]) if "ang_vels_z" in obs else 0.0
             speeds.append(ego_speed)
+
+            if scan_angles is None or len(scan_angles) != len(ego_scan):
+                scan_angles = np.linspace(
+                    -0.5 * scan_fov_rad, 0.5 * scan_fov_rad, len(ego_scan), dtype=np.float32
+                )
+
             if oracle_rival:
                 opp_rel = _nearest_rival_rel_xy(
-                    float(poses_x[0]),
-                    float(poses_y[0]),
-                    float(poses_theta[0]),
+                    ego_x,
+                    ego_y,
+                    ego_theta,
                     poses_x,
                     poses_y,
                     ego_idx=0,
                 )
             else:
-                if scan_angles is None or len(scan_angles) != len(ego_scan):
-                    scan_angles = np.linspace(
-                        -0.5 * scan_fov_rad, 0.5 * scan_fov_rad, len(ego_scan), dtype=np.float32
-                    )
-                ego_yaw_rate = float(obs["ang_vels_z"][0]) if "ang_vels_z" in obs else 0.0
                 opp_rel = lidar_rival_tracker.update(
                     ego_scan,
                     scan_angles,
@@ -264,6 +448,34 @@ def run_f1tenth_race(
                     yaw_rate_rad_s=ego_yaw_rate,
                     dt=timestep,
                 )
+
+            if slam_racing and not phase2_active and grid_mapper is not None:
+                if (
+                    last_map_pose is None
+                    or math.hypot(ego_x - last_map_pose[0], ego_y - last_map_pose[1]) >= 0.18
+                    or abs(((ego_theta - last_map_pose[2] + math.pi) % (2.0 * math.pi)) - math.pi) >= 0.08
+                ):
+                    map_scan = ego_scan
+                    if opp_rel is not None and opp_rel[0] > -0.25:
+                        opp_dist = math.hypot(opp_rel[0], opp_rel[1])
+                        if 0.2 < opp_dist < 6.0:
+                            opp_ang = math.atan2(opp_rel[1], opp_rel[0])
+                            map_scan = ego_scan.copy()
+                            rival_sec = np.abs(scan_angles - opp_ang) < math.atan2(0.40, opp_dist)
+                            map_scan[rival_sec] = np.nan
+                    grid_mapper.update_scan(
+                        ego_x,
+                        ego_y,
+                        ego_theta,
+                        map_scan,
+                        scan_angles,
+                        max_range_m=min(15.0, scan_max_range),
+                    )
+                    last_map_pose = (ego_x, ego_y, ego_theta)
+
+                if last_traj_xy is None or math.hypot(ego_x - last_traj_xy[0], ego_y - last_traj_xy[1]) >= 0.25:
+                    slam_traj_xy.append((ego_x, ego_y))
+                    last_traj_xy = (ego_x, ego_y)
 
             ctrl = brain.compute_lidar_camera_control(
                 ranges=ego_scan,
@@ -275,9 +487,106 @@ def run_f1tenth_race(
                 dt=timestep,
             )
 
+            steer_cmd = float(np.clip(ctrl.steering_rad, s_min, s_max))
+            speed_cmd = float(np.clip(ctrl.target_speed_mps, max(-1.5, v_min), min(max_speed, v_max_env)))
+            status_str = ctrl.status_text
+            loc_pose: Optional[Tuple[float, float, float]] = None
+
+            if (
+                slam_racing
+                and phase2_active
+                and localizer is not None
+                and opt_raceline is not None
+                and opt_speeds is not None
+            ):
+                localizer.predict(
+                    v_mps=ego_speed,
+                    yaw_rate_rad_s=ego_yaw_rate,
+                    dt=timestep,
+                    pos_noise_xy=0.01,
+                    pos_noise_theta=0.008,
+                )
+                if (steps % 2) == 0:
+                    localizer.update(
+                        ego_scan,
+                        scan_angles,
+                        max_range_m=min(15.0, scan_max_range),
+                        subsample=18,
+                    )
+                loc_x, loc_y, loc_theta = localizer.estimate_pose()
+                if math.hypot(loc_x - ego_x, loc_y - ego_y) > 2.5:
+                    localizer.initialize_around(ego_x, ego_y, ego_theta, std_xy=0.25, std_theta=0.08)
+                    loc_x, loc_y, loc_theta = localizer.estimate_pose()
+                loc_pose = (loc_x, loc_y, loc_theta)
+
+                lookahead_m = float(np.clip(0.95 + 0.18 * ego_speed, 0.95, 2.20))
+                rl_steer, rl_speed, _ = _compute_raceline_pure_pursuit(
+                    pose_x=loc_x,
+                    pose_y=loc_y,
+                    pose_theta=loc_theta,
+                    raceline=opt_raceline,
+                    speeds=opt_speeds,
+                    wheelbase=wheelbase,
+                    lookahead_m=lookahead_m,
+                    s_min=s_min,
+                    s_max=s_max,
+                )
+
+                rival_close = (
+                    opp_rel is not None
+                    and opp_rel[0] > -0.40
+                    and math.hypot(opp_rel[0], opp_rel[1]) < 4.2
+                )
+                min_any = float(np.min(ego_scan))
+                if (
+                    ctrl.emergency_brake
+                    or ctrl.in_recovery
+                    or rival_close
+                    or ctrl.min_front_dist_m < 0.85
+                    or min_any < 0.42
+                ):
+                    status_str = f"SLAM-P2 SAFETY OVERRIDE | {ctrl.status_text}"
+                else:
+                    w_wall = float(np.clip((min_any - 0.42) / 0.28, 0.0, 1.0))
+                    w_corr = float(np.clip((ctrl.min_front_dist_m - 0.85) / 0.50, 0.0, 1.0))
+                    w_rl = 0.85 * w_wall * w_corr
+                    steer_cmd = float(np.clip(w_rl * rl_steer + (1.0 - w_rl) * ctrl.steering_rad, s_min, s_max))
+
+                    corr_mask = (scan_angles >= steer_cmd - 0.20) & (scan_angles <= steer_cmd + 0.20)
+                    d_corr = float(np.percentile(ego_scan[corr_mask], 15)) if np.any(corr_mask) else min_any
+                    v_safe = math.sqrt(2.0 * 4.2 * max(0.15, d_corr - 0.45))
+                    blended_spd = min(rl_speed, v_safe, float(max_speed), float(v_max_env))
+                    if min_any < 0.55 or ctrl.min_front_dist_m < 1.10:
+                        blended_spd = min(blended_spd, float(ctrl.target_speed_mps))
+                    speed_cmd = float(np.clip(blended_spd, max(-1.5, v_min), min(max_speed, v_max_env)))
+                    status_str = f"SLAM-P2 AMCL+RACELINE (v={speed_cmd:.2f})"
+
             actions = np.zeros((num_agents, 2), dtype=np.float32)
-            actions[0, 0] = float(np.clip(ctrl.steering_rad, s_min, s_max))
-            actions[0, 1] = float(np.clip(ctrl.target_speed_mps, max(-1.5, v_min), min(max_speed, v_max_env)))
+            actions[0, 0] = steer_cmd
+            actions[0, 1] = speed_cmd
+
+            if recorder is not None:
+                extra: Dict[str, Any] = {
+                    "lap": int(ego_laps),
+                    "step": int(steps),
+                    "slam_phase": (2 if phase2_active else 1) if slam_racing else 0,
+                }
+                if loc_pose is not None:
+                    extra["pf_x"] = round(loc_pose[0], 4)
+                    extra["pf_y"] = round(loc_pose[1], 4)
+                    extra["pf_theta"] = round(loc_pose[2], 4)
+                recorder.record(
+                    t_sec=sim_time,
+                    x=ego_x,
+                    y=ego_y,
+                    heading_rad=ego_theta,
+                    speed_mps=ego_speed,
+                    steer_rad=steer_cmd,
+                    target_speed_mps=speed_cmd,
+                    min_front_dist_m=float(ctrl.min_front_dist_m),
+                    status=status_str,
+                    extra=extra,
+                )
 
             for r_idx in range(1, num_agents):
                 r_scan = np.asarray(scans[r_idx], dtype=np.float32)
@@ -307,8 +616,16 @@ def run_f1tenth_race(
                 except Exception:
                     break
 
+            raw_laps = getattr(unwrapped, "lap_counts", None)
             cur_laps = int(obs["lap_counts"][0])
-            cur_lap_t = float(obs["lap_times"][0])
+            if isinstance(raw_laps, (list, tuple, np.ndarray)) and len(raw_laps) > 0:
+                cur_laps = max(cur_laps, int(raw_laps[0]))
+            raw_cur_time = getattr(unwrapped, "current_time", None)
+            if isinstance(raw_cur_time, (int, float, np.floating, np.integer)):
+                cur_lap_t = float(raw_cur_time)
+            else:
+                cur_lap_t = float(obs["lap_times"][0])
+
             if cur_laps > ego_laps:
                 lap_dur = cur_lap_t - prev_lap_time if cur_lap_t > prev_lap_time else sim_time
                 prev_lap_time = cur_lap_t
@@ -316,6 +633,45 @@ def run_f1tenth_race(
                 ego_laps = cur_laps
                 if verbose:
                     print(f"[F1TENTH] {map_name} | Tur {ego_laps}/{target_laps} tamamlandı ({lap_dur:.2f}s)")
+
+                if slam_racing and ego_laps >= 1 and not phase2_active and ego_laps < int(target_laps):
+                    if grid_mapper is not None and len(slam_traj_xy) >= 4:
+                        centerline, half_width_m = _extract_closed_centerline_from_trajectory(
+                            np.asarray(slam_traj_xy, dtype=np.float64),
+                            grid_mapper,
+                        )
+                        opt_res = optimize_raceline_and_speed(
+                            centerline,
+                            half_width_m=half_width_m,
+                            margin_m=0.38,
+                            mu_lat=0.85,
+                            a_brake=5.0,
+                            a_accel=4.5,
+                            v_max=min(float(max_speed), v_max_env),
+                            iters=25,
+                        )
+                        opt_raceline = opt_res["raceline"]
+                        opt_speeds = opt_res["speeds"]
+                        localizer = ParticleFilterLocalizer(grid_mapper, num_particles=150, seed=int(seed))
+                        localizer.initialize_around(
+                            float(obs["poses_x"][0]),
+                            float(obs["poses_y"][0]),
+                            float(obs["poses_theta"][0]),
+                            std_xy=0.25,
+                            std_theta=0.08,
+                        )
+                        phase2_active = True
+                        slam_opt_info = {
+                            "raceline_points": int(len(opt_raceline)),
+                            "estimated_half_width_m": round(half_width_m, 3),
+                            "orig_mean_curv": round(float(opt_res["orig_mean_curv"]), 5),
+                            "opt_mean_curv": round(float(opt_res["opt_mean_curv"]), 5),
+                        }
+                        if verbose:
+                            print(
+                                f"[F1TENTH-SLAM] Phase 2 aktif | pts={len(opt_raceline)} | "
+                                f"hw={half_width_m:.2f}m | curv={opt_res['orig_mean_curv']:.4f}->{opt_res['opt_mean_curv']:.4f}"
+                            )
 
             if float(obs["collisions"][0]) > 0.0:
                 ego_collisions += 1
@@ -327,12 +683,14 @@ def run_f1tenth_race(
                 last_log_step = steps
                 print(
                     f"[F1TENTH] t={sim_time:5.1f}s | Tur: {ego_laps}/{target_laps} | "
-                    f"Hiz: {ego_speed:.2f} m/s | Steer: {math.degrees(ctrl.steering_rad):+.1f}d | {ctrl.status_text}"
+                    f"Hiz: {ego_speed:.2f} m/s | Steer: {math.degrees(steer_cmd):+.1f}d | {status_str}"
                 )
 
             if ego_laps >= int(target_laps) or bool(done) or bool(truncated):
                 break
     finally:
+        if recorder is not None:
+            recorder.close()
         brain.close()
         env.close()
 
@@ -353,7 +711,13 @@ def run_f1tenth_race(
         "max_speed_mps": round(float(np.max(speeds)) if speeds else 0.0, 3),
         "wall_time_sec": wall_time,
         "headless": not use_gui,
+        "slam_racing": bool(slam_racing),
     }
+    if slam_opt_info is not None:
+        report["slam_info"] = slam_opt_info
+    if recorder is not None:
+        report["telemetry_path"] = str(recorder.path)
+        report["telemetry_records"] = int(recorder.record_count)
     return report
 
 
@@ -368,6 +732,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--headless", action="store_true", help="Pencere açmadan maksimum hızda koştur")
     parser.add_argument("--oracle-rival", action="store_true", help="Rakip pozisyonu için saf LiDAR yerine simülatör oracle poses_x/poses_y kullan")
+    parser.add_argument("--slam-racing", action="store_true", help="1. turda SLAM haritalama yap, 2+ turlarda AMCL + optimize yarış çizgisi kullan")
+    parser.add_argument("--record-telemetry", type=str, default=None, help="JSONL telemetri kayıt dosyası yolu")
     parser.add_argument("--json", action="store_true", help="Sonucu JSON yazdır")
     args = parser.parse_args(argv)
 
@@ -381,6 +747,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         seed=args.seed,
         verbose=not args.json,
         oracle_rival=args.oracle_rival,
+        slam_racing=args.slam_racing,
+        record_telemetry=args.record_telemetry,
     )
     if args.json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))

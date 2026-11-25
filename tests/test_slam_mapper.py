@@ -1,9 +1,13 @@
 import math
 import time
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+import f1tenth_gym_runner
+from telemetry_recorder import load_telemetry_log, summarize_telemetry_log
 from track_and_physics import AckermannVehicle, LiDAR2D, RaceTrack
 from slam_mapper import (
     OccupancyGridMapper,
@@ -320,3 +324,405 @@ def test_optimize_raceline_edge_cases():
 
     with pytest.raises(ValueError):
         optimize_raceline_and_speed(np.zeros((2, 2)))
+
+
+def test_occupancy_grid_version_increments_on_mutation():
+    mapper = OccupancyGridMapper(resolution_m=0.10, width_m=20.0, height_m=20.0, origin_xy=(-5.0, -5.0))
+    assert mapper._version == 0
+    assert mapper.version == 0
+
+    # Empty or all-NaN scans must not mutate map or advance version
+    mapper.update_scan(0.0, 0.0, 0.0, np.array([], dtype=np.float32), np.array([], dtype=np.float64))
+    mapper.update_scan(0.0, 0.0, 0.0, np.array([np.nan], dtype=np.float32), np.array([0.0], dtype=np.float64))
+    assert mapper._version == 0
+    assert mapper.version == 0
+
+    angles = np.linspace(-math.pi / 4.0, math.pi / 4.0, 9)
+    ranges = np.full(9, 3.0, dtype=np.float32)
+    mapper.update_scan(0.0, 0.0, 0.0, ranges, angles, max_range_m=12.0)
+    assert mapper._version == 1
+    assert mapper.version == 1
+
+    mapper.update_scan(0.0, 0.0, 0.0, ranges, angles, max_range_m=12.0)
+    assert mapper._version == 2
+    assert mapper.version == 2
+
+    mapper.reset()
+    assert mapper._version == 3
+    assert mapper.version == 3
+    assert np.allclose(mapper.log_odds, 0.0)
+    assert not np.any(mapper.visited)
+
+
+def test_particle_filter_likelihood_cache_hit_miss_and_numerical_parity():
+    track = RaceTrack()
+    lidar = LiDAR2D()
+    mapper = _map_full_racetrack(track, lidar)
+
+    cl = track.cl_arr
+    start_idx = 30
+    x0, y0 = float(cl[start_idx, 0]), float(cl[start_idx, 1])
+    h0 = math.atan2(float(track.tangents[start_idx, 1]), float(track.tangents[start_idx, 0]))
+
+    pf_cached = ParticleFilterLocalizer(mapper, num_particles=150, seed=42)
+    pf_uncached = ParticleFilterLocalizer(mapper, num_particles=150, seed=42)
+    pf_cached.initialize_around(x0, y0, h0, std_xy=0.40, std_theta=0.15)
+    pf_uncached.initialize_around(x0, y0, h0, std_xy=0.40, std_theta=0.15)
+
+    build_calls = 0
+    orig_build = ParticleFilterLocalizer._build_likelihood_field
+
+    def _counting_build(probs):
+        nonlocal build_calls
+        build_calls += 1
+        return orig_build(probs)
+
+    pf_cached._build_likelihood_field = _counting_build
+
+    dt = 0.10
+    prev_x, prev_y, prev_h = x0, y0, h0
+    for step in range(1, 7):
+        idx = (start_idx + step * 2) % len(cl)
+        nx_p, ny_p = float(cl[idx, 0]), float(cl[idx, 1])
+        nh_p = math.atan2(float(track.tangents[idx, 1]), float(track.tangents[idx, 0]))
+        ds = math.hypot(nx_p - prev_x, ny_p - prev_y)
+        dh = (nh_p - prev_h + math.pi) % (2.0 * math.pi) - math.pi
+        prev_x, prev_y, prev_h = nx_p, ny_p, nh_p
+
+        pf_cached.predict(v_mps=ds / dt, yaw_rate_rad_s=dh / dt, dt=dt)
+        pf_uncached.predict(v_mps=ds / dt, yaw_rate_rad_s=dh / dt, dt=dt)
+        ranges, _, _ = lidar.scan(nx_p, ny_p, nh_p, track, [])
+
+        # Force fresh rebuild on reference localizer every step
+        pf_uncached._likelihood_cache_key = None
+        pf_cached.update(ranges, lidar.relative_angles, max_range_m=lidar.max_range, subsample=18)
+        pf_uncached.update(ranges, lidar.relative_angles, max_range_m=lidar.max_range, subsample=18)
+
+        assert np.array_equal(pf_cached.particles, pf_uncached.particles)
+        assert np.array_equal(pf_cached.weights, pf_uncached.weights)
+        assert pf_cached.estimate_pose() == pf_uncached.estimate_pose()
+
+    assert build_calls == 1
+    assert pf_cached._cache_misses == 1
+    assert pf_cached._cache_hits == 5
+
+    # Mutate map -> version advances -> cache miss and exact parity preserved
+    ranges_mut, _, _ = lidar.scan(prev_x, prev_y, prev_h, track, [])
+    ver_before = mapper.version
+    mapper.update_scan(prev_x, prev_y, prev_h, ranges_mut, lidar.relative_angles, max_range_m=lidar.max_range)
+    assert mapper.version == ver_before + 1
+
+    pf_uncached._likelihood_cache_key = None
+    pf_cached.update(ranges_mut, lidar.relative_angles, max_range_m=lidar.max_range, subsample=18)
+    pf_uncached.update(ranges_mut, lidar.relative_angles, max_range_m=lidar.max_range, subsample=18)
+
+    assert build_calls == 2
+    assert pf_cached._cache_misses == 2
+    assert np.array_equal(pf_cached.particles, pf_uncached.particles)
+    assert np.array_equal(pf_cached.weights, pf_uncached.weights)
+    assert pf_cached.estimate_pose() == pf_uncached.estimate_pose()
+
+
+def test_particle_filter_cached_update_latency_150_particles_1080_rays():
+    track = RaceTrack()
+    lidar = LiDAR2D()
+    mapper = _map_full_racetrack(track, lidar)
+
+    cl = track.cl_arr
+    x0, y0 = float(cl[30, 0]), float(cl[30, 1])
+    h0 = math.atan2(float(track.tangents[30, 1]), float(track.tangents[30, 0]))
+    ranges_base, _, _ = lidar.scan(x0, y0, h0, track, [])
+
+    angles_1080 = np.linspace(float(lidar.relative_angles[0]), float(lidar.relative_angles[-1]), 1080, dtype=np.float64)
+    ranges_1080 = np.interp(angles_1080, lidar.relative_angles, ranges_base)
+
+    pf = ParticleFilterLocalizer(mapper, num_particles=150, seed=42)
+    pf.initialize_around(x0, y0, h0, std_xy=0.30, std_theta=0.10)
+
+    # Warmup builds cached likelihood field once
+    pf.update(ranges_1080, angles_1080, max_range_m=lidar.max_range, subsample=18)
+    assert pf._cache_misses == 1
+
+    n_bench = 50
+    t0 = time.perf_counter()
+    for _ in range(n_bench):
+        pf.update(ranges_1080, angles_1080, max_range_m=lidar.max_range, subsample=18)
+    mean_ms = ((time.perf_counter() - t0) * 1000.0) / n_bench
+    assert pf._cache_hits == n_bench
+    assert mean_ms < 2.5, f"Cached ParticleFilterLocalizer.update() too slow: {mean_ms:.3f} ms"
+
+
+def test_f1tenth_runner_cli_parsing_slam_and_telemetry(monkeypatch, tmp_path: Path):
+    captured = {}
+
+    def _fake_run_f1tenth_race(**kwargs):
+        captured.update(kwargs)
+        return {
+            "ok": True,
+            "map": kwargs.get("map_name", "Spielberg"),
+            "rivals": kwargs.get("rivals", 0),
+            "target_laps": kwargs.get("target_laps", 2),
+            "laps_completed": kwargs.get("target_laps", 2),
+            "lap_times_sec": [58.0, 54.0],
+            "best_lap_sec": 54.0,
+            "collisions": 0,
+            "steps": 11200,
+            "sim_time_sec": 112.0,
+            "avg_speed_mps": 5.8,
+            "max_speed_mps": 6.5,
+            "wall_time_sec": 1.0,
+            "headless": True,
+            "slam_racing": bool(kwargs.get("slam_racing", False)),
+        }
+
+    monkeypatch.setattr(f1tenth_gym_runner, "run_f1tenth_race", _fake_run_f1tenth_race)
+
+    telem_out = str(tmp_path / "logs" / "f1tenth.jsonl")
+    rc = f1tenth_gym_runner.main(
+        [
+            "--map",
+            "Spielberg",
+            "--laps",
+            "2",
+            "--headless",
+            "--slam-racing",
+            "--record-telemetry",
+            telem_out,
+            "--json",
+        ]
+    )
+    assert rc == 0
+    assert captured["map_name"] == "Spielberg"
+    assert captured["target_laps"] == 2
+    assert captured["headless"] is True
+    assert captured["slam_racing"] is True
+    assert captured["record_telemetry"] == telem_out
+
+    captured.clear()
+    rc_default = f1tenth_gym_runner.main(["--headless", "--json"])
+    assert rc_default == 0
+    assert captured["slam_racing"] is False
+    assert captured["record_telemetry"] is None
+
+
+def test_extract_closed_centerline_and_raceline_from_trajectory():
+    track = RaceTrack()
+    lidar = LiDAR2D()
+    mapper = _map_full_racetrack(track, lidar)
+
+    cl = np.asarray(track.cl_arr, dtype=np.float64)
+    tangents = np.asarray(track.tangents, dtype=np.float64)
+    normals = np.stack([-tangents[:, 1], tangents[:, 0]], axis=1)
+    perturbed = cl + 0.22 * normals
+
+    extracted_cl, half_w = f1tenth_gym_runner._extract_closed_centerline_from_trajectory(
+        perturbed, mapper, max_points=120
+    )
+    assert extracted_cl.ndim == 2 and extracted_cl.shape[1] == 2
+    assert len(extracted_cl) >= 32
+    assert 0.80 <= half_w <= 2.50
+
+    opt = optimize_raceline_and_speed(
+        extracted_cl,
+        half_width_m=half_w,
+        margin_m=0.38,
+        mu_lat=0.85,
+        a_brake=5.0,
+        a_accel=4.5,
+        v_max=6.5,
+        iters=25,
+    )
+    assert float(opt["opt_mean_curv"]) < float(opt["orig_mean_curv"])
+    assert np.all(opt["speeds"] > 0.0)
+
+
+def test_f1tenth_runner_slam_racing_and_telemetry_integration(monkeypatch, tmp_path: Path):
+    fallback_mapper = f1tenth_gym_runner._create_slam_mapper(SimpleNamespace(track=None), 1.0, 2.0)
+    assert fallback_mapper.width_m == pytest.approx(160.0)
+    assert fallback_mapper.origin_xy == pytest.approx((-79.0, -78.0))
+
+    track = RaceTrack()
+    lidar = LiDAR2D()
+
+    class _FakeF1TenthEnv:
+        def __init__(self):
+            self.params = {
+                "s_min": -0.4189,
+                "s_max": 0.4189,
+                "v_min": -5.0,
+                "v_max": 10.0,
+                "lf": 0.15875,
+                "lr": 0.17145,
+            }
+            self.track = SimpleNamespace(
+                raceline=None,
+                centerline=None,
+                spec=SimpleNamespace(resolution=0.10, origin=(-2.0, -2.0)),
+                occupancy_map=np.empty((160, 320), dtype=np.uint8),
+            )
+            self.sim = SimpleNamespace(
+                agents=[
+                    SimpleNamespace(
+                        scan_simulator=SimpleNamespace(
+                            fov=float(lidar.fov_rad),
+                            max_range=float(lidar.max_range),
+                        )
+                    )
+                ]
+            )
+            self.unwrapped = self
+            self.lap_counts = [0]
+            self.lap_times = [0.0]
+            self.current_time = 0.0
+            self.car = None
+            self._prev_idx = 0
+            self._crossed_half = False
+            self.closed = False
+
+        def _make_obs(self):
+            ranges, _, _ = lidar.scan(self.car.x, self.car.y, self.car.heading, track, [])
+            return {
+                "scans": [ranges],
+                "poses_x": np.array([self.car.x], dtype=np.float32),
+                "poses_y": np.array([self.car.y], dtype=np.float32),
+                "poses_theta": np.array([self.car.heading], dtype=np.float32),
+                "linear_vels_x": np.array([self.car.speed], dtype=np.float32),
+                "ang_vels_z": np.array([self.car.yaw_rate_rps], dtype=np.float32),
+                "lap_counts": np.array(self.lap_counts, dtype=np.float32),
+                "lap_times": np.array(self.lap_times, dtype=np.float32),
+                "collisions": np.array([1.0 if self.car.collided else 0.0], dtype=np.float32),
+            }
+
+        def reset(self, seed=None):
+            x0, y0 = float(track.cl_arr[0, 0]), float(track.cl_arr[0, 1])
+            h0 = math.atan2(float(track.tangents[0, 1]), float(track.tangents[0, 0]))
+            self.car = AckermannVehicle(x=x0, y=y0, heading=h0)
+            self.lap_counts = [0]
+            self.lap_times = [0.0]
+            self.current_time = 0.0
+            self._prev_idx = 0
+            self._crossed_half = False
+            return self._make_obs(), {}
+
+        def step(self, actions):
+            dt = 0.01
+            self.car.target_steer = float(actions[0, 0])
+            self.car.target_speed = float(actions[0, 1])
+            self.car.update(dt, track=track)
+            self.current_time += dt
+
+            info = track.get_closest_centerline_info(
+                self.car.x, self.car.y, lookahead_m=1.5, car_heading=self.car.heading
+            )
+            idx = int(info["closest_idx"])
+            n_cl = len(track.cl_arr)
+            if idx > n_cl // 2:
+                self._crossed_half = True
+            if self._crossed_half and self._prev_idx > (n_cl * 3) // 4 and idx < n_cl // 4:
+                self.lap_counts[0] += 1
+                self.lap_times[0] = self.current_time
+                self._crossed_half = False
+            self._prev_idx = idx
+
+            obs = self._make_obs()
+            done = bool(self.car.collided or self.lap_counts[0] >= 2)
+            return obs, dt, done, False, {}
+
+        def close(self):
+            self.closed = True
+
+    fake_env = _FakeF1TenthEnv()
+    monkeypatch.setattr(f1tenth_gym_runner, "gym", SimpleNamespace(make=lambda *a, **kw: fake_env))
+    monkeypatch.setattr(f1tenth_gym_runner, "_ensure_f1tenth_map_compat", lambda *a, **kw: None)
+
+    telem_path = tmp_path / "slam_race_telemetry.jsonl"
+    report = f1tenth_gym_runner.run_f1tenth_race(
+        map_name="Spielberg",
+        rivals=0,
+        target_laps=2,
+        max_steps=4000,
+        max_speed=5.5,
+        headless=True,
+        seed=42,
+        verbose=False,
+        slam_racing=True,
+        record_telemetry=str(telem_path),
+    )
+
+    assert fake_env.closed is True
+    assert report["ok"] is True
+    assert report["slam_racing"] is True
+    assert report["laps_completed"] == 2
+    assert len(report["lap_times_sec"]) == 2
+    assert report["collisions"] == 0
+    assert "slam_info" in report
+    assert report["slam_info"]["opt_mean_curv"] < report["slam_info"]["orig_mean_curv"]
+    assert report["telemetry_records"] == report["steps"]
+    assert telem_path.exists()
+
+    records = load_telemetry_log(telem_path)
+    assert len(records) == report["steps"]
+    phases = {rec["extra"]["slam_phase"] for rec in records}
+    assert phases == {1, 2}
+    assert any("pf_x" in rec["extra"] and "pf_y" in rec["extra"] for rec in records if rec["extra"]["slam_phase"] == 2)
+    summary = summarize_telemetry_log(records)
+    assert summary["count"] == report["steps"]
+    assert summary["avg_speed_mps"] > 1.0
+
+
+def test_f1tenth_runner_closes_telemetry_recorder_on_error(monkeypatch, tmp_path: Path):
+    closed_flags = []
+    orig_cls = f1tenth_gym_runner.TelemetryRecorder
+
+    class _TrackedRecorder(orig_cls):
+        def close(self) -> None:
+            closed_flags.append(self._closed)
+            super().close()
+
+    class _ExplodingEnv:
+        def __init__(self):
+            self.params = {"s_min": -0.4189, "s_max": 0.4189, "v_min": -5.0, "v_max": 10.0}
+            self.track = None
+            self.sim = SimpleNamespace(
+                agents=[SimpleNamespace(scan_simulator=SimpleNamespace(fov=4.7, max_range=12.0))]
+            )
+            self.unwrapped = self
+            self.closed = False
+
+        def reset(self, seed=None):
+            return {
+                "scans": [np.full(270, 5.0, dtype=np.float32)],
+                "poses_x": np.array([0.0], dtype=np.float32),
+                "poses_y": np.array([0.0], dtype=np.float32),
+                "poses_theta": np.array([0.0], dtype=np.float32),
+                "linear_vels_x": np.array([1.0], dtype=np.float32),
+                "ang_vels_z": np.array([0.0], dtype=np.float32),
+                "lap_counts": np.array([0.0], dtype=np.float32),
+                "lap_times": np.array([0.0], dtype=np.float32),
+                "collisions": np.array([0.0], dtype=np.float32),
+            }, {}
+
+        def step(self, actions):
+            raise RuntimeError("injected step failure")
+
+        def close(self):
+            self.closed = True
+
+    fake_env = _ExplodingEnv()
+    monkeypatch.setattr(f1tenth_gym_runner, "TelemetryRecorder", _TrackedRecorder)
+    monkeypatch.setattr(f1tenth_gym_runner, "gym", SimpleNamespace(make=lambda *a, **kw: fake_env))
+    monkeypatch.setattr(f1tenth_gym_runner, "_ensure_f1tenth_map_compat", lambda *a, **kw: None)
+
+    telem_path = tmp_path / "err_telemetry.jsonl"
+    with pytest.raises(RuntimeError, match="injected step failure"):
+        f1tenth_gym_runner.run_f1tenth_race(
+            map_name="Spielberg",
+            target_laps=1,
+            headless=True,
+            verbose=False,
+            record_telemetry=str(telem_path),
+        )
+
+    assert fake_env.closed is True
+    assert closed_flags == [False]
+    assert len(load_telemetry_log(telem_path)) == 1

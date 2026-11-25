@@ -4,7 +4,7 @@ and Dynamic Minimum-Curvature Raceline & Speed Optimizer.
 """
 
 import math
-from typing import Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -122,6 +122,18 @@ class OccupancyGridMapper:
         self.ny = int(math.ceil(self.height_m / self.resolution_m - 1e-9))
         self.log_odds = np.zeros((self.ny, self.nx), dtype=np.float64)
         self.visited = np.zeros((self.ny, self.nx), dtype=bool)
+        self._version: int = 0
+
+    @property
+    def version(self) -> int:
+        """Monotonic mutation counter incremented whenever the grid map changes."""
+        return self._version
+
+    def reset(self) -> None:
+        """Clear occupancy log-odds and visited flags and advance the map version."""
+        self.log_odds.fill(0.0)
+        self.visited.fill(False)
+        self._version += 1
 
     def world_to_grid(self, x: float, y: float) -> Tuple[int, int]:
         """Convert world coordinates `(x, y)` in meters to grid indices `(gx, gy)`."""
@@ -201,16 +213,21 @@ class OccupancyGridMapper:
                 free_mask[gy_f[inb_f], gx_f[inb_f]] = True
 
         free_mask &= ~occ_mask
+        mutated = False
         if np.any(free_mask):
             self.log_odds[free_mask] = np.clip(
                 self.log_odds[free_mask] + self.l_free, self.l_min, self.l_max
             )
             self.visited[free_mask] = True
+            mutated = True
         if np.any(occ_mask):
             self.log_odds[occ_mask] = np.clip(
                 self.log_odds[occ_mask] + self.l_occ, self.l_min, self.l_max
             )
             self.visited[occ_mask] = True
+            mutated = True
+        if mutated:
+            self._version += 1
 
     def occupancy_probabilities(self) -> np.ndarray:
         """Return cell occupancy probabilities in `[0, 1]`."""
@@ -237,6 +254,11 @@ class ParticleFilterLocalizer:
         self.rng = np.random.default_rng(seed)
         self.particles = np.zeros((self.num_particles, 3), dtype=np.float64)
         self.weights = np.full(self.num_particles, 1.0 / self.num_particles, dtype=np.float64)
+        self._likelihood_cache_key: Optional[Tuple[Any, ...]] = None
+        self._cached_probs: Optional[np.ndarray] = None
+        self._cached_field: Optional[np.ndarray] = None
+        self._cache_hits: int = 0
+        self._cache_misses: int = 0
 
     def initialize_around(
         self,
@@ -298,6 +320,37 @@ class ParticleFilterLocalizer:
 
         return 0.40 * occ + 0.35 * dil + 0.25 * blurred
 
+    def _likelihood_cache_signature(self) -> Tuple[Any, ...]:
+        mapper = self.grid_mapper
+        version = getattr(mapper, "_version", getattr(mapper, "version", None))
+        return (
+            id(mapper),
+            version,
+            mapper.log_odds.shape,
+            mapper.resolution_m,
+            mapper.origin_xy,
+            mapper.l_min,
+            mapper.l_max,
+        )
+
+    def _get_cached_probs_and_field(self) -> Tuple[np.ndarray, np.ndarray]:
+        key = self._likelihood_cache_signature()
+        if (
+            self._likelihood_cache_key == key
+            and self._cached_probs is not None
+            and self._cached_field is not None
+        ):
+            self._cache_hits += 1
+            return self._cached_probs, self._cached_field
+
+        self._cache_misses += 1
+        probs = self.grid_mapper.occupancy_probabilities()
+        field = self._build_likelihood_field(probs)
+        self._likelihood_cache_key = key
+        self._cached_probs = probs
+        self._cached_field = field
+        return probs, field
+
     def _systematic_resample(self) -> None:
         """Perform low-variance systematic resampling and reset particle weights."""
         n = self.num_particles
@@ -340,8 +393,7 @@ class ParticleFilterLocalizer:
         r_sub = r_hits[::stride]
         a_sub = a_hits[::stride]
 
-        probs = self.grid_mapper.occupancy_probabilities()
-        field = self._build_likelihood_field(probs)
+        probs, field = self._get_cached_probs_and_field()
 
         world_angles = self.particles[:, 2:3] + a_sub[None, :]
         end_x = self.particles[:, 0:1] + r_sub[None, :] * np.cos(world_angles)
