@@ -35,6 +35,8 @@ from config import (
 from perception_tracker import (
     AsyncInferenceWorker,
     TemporalDetectionTracker,
+    _bbox_iou,
+    _classes_compatible,
     preload_nvidia_cuda_libs,
     resolve_stage2_classification,
     run_stage1_yolo_onnx,
@@ -82,6 +84,7 @@ class VisualDetection:
     theta_max: float  # Radyan
     theta_center: float
     est_dist_m: float = 10.0
+    lidar_confirmed: bool = True
 
 
 @dataclass
@@ -449,6 +452,7 @@ class CoreRacingBrain:
         hfov_deg: Optional[float] = None,
         async_inference: Optional[bool] = None,
         cfg: Optional[Dict[str, Any]] = None,
+        strict_sensor_only: Optional[bool] = None,
     ):
         cfg = load_config() if cfg is None else cfg
         model_cfg = cfg.get("models", {})
@@ -482,6 +486,9 @@ class CoreRacingBrain:
         )
         self.max_steer_rate_rad_s = math.radians(float(vehicle_cfg.get("max_steer_rate_dps", 160.0)))
         self.hfov_deg = hfov_deg
+        if strict_sensor_only is None:
+            strict_sensor_only = bool(control_cfg.get("strict_sensor_only", False))
+        self.strict_sensor_only = bool(strict_sensor_only)
 
         # Zaman içi tespit takibi (flicker önleme) ve asenkron çıkarım
         track_cfg = perc_cfg.get("tracking", {})
@@ -593,6 +600,25 @@ class CoreRacingBrain:
         stable = []
         for track in tracked:
             x1, y1, x2, y2 = track["bbox"]
+            t_box = [x1, y1, x2, y2]
+            t_cid = int(track["cls_id"])
+            lidar_confirmed = True
+            best_iou = -1.0
+            for d in detections:
+                if not _classes_compatible(t_cid, int(d.cls_id)):
+                    continue
+                iou = _bbox_iou(t_box, [d.x1, d.y1, d.x2, d.y2])
+                if iou > best_iou:
+                    best_iou = iou
+                    lidar_confirmed = bool(getattr(d, "lidar_confirmed", True))
+            if best_iou < self.detection_tracker.iou_threshold and self._last_tracked_detections:
+                for prev_d in self._last_tracked_detections:
+                    if not _classes_compatible(t_cid, int(prev_d.cls_id)):
+                        continue
+                    iou = _bbox_iou(t_box, [prev_d.x1, prev_d.y1, prev_d.x2, prev_d.y2])
+                    if iou > best_iou:
+                        best_iou = iou
+                        lidar_confirmed = bool(getattr(prev_d, "lidar_confirmed", True))
             theta_min = math.atan2(u_center - float(x2), fx)
             theta_max = math.atan2(u_center - float(x1), fx)
             if theta_min > theta_max:
@@ -604,12 +630,13 @@ class CoreRacingBrain:
                     x2=int(x2),
                     y2=int(y2),
                     conf=round(float(track["conf"]), 3),
-                    cls_id=int(track["cls_id"]),
+                    cls_id=t_cid,
                     cls_name=str(track["cls_name"]),
                     theta_min=theta_min,
                     theta_max=theta_max,
                     theta_center=0.5 * (theta_min + theta_max),
                     est_dist_m=round(float(track["dist_m"]), 2),
+                    lidar_confirmed=lidar_confirmed,
                 )
             )
         return stable
@@ -629,6 +656,14 @@ class CoreRacingBrain:
                 in_sector = (angles >= det.theta_min) & (angles <= det.theta_max)
                 if np.any(in_sector):
                     sec_vals = proc_ranges[in_sector]
+                    if det.cls_id in (0, 1, 2, 10):
+                        sec_all_min = float(np.min(sec_vals))
+                        if (vis_dist_m < 3.5 and sec_all_min > 7.5) or (
+                            not getattr(det, "lidar_confirmed", True) and sec_all_min > 7.5
+                        ):
+                            det.lidar_confirmed = False
+                        else:
+                            det.lidar_confirmed = True
                     sec_min = float(np.percentile(sec_vals, 20))
                     box_h_px = max(1, det.y2 - det.y1)
                     if det.cls_id >= 4 and vis_dist_m >= 2.6 and sec_min < 0.62 * vis_dist_m:
@@ -639,7 +674,7 @@ class CoreRacingBrain:
                         det.est_dist_m = round(sec_min, 2)
                     else:
                         det.est_dist_m = round(vis_dist_m, 2)
-            if det.cls_id in (0, 1) and det.est_dist_m < 4.5:
+            if getattr(det, "lidar_confirmed", True) and det.cls_id in (0, 1) and det.est_dist_m < 4.5:
                 dynamic_margin_scale = max(dynamic_margin_scale, 1.18)
         return dynamic_margin_scale
 
@@ -1058,26 +1093,33 @@ class CoreRacingBrain:
         front_center_mask = (angles >= -math.radians(11.0)) & (angles <= math.radians(11.0))
         d_front_center = float(np.percentile(proc_ranges[front_center_mask], 20)) if np.any(front_center_mask) else 6.0
         has_front_obstruction = (d_front_center < 3.2) or any(
-            d.cls_id == 0 and d.est_dist_m < 3.8 and abs(d.theta_center) < math.radians(18.0)
+            d.cls_id == 0
+            and getattr(d, "lidar_confirmed", True)
+            and d.est_dist_m < 3.8
+            and abs(d.theta_center) < math.radians(18.0)
             for d in detections
         )
         overtake_angle = 0.0
         overtake_active = False
         tail_target_speed: Optional[float] = None
-        two_lane_active = bool(track is not None and getattr(track, "is_two_lane", False) and vehicle is not None)
+        track_eff = None if self.strict_sensor_only else track
+        obstacles_eff = None if self.strict_sensor_only else obstacles
+        two_lane_active = (not self.strict_sensor_only) and bool(
+            track_eff is not None and getattr(track_eff, "is_two_lane", False) and vehicle is not None
+        )
         two_lane_cl = None
         two_lane_solid = False
         two_lane_has_blocker = False
 
         if two_lane_active:
-            two_lane_cl = track.get_closest_centerline_info(
+            two_lane_cl = track_eff.get_closest_centerline_info(
                 vehicle.x, vehicle.y, lookahead_m=1.8, car_heading=vehicle.heading
             )
             cl_i = int(two_lane_cl["closest_idx"])
-            dashed_m = getattr(track, "dashed_segments_mask", None)
+            dashed_m = getattr(track_eff, "dashed_segments_mask", None)
             two_lane_solid = bool(dashed_m is not None and 0 <= cl_i < len(dashed_m) and not bool(dashed_m[cl_i]))
             cos_h, sin_h = math.cos(float(vehicle.heading)), math.sin(float(vehicle.heading))
-            for obs in (obstacles or ()):
+            for obs in (obstacles_eff or ()):
                 cid_o = int(getattr(obs, "cls_id", -1))
                 if cid_o not in (0, 1, 2, 3):
                     continue
@@ -1094,7 +1136,7 @@ class CoreRacingBrain:
                         )
                         tail_target_speed = t_spd if tail_target_speed is None else min(tail_target_speed, t_spd)
                         has_front_obstruction = False
-            if obstacles is not None and not two_lane_has_blocker:
+            if obstacles_eff is not None and not two_lane_has_blocker:
                 has_front_obstruction = False
 
         # Yan Duvar Dengeleme ve Bariyer İtme Kuvveti (Map-Free Koridor Merkezleme)
@@ -1217,10 +1259,10 @@ class CoreRacingBrain:
         if two_lane_active and two_lane_cl is not None and (tail_target_speed is not None or (not overtake_active and not two_lane_has_blocker)):
             target_lat = -0.42
             lat_err_m = float(two_lane_cl["lateral_error"])
-            la_idx = int(two_lane_cl["lookahead_idx"]) % len(track.centerline)
-            la_cx, la_cy = track.centerline[la_idx]
-            la_tx = float(track.tangents[la_idx][0])
-            la_ty = float(track.tangents[la_idx][1])
+            la_idx = int(two_lane_cl["lookahead_idx"]) % len(track_eff.centerline)
+            la_cx, la_cy = track_eff.centerline[la_idx]
+            la_tx = float(track_eff.tangents[la_idx][0])
+            la_ty = float(track_eff.tangents[la_idx][1])
             la_norm = math.hypot(la_tx, la_ty) or 1.0
             la_tx /= la_norm
             la_ty /= la_norm
@@ -1243,7 +1285,7 @@ class CoreRacingBrain:
             raw_steer_rad = (1.0 - blend_w) * raw_steer_rad + blend_w * rl_steer
 
         # Pistte duba (traffic_cone) olmadığında Kuşbakışı BEV Beyaz Şerit Takipçisi desteği (ön engel yoksa)
-        cone_detected = any(d.cls_id == 2 for d in detections)
+        cone_detected = any(d.cls_id == 2 and getattr(d, "lidar_confirmed", True) for d in detections)
         if (
             not cone_detected
             and bev_res is not None
@@ -1711,12 +1753,14 @@ class CoreRacingBrain:
         lidar_ranges: Optional[List[float]] = None,
         hit_obstacle: str = "none",
         dt: Optional[float] = None,
+        use_cte_rescue: Optional[bool] = None,
     ) -> ControlOutput:
         """
         MOD 3 (DonkeyCar Virtual Race League / SDSandbox TCP 9091) için:
         - Harita / Waypoint OLMADAN, Saf Bilgisayarlı Görü (BEV IPM + HLS/Sobel) ve LiDAR ile tam otonom sürüş.
         - Çift Kademeli 12/14 Sınıf YOLO11 ve Semantik Tabela Durum Makinesi.
         """
+        use_cte = (not self.strict_sensor_only) if use_cte_rescue is None else bool(use_cte_rescue)
         wall_now = time.monotonic()
         if dt is None:
             dt = max(0.01, min(0.2, wall_now - self.last_step_ts))
@@ -1828,7 +1872,19 @@ class CoreRacingBrain:
             if self.stall_Accum_sec >= 1.2 or has_hit:
                 self.stall_Accum_sec = 0.0
                 self.recovery_remaining_sec = 1.0
-                self.recovery_steer_sign = 1.0 if cte >= 0 else -1.0
+                if use_cte:
+                    self.recovery_steer_sign = 1.0 if cte >= 0 else -1.0
+                elif has_lidar:
+                    left_m_rec = (l_angles >= math.radians(15.0)) & (l_angles <= math.radians(75.0))
+                    right_m_rec = (l_angles >= -math.radians(75.0)) & (l_angles <= -math.radians(15.0))
+                    l_open = float(np.mean(l_arr[left_m_rec])) if np.any(left_m_rec) else 1.0
+                    r_open = float(np.mean(l_arr[right_m_rec])) if np.any(right_m_rec) else 1.0
+                    if abs(l_open - r_open) > 0.15:
+                        self.recovery_steer_sign = -1.0 if l_open >= r_open else 1.0
+                    else:
+                        self.recovery_steer_sign = -1.0 if self._donkey_prev_vis_steer >= 0.0 else 1.0
+                else:
+                    self.recovery_steer_sign = -1.0 if self._donkey_prev_vis_steer >= 0.0 else 1.0
                 self.last_cmd_throttle = -0.45
                 rec_norm = round(0.65 * self.recovery_steer_sign, 4)
                 return ControlOutput(
@@ -1847,8 +1903,12 @@ class CoreRacingBrain:
         else:
             self.stall_Accum_sec = 0.0 if in_launch_grace else max(0.0, self.stall_Accum_sec - 1.5 * dt)
 
-        d_cte_dt = float(np.clip((float(cte) - float(self.prev_cte)) / max(0.02, float(dt)), -2.5, 2.5))
-        self.prev_cte = float(cte)
+        if use_cte:
+            d_cte_dt = float(np.clip((float(cte) - float(self.prev_cte)) / max(0.02, float(dt)), -2.5, 2.5))
+            self.prev_cte = float(cte)
+        else:
+            d_cte_dt = 0.0
+            self.prev_cte = 0.0
 
         if vis_conf > 0.5:
             self._donkey_prev_vis_steer = float(vis_steer)
@@ -1862,9 +1922,34 @@ class CoreRacingBrain:
         else:
             self._donkey_has_prev_vis = False
             self._donkey_vis_deriv_lpf = 0.0
-            base_steer = float(np.clip(-0.48 * float(np.clip(cte, -3.5, 3.5)) - 0.30 * d_cte_dt, -1.0, 1.0))
-            turn_severity = abs(base_steer) * 28.0
-            status_nav = "YEDEK CTE DENGELEME"
+            if use_cte:
+                base_steer = float(np.clip(-0.48 * float(np.clip(cte, -3.5, 3.5)) - 0.30 * d_cte_dt, -1.0, 1.0))
+                turn_severity = abs(base_steer) * 28.0
+                status_nav = "YEDEK CTE DENGELEME"
+            else:
+                decay_steer = float(self._donkey_prev_vis_steer) * 0.85
+                base_steer = float(np.clip(decay_steer, -1.0, 1.0))
+                if frame_bgr is not None and frame_bgr.size > 0:
+                    fh, fw = frame_bgr.shape[:2]
+                    roi = frame_bgr[fh // 2 :, :]
+                    if roi.size > 0:
+                        hsv_roi = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+                        rh, rs, rv = hsv_roi[:, :, 0], hsv_roi[:, :, 1], hsv_roi[:, :, 2]
+                        is_green_roi = (rh >= 35) & (rh <= 90) & (rs >= 52)
+                        asphalt_mask = (~is_green_roi) & (rv <= 140) & (rs <= 95)
+                        _ys_a, xs_a = np.where(asphalt_mask)
+                        min_px = max(20, int(0.02 * roi.shape[0] * roi.shape[1]))
+                        if len(xs_a) >= min_px:
+                            half_span = max(1.0, 0.5 * (fw - 1))
+                            cx_asphalt = float(np.mean(xs_a))
+                            road_lat_norm = float(
+                                np.clip((0.5 * (fw - 1) - cx_asphalt) / half_span, -1.0, 1.0)
+                            )
+                            asphalt_steer = float(np.clip(0.95 * road_lat_norm, -1.0, 1.0))
+                            base_steer = float(np.clip(0.65 * asphalt_steer + 0.35 * decay_steer, -1.0, 1.0))
+                self._donkey_prev_vis_steer = float(base_steer)
+                turn_severity = abs(base_steer) * 28.0
+                status_nav = "SAF GORU ASFALT KURTARMA"
 
         if not self._donkey_has_prev_step:
             self._donkey_turn_sev_lpf = turn_severity
@@ -1961,11 +2046,14 @@ class CoreRacingBrain:
             else:
                 lidar_weight = 0.0
 
-        cte_off = float(np.clip((abs(cte) - 2.6) / 1.0, 0.0, 1.0))
-        if cte_off > 0.0:
-            lidar_weight *= (1.0 - cte_off)
+        if use_cte:
+            cte_off = float(np.clip((abs(cte) - 2.6) / 1.0, 0.0, 1.0))
+            if cte_off > 0.0:
+                lidar_weight *= (1.0 - cte_off)
+        else:
+            cte_off = 0.0
 
-        if vis_conf > 0.5 and abs(cte) > 2.3 and ((not lidar_has_geometry) or cte_off > 0.0):
+        if use_cte and vis_conf > 0.5 and abs(cte) > 2.3 and ((not lidar_has_geometry) or cte_off > 0.0):
             cte_clamped = float(np.clip(cte, -2.8, 2.8))
             cte_pull = float(np.clip(-0.38 * cte_clamped - 0.42 * d_cte_dt, -1.0, 1.0))
             w_cte = min(0.92, (abs(cte) - 2.3) / 1.4)
@@ -1977,6 +2065,8 @@ class CoreRacingBrain:
         avoid_steer = 0.0
         min_est_dist = min_lidar_front
         for det in detections:
+            if has_lidar and det.cls_id in (0, 1, 2, 10) and not getattr(det, "lidar_confirmed", True):
+                continue
             if det.cls_id in (0, 1, 2, 3, 10):
                 min_est_dist = min(min_est_dist, det.est_dist_m)
             if det.cls_id in (0, 1, 2, 10) and det.est_dist_m < 4.5:
@@ -2006,7 +2096,7 @@ class CoreRacingBrain:
             donkey_steer = float(np.clip(cold_scale * raw_donkey_steer, -1.0, 1.0))
         else:
             urgency = float(np.clip((abs(raw_donkey_steer) - 0.35) / 0.35, 0.0, 1.0))
-            if (lidar_weight > 0.35) or (abs(cte) > 2.3):
+            if (lidar_weight > 0.35) or (use_cte and abs(cte) > 2.3):
                 urgency = 1.0
             tau_d = 0.085 - 0.040 * urgency
             alpha_d = 1.0 - math.exp(-dt_d / tau_d)

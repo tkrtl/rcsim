@@ -380,6 +380,8 @@ def build_launch_command(
         ]
         if bool(cfg.get("pure_onnx", False)):
             cmd.append("--pure-onnx")
+        if bool(cfg.get("strict_sensor_only", False)):
+            cmd.append("--strict-sensor-only")
         serial_port = _coerce_str(cfg.get("serial_port"), "")
         if serial_port:
             cmd.extend(["--serial-port", serial_port])
@@ -665,6 +667,7 @@ class LauncherApp:
             "realism": tk.StringVar(value=str(gui_s.get("realism", "realistic"))),
             "conf": tk.StringVar(value=str(gui_s.get("conf", "0.35"))),
             "pure_onnx": tk.BooleanVar(value=bool(gui_s.get("pure_onnx", False))),
+            "strict_sensor_only": tk.BooleanVar(value=bool(gui_s.get("strict_sensor_only", False))),
             "serial_port": tk.StringVar(value=str(gui_s.get("serial_port", ""))),
         }
 
@@ -1153,7 +1156,8 @@ class LauncherApp:
 
         flags_row = tk.Frame(frame, bg=BG_CARD)
         flags_row.grid(row=2, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 0))
-        self._add_checkbutton(flags_row, "Saf ONNX Çıkarım (--pure-onnx)", v["pure_onnx"]).pack(side="left")
+        self._add_checkbutton(flags_row, "Saf ONNX Çıkarım (--pure-onnx)", v["pure_onnx"]).pack(side="left", padx=(0, 18))
+        self._add_checkbutton(flags_row, "Saf Sensör Modu (--strict-sensor-only)", v["strict_sensor_only"]).pack(side="left")
         return frame
 
     def _build_tools_tab(self, parent: "tk.Frame") -> "tk.Frame":

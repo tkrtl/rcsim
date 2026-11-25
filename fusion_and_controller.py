@@ -882,7 +882,16 @@ class SensorFusionAndController:
       * sign_no_entry: Girilmez yönü kapatıp açık koridora yönel
     - ESP32 16-Bayt Binary UART Paketleyici
     """
-    def __init__(self, fx=None, cx=None, fov_deg=None, num_rays=None, serial_port=None, cfg=None):
+    def __init__(
+        self,
+        fx=None,
+        cx=None,
+        fov_deg=None,
+        num_rays=None,
+        serial_port=None,
+        cfg=None,
+        strict_sensor_only: Optional[bool] = None,
+    ):
         cfg = load_config() if cfg is None else cfg
         cam_cfg = cfg.get("camera", {})
         lidar_cfg = cfg.get("lidar", {})
@@ -902,6 +911,11 @@ class SensorFusionAndController:
         self.safety_margin = float(control_cfg.get("safety_margin_m", 0.08))
         self.disparity_thresh = float(control_cfg.get("disparity_thresh_m", 0.30))
         self.ttc_threshold = float(control_cfg.get("ttc_brake_sec", 0.28))
+        self.strict_sensor_only = (
+            bool(control_cfg.get("strict_sensor_only", False))
+            if strict_sensor_only is None
+            else bool(strict_sensor_only)
+        )
 
         # Zaman içi tespit takibi (flicker önleme)
         track_cfg = cfg.get("perception", {}).get("tracking", {})
@@ -1231,6 +1245,9 @@ class SensorFusionAndController:
         - Yan duvar dengeleme (Corridor Centering) ile bariyerlere sürtünmeyi ve çarpmayı önler.
         - Şişirilmiş Disparity Extender ve Safety Bubble ile tabela ve kutuların yanından güvenle geçer.
         """
+        if self.strict_sensor_only:
+            track = None
+            obstacles = None
         ranges = np.asarray(lidar_ranges, dtype=np.float32).copy()
         num_rays = len(ranges)
         angles = self._angles_for_scan(ranges)
@@ -2173,10 +2190,16 @@ class SensorFusionAndController:
                 yaw_delta_rad = (float(vehicle.heading) - self._last_vehicle_heading + math.pi) % (2.0 * math.pi) - math.pi
             self._last_vehicle_heading = float(vehicle.heading)
 
-        has_mapped_parking_bay = bool(
-            parking_maneuver_enabled
-            and track is not None
-            and getattr(track, "parking_bays", None)
+        track_eff = None if self.strict_sensor_only else track
+        obstacles_eff = None if self.strict_sensor_only else obstacles
+        has_mapped_parking_bay = (
+            False
+            if self.strict_sensor_only
+            else bool(
+                parking_maneuver_enabled
+                and track_eff is not None
+                and getattr(track_eff, "parking_bays", None)
+            )
         )
 
         # 1. Semantik Tabela ve Trafik Işığı Durum Makinesini Güncelle
@@ -2193,7 +2216,7 @@ class SensorFusionAndController:
 
         # Kapalı-çevrim paralel park manevrası (parking_maneuver_enabled=True ve parking_bays doluysa)
         if has_mapped_parking_bay:
-            self._update_closed_loop_parking(dt, vehicle, track, obstacles, lidar_arr, angles)
+            self._update_closed_loop_parking(dt, vehicle, track_eff, obstacles_eff, lidar_arr, angles)
 
         # Yaya (< 2.4m), Kırmızı Işık (< 2.2m) veya Sarı Işık duruş kontrolü
         hazard_emergency_stop = (
@@ -2225,7 +2248,7 @@ class SensorFusionAndController:
             was_warm_before_ftg = self._has_prev_steer
             prev_cmd_before_ftg = self.prev_steer_cmd
             t_steer, t_speed, gap_start, gap_end, extended_ranges, track_meta = self.compute_follow_the_gap(
-                lidar_arr, vehicle.speed, vehicle=vehicle, track=track, obstacles=obstacles, dt=dt
+                lidar_arr, vehicle.speed, vehicle=vehicle, track=track_eff, obstacles=obstacles_eff, dt=dt
             )
 
             # Sadece Dubasız Beyaz Şerit Modu ([L]) açıkken engel-duyarlı BEV şerit takipçisini harmanla
@@ -2241,7 +2264,7 @@ class SensorFusionAndController:
                         bev_info.get("mode") != "BOTH_LINES"
                         and (min_front_any < 2.4 or (bev_info["steer_rad"] * t_steer < 0.0))
                     )
-                    is_two_lane_track = bool(track is not None and getattr(track, "is_two_lane", False))
+                    is_two_lane_track = bool(track_eff is not None and getattr(track_eff, "is_two_lane", False))
                     if single_line_unsafe or (is_two_lane_track and track_meta.get("two_lane_has_blocker", False)):
                         bev_weight = 0.0
                     else:
@@ -2327,7 +2350,7 @@ class SensorFusionAndController:
                 p_min = float(self.semantics.get("priority_min_speed_mps", 4.2)) * min(1.30, self.throttle_max / 0.50)
                 p_curve_floor = p_min * math.exp(-1.55 * abs(t_steer))
                 p_safe_cap = math.sqrt(2.0 * 2.5 * max(0.14, min_corridor_dist - 0.45))
-                if track is not None and track_meta.get("is_approaching_curve", False):
+                if track_eff is not None and track_meta.get("is_approaching_curve", False):
                     p_safe_cap = min(p_safe_cap, float(track_meta.get("safe_corner_speed", 4.5)) * 0.82)
                 t_speed = max(t_speed, min(p_curve_floor, p_safe_cap))
 
@@ -2420,7 +2443,7 @@ class SensorFusionAndController:
             min_corridor_dist = 12.0
             ttc = 9.9
             emergency_brake = False
-            self._populate_track_meta(track_meta, track, vehicle)
+            self._populate_track_meta(track_meta, track_eff, vehicle)
 
         # 6. 16 Sektörlük Koridor Maskesi
         sector_free_mask = 0

@@ -56,6 +56,7 @@ class SimulatorApp:
         seed=42,
         pure_onnx=False,
         smoke_steps=0,
+        strict_sensor_only=False,
     ):
         configure_windows_console_utf8()
         cfg = load_config()
@@ -68,7 +69,8 @@ class SimulatorApp:
         self.profile_name = str(profile or "bfmc_smart_city").strip().lower()
         self.realism_mode = str(realism_mode or "realistic").strip().lower()
         self.seed = int(seed)
-        self.pure_onnx = bool(pure_onnx)
+        self.strict_sensor_only = bool(strict_sensor_only)
+        self.pure_onnx = True if self.strict_sensor_only else bool(pure_onnx)
         self.smoke_steps = max(0, int(smoke_steps))
 
         # 1. Dokuları ve Varlıkları Kontrol Et / Üret
@@ -109,6 +111,7 @@ class SimulatorApp:
             cx=self.camera_renderer.cx,
             serial_port=serial_port,
             cfg=cfg,
+            strict_sensor_only=self.strict_sensor_only,
         )
         self._detector_worker = AsyncInferenceWorker(
             infer_fn=lambda payload: self.yolo_engine.detect(
@@ -480,13 +483,14 @@ class SimulatorApp:
             )
 
             # 5. Çift Kademeli (Cascade) 12/14 Sınıf YOLO11 Çıkarımı (asenkron)
+            gt_boxes = None if self.strict_sensor_only else projected_boxes
             detections_fresh = False
             if self._detector_worker.enabled:
-                self._detector_worker.submit((cam_frame_bgr, projected_boxes))
+                self._detector_worker.submit((cam_frame_bgr, gt_boxes))
                 detections, _age_sec, seq = self._detector_worker.latest_with_seq()
                 if detections is None and not self._detector_primed:
                     detections = self.yolo_engine.detect(
-                        cam_frame_bgr, projected_boxes, pure_onnx=self.pure_onnx
+                        cam_frame_bgr, gt_boxes, pure_onnx=self.pure_onnx
                     )
                     self._detector_primed = True
                     detections_fresh = True
@@ -502,7 +506,7 @@ class SimulatorApp:
                 detections = detections or []
             else:
                 detections = self.yolo_engine.detect(
-                    cam_frame_bgr, projected_boxes, pure_onnx=self.pure_onnx
+                    cam_frame_bgr, gt_boxes, pure_onnx=self.pure_onnx
                 )
                 detections_fresh = True
 
@@ -518,8 +522,8 @@ class SimulatorApp:
                 lidar_ranges=lidar_ranges,
                 fused_objects=fused_objects,
                 is_autonomous=self.is_autonomous,
-                track=self.track,
-                obstacles=active_obstacles,
+                track=None if self.strict_sensor_only else self.track,
+                obstacles=None if self.strict_sensor_only else active_obstacles,
                 camera_frame_bgr=cam_frame_bgr,
                 white_line_mode=self.white_line_mode,
                 strict_stop_hold=(self.profile_name != "default"),
@@ -925,6 +929,11 @@ def main():
     )
     parser.add_argument("--seed", type=int, default=42, help="Deterministik rastgelelik tohumu")
     parser.add_argument("--pure-onnx", action="store_true", help="Canlı simülasyonda GT yedeklemesini kapat")
+    parser.add_argument(
+        "--strict-sensor-only",
+        action="store_true",
+        help="Saf sensör modu: harita/engel oracle'ını kapat ve pure-onnx çıkarımı zorla",
+    )
     parser.add_argument("--smoke-steps", type=int, default=0, help=">0 ise N sabit adımlık duman testi çalıştırıp çık")
     args = parser.parse_args()
 
@@ -937,6 +946,7 @@ def main():
         seed=args.seed,
         pure_onnx=args.pure_onnx,
         smoke_steps=args.smoke_steps,
+        strict_sensor_only=args.strict_sensor_only,
     )
     return app.run()
 

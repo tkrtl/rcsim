@@ -461,3 +461,400 @@ if (!document.body.getAttribute('data-result')) {{
         assert payload.get("ok") is True, f"Chrome V8 test failed: {payload}"
     finally:
         tmp_path.unlink(missing_ok=True)
+
+
+def test_lidar_rival_tracker_filters_walls_and_tracks_foreground_car():
+    import math
+    import numpy as np
+    from perception_tracker import LidarRivalTracker
+
+    angles = np.linspace(-math.radians(135.0), math.radians(135.0), 270, dtype=np.float32)
+
+    # 1. Open / empty scan -> None
+    tracker = LidarRivalTracker()
+    open_ranges = np.full(270, 12.0, dtype=np.float32)
+    for _ in range(3):
+        assert tracker.update(open_ranges, angles, current_speed_mps=2.0, dt=0.02) is None
+
+    # 2. Continuous corridor side walls across [-65..65] deg (y = +/- 1.0m walls) -> None
+    corridor_ranges = np.full(270, 12.0, dtype=np.float32)
+    side_mask = np.abs(angles) >= math.radians(15.0)
+    corridor_ranges[side_mask] = np.clip(1.0 / np.abs(np.sin(angles[side_mask])), 0.45, 8.5)
+    for _ in range(4):
+        assert tracker.update(corridor_ranges, angles, current_speed_mps=2.0, dt=0.02) is None
+
+    # 3. ~0.30m wide foreground car cluster at (rel_x=3.0, rel_y=0.25) across >= 2 frames
+    tracker.reset()
+    car_ranges = corridor_ranges.copy()
+    car_x, car_y, car_half_w = 3.0, 0.25, 0.15
+    a_lo = math.atan2(car_y - car_half_w, car_x)
+    a_hi = math.atan2(car_y + car_half_w, car_x)
+    car_mask = (angles >= a_lo) & (angles <= a_hi)
+    assert int(np.sum(car_mask)) >= 3
+    car_ranges[car_mask] = car_x / np.cos(angles[car_mask])
+
+    # Frame 1 (min_hits=2 -> unconfirmed)
+    assert tracker.update(car_ranges, angles, current_speed_mps=0.0, yaw_rate_rad_s=0.0, dt=0.02) is None
+    # Frame 2 & 3 -> confirmed accurate (rel_x, rel_y)
+    est2 = tracker.update(car_ranges, angles, current_speed_mps=0.0, yaw_rate_rad_s=0.0, dt=0.02)
+    assert est2 is not None
+    assert est2[0] == pytest.approx(car_x, abs=0.15)
+    assert est2[1] == pytest.approx(car_y, abs=0.15)
+
+    est3 = tracker.update(car_ranges, angles, current_speed_mps=0.0, yaw_rate_rad_s=0.0, dt=0.02)
+    assert est3 is not None
+    assert est3[0] == pytest.approx(car_x, abs=0.15)
+    assert est3[1] == pytest.approx(car_y, abs=0.15)
+
+
+def test_core_racing_brain_strict_sensor_only_ignores_track_obstacles_and_cte():
+    import math
+    import numpy as np
+    from core_racing_brain import CoreRacingBrain
+
+    class _PoisonTrack:
+        is_two_lane = True
+        dashed_segments_mask = [False] * 16
+        parking_bays = [{"x": 1.0, "y": 0.0, "heading": 0.0}]
+
+        def get_closest_centerline_info(self, *_args, **_kwargs):
+            raise AssertionError("Oracle track must not be queried in strict_sensor_only mode")
+
+    class _PoisonObstacle:
+        @property
+        def cls_id(self):
+            raise AssertionError("Oracle obstacle.cls_id must not be read in strict_sensor_only mode")
+
+        @property
+        def x(self):
+            raise AssertionError("Oracle obstacle.x must not be read in strict_sensor_only mode")
+
+        @property
+        def y(self):
+            raise AssertionError("Oracle obstacle.y must not be read in strict_sensor_only mode")
+
+    class _DummyVeh:
+        x = 1.0
+        y = 1.0
+        heading = 0.0
+        speed = 2.0
+        L = 0.32
+        max_steer = 0.45
+        steer = 0.0
+
+    angles = np.linspace(-math.radians(135.0), math.radians(135.0), 270, dtype=np.float32)
+    ranges = np.full(270, 6.0, dtype=np.float32)
+
+    brain_poison = CoreRacingBrain(async_inference=False, strict_sensor_only=True)
+    brain_clean = CoreRacingBrain(async_inference=False, strict_sensor_only=True)
+    try:
+        out_poison = brain_poison.compute_lidar_camera_control(
+            ranges=ranges,
+            angle_min=float(angles[0]),
+            angle_max=float(angles[-1]),
+            current_speed_mps=2.0,
+            camera_frame_bgr=None,
+            dt=0.02,
+            track=_PoisonTrack(),
+            vehicle=_DummyVeh(),
+            obstacles=[_PoisonObstacle()],
+        )
+        out_clean = brain_clean.compute_lidar_camera_control(
+            ranges=ranges,
+            angle_min=float(angles[0]),
+            angle_max=float(angles[-1]),
+            current_speed_mps=2.0,
+            camera_frame_bgr=None,
+            dt=0.02,
+            track=None,
+            vehicle=_DummyVeh(),
+            obstacles=None,
+        )
+        assert out_poison.steering_rad == pytest.approx(out_clean.steering_rad, abs=1e-6)
+        assert out_poison.target_speed_mps == pytest.approx(out_clean.target_speed_mps, abs=1e-6)
+    finally:
+        brain_poison.close()
+        brain_clean.close()
+
+    # compute_donkey_control ignores large cte=-3.0 on dark/neutral frame (vis_conf == 0.0)
+    dark_frame = np.zeros((120, 160, 3), dtype=np.uint8)
+    brain_strict_cte = CoreRacingBrain(async_inference=False, strict_sensor_only=True)
+    brain_strict_zero = CoreRacingBrain(async_inference=False, strict_sensor_only=True)
+    brain_legacy = CoreRacingBrain(async_inference=False, strict_sensor_only=False)
+    try:
+        _, _, vis_conf = brain_strict_cte._extract_donkey_lane_vision(dark_frame, speed=2.0)
+        assert vis_conf == 0.0
+
+        out_strict_cte = brain_strict_cte.compute_donkey_control(
+            frame_bgr=dark_frame,
+            current_speed=2.0,
+            cte=-3.0,
+            lidar_ranges=[6.0] * 90,
+            dt=0.05,
+        )
+        out_strict_zero = brain_strict_zero.compute_donkey_control(
+            frame_bgr=dark_frame,
+            current_speed=2.0,
+            cte=0.0,
+            lidar_ranges=[6.0] * 90,
+            dt=0.05,
+        )
+        out_legacy = brain_legacy.compute_donkey_control(
+            frame_bgr=dark_frame,
+            current_speed=2.0,
+            cte=-3.0,
+            lidar_ranges=[6.0] * 90,
+            dt=0.05,
+        )
+
+        assert "CTE" not in out_strict_cte.status_text
+        assert "SAF GORU" in out_strict_cte.status_text
+        assert out_strict_cte.steering_norm == pytest.approx(out_strict_zero.steering_norm, abs=1e-6)
+        assert abs(out_strict_cte.steering_norm) <= 0.05
+        assert "CTE" in out_legacy.status_text
+        assert out_legacy.steering_norm > 0.40
+    finally:
+        brain_strict_cte.close()
+        brain_strict_zero.close()
+        brain_legacy.close()
+
+
+def test_sensor_fusion_controller_strict_sensor_only_ignores_track_and_obstacles():
+    import numpy as np
+    from fusion_and_controller import SensorFusionAndController
+
+    class _SpySolidTwoLaneTrack:
+        is_two_lane = True
+        track_width = 2.4
+        centerline = [(float(i), 0.0) for i in range(40)]
+        tangents = [(1.0, 0.0) for _ in range(40)]
+        dashed_segments_mask = [False] * 40
+        parking_bays = [{"x": 2.0, "y": -0.6, "heading": 0.0, "length": 0.92, "width": 0.46}]
+
+        def __init__(self):
+            self.cl_calls = 0
+
+        def get_closest_centerline_info(self, *_args, **_kwargs):
+            self.cl_calls += 1
+            return {
+                "closest_idx": 1,
+                "lookahead_idx": 4,
+                "lookahead_wp": (4.0, 0.0),
+                "lateral_error": 0.55,
+                "dist_to_centerline": 0.55,
+                "is_approaching_curve": True,
+                "safe_corner_speed": 2.1,
+                "max_curv": 0.45,
+            }
+
+    class _SpyObstacle:
+        def __init__(self):
+            self.reads = 0
+
+        @property
+        def cls_id(self):
+            self.reads += 1
+            return 0
+
+        @property
+        def x(self):
+            self.reads += 1
+            return 2.0
+
+        @property
+        def y(self):
+            self.reads += 1
+            return 0.0
+
+        is_dynamic = True
+        vx = 0.8
+        vy = 0.0
+
+    class _MockVehicle:
+        def __init__(self):
+            self.x = 1.0
+            self.y = 0.55
+            self.heading = 0.0
+            self.speed = 2.0
+            self.L = 0.32
+            self.max_steer = 0.45
+            self.steer = 0.0
+            self.target_steer = 0.0
+            self.target_speed = 0.0
+            self.emergency_brake = False
+
+    spy_track = _SpySolidTwoLaneTrack()
+    spy_obs = _SpyObstacle()
+    lidar_ranges = np.full(270, 6.0, dtype=np.float32)
+    cam_frame = np.zeros((120, 160, 3), dtype=np.uint8)
+
+    ctl_strict = SensorFusionAndController(strict_sensor_only=True)
+    ctl_none = SensorFusionAndController(strict_sensor_only=True)
+
+    steer_s, speed_s, _, _, _, meta_s = ctl_strict.compute_follow_the_gap(
+        lidar_ranges, 2.0, vehicle=_MockVehicle(), track=spy_track, obstacles=[spy_obs], dt=0.02
+    )
+    steer_n, speed_n, _, _, _, meta_n = ctl_none.compute_follow_the_gap(
+        lidar_ranges, 2.0, vehicle=_MockVehicle(), track=None, obstacles=None, dt=0.02
+    )
+    assert spy_track.cl_calls == 0
+    assert spy_obs.reads == 0
+    assert meta_s["lookahead_wp"] is None
+    assert meta_s["lat_err_m"] == 0.0
+    assert meta_s["two_lane_has_blocker"] is False
+    assert steer_s == pytest.approx(steer_n, abs=1e-6)
+    assert speed_s == pytest.approx(speed_n, abs=1e-6)
+    assert meta_s["d_left_m"] == pytest.approx(meta_n["d_left_m"], abs=1e-6)
+
+    veh_s = _MockVehicle()
+    veh_n = _MockVehicle()
+    tel_s = ctl_strict.update_controller(
+        dt=0.02,
+        vehicle=veh_s,
+        lidar_ranges=lidar_ranges,
+        fused_objects=[],
+        is_autonomous=True,
+        track=spy_track,
+        obstacles=[spy_obs],
+        camera_frame_bgr=cam_frame,
+        white_line_mode=True,
+        parking_maneuver_enabled=True,
+    )
+    tel_n = ctl_none.update_controller(
+        dt=0.02,
+        vehicle=veh_n,
+        lidar_ranges=lidar_ranges,
+        fused_objects=[],
+        is_autonomous=True,
+        track=None,
+        obstacles=None,
+        camera_frame_bgr=cam_frame,
+        white_line_mode=True,
+        parking_maneuver_enabled=True,
+    )
+    assert spy_track.cl_calls == 0
+    assert spy_obs.reads == 0
+    assert ctl_strict.is_parked is False
+    assert tel_s["lookahead_wp"] is None
+    assert tel_s["lat_err_m"] == 0.0
+    assert veh_s.target_steer == pytest.approx(veh_n.target_steer, abs=1e-6)
+    assert veh_s.target_speed == pytest.approx(veh_n.target_speed, abs=1e-6)
+
+    # Contrast: legacy mode (strict_sensor_only=False) reads oracle track/obstacles
+    ctl_oracle = SensorFusionAndController(strict_sensor_only=False)
+    veh_o = _MockVehicle()
+    tel_o = ctl_oracle.update_controller(
+        dt=0.02,
+        vehicle=veh_o,
+        lidar_ranges=lidar_ranges,
+        fused_objects=[],
+        is_autonomous=True,
+        track=spy_track,
+        obstacles=[spy_obs],
+        camera_frame_bgr=cam_frame,
+        white_line_mode=True,
+        parking_maneuver_enabled=True,
+    )
+    assert spy_track.cl_calls > 0
+    assert spy_obs.reads > 0
+    assert tel_o["lookahead_wp"] == (4.0, 0.0)
+
+
+def test_lidar_camera_cross_validation_rejects_phantom_cone():
+    import math
+    import cv2
+    import numpy as np
+    from core_racing_brain import CoreRacingBrain, VisualDetection
+
+    angles = np.linspace(-math.radians(135.0), math.radians(135.0), 270, dtype=np.float32)
+    open_ranges = np.full(270, 11.0, dtype=np.float32)
+
+    # 1. Direct _fuse_detections_with_lidar rejects phantom traffic_cone in front of 11.0m open rays
+    brain = CoreRacingBrain(async_inference=False)
+    try:
+        phantom_det = VisualDetection(
+            x1=260,
+            y1=320,
+            x2=310,
+            y2=420,
+            conf=0.92,
+            cls_id=2,
+            cls_name="traffic_cone",
+            theta_min=0.06,
+            theta_max=0.22,
+            theta_center=0.14,
+            est_dist_m=1.8,
+        )
+        brain._fuse_detections_with_lidar([phantom_det], open_ranges, angles)
+        assert phantom_det.lidar_confirmed is False
+    finally:
+        brain.close()
+
+    # 2. End-to-end compute_donkey_control with synthetic straight lane + phantom cone causes zero swerve
+    lane_img = np.full((120, 160, 3), 55, dtype=np.uint8)
+    cv2.line(lane_img, (10, 118), (58, 60), (245, 245, 245), 3)
+    cv2.line(lane_img, (150, 118), (102, 60), (245, 245, 245), 3)
+    lidar_180 = [11.0] * 180
+
+    brain_clean = CoreRacingBrain(async_inference=False)
+    brain_phantom = CoreRacingBrain(async_inference=False)
+    try:
+        brain_clean.detector.infer = lambda _img: []
+        brain_phantom.detector.infer = lambda _img: [
+            VisualDetection(
+                x1=45,
+                y1=60,
+                x2=65,
+                y2=95,
+                conf=0.92,
+                cls_id=2,
+                cls_name="traffic_cone",
+                theta_min=0.06,
+                theta_max=0.24,
+                theta_center=0.15,
+                est_dist_m=1.8,
+            )
+        ]
+
+        out_clean = brain_clean.compute_donkey_control(
+            frame_bgr=lane_img,
+            current_speed=2.0,
+            cte=0.0,
+            lidar_ranges=lidar_180,
+            dt=0.05,
+        )
+        out_phantom = brain_phantom.compute_donkey_control(
+            frame_bgr=lane_img,
+            current_speed=2.0,
+            cte=0.0,
+            lidar_ranges=lidar_180,
+            dt=0.05,
+        )
+
+        assert len(out_phantom.detections) == 1
+        assert out_phantom.detections[0].lidar_confirmed is False
+        assert out_phantom.steering_norm == pytest.approx(out_clean.steering_norm, abs=1e-5)
+    finally:
+        brain_clean.close()
+        brain_phantom.close()
+
+
+def test_launcher_gui_strict_sensor_only_flag(tmp_path):
+    import launcher_gui
+
+    py = str(tmp_path / "python.exe")
+    cmd_on = launcher_gui.build_launch_command(
+        "gui",
+        {"strict_sensor_only": True},
+        python_exe=py,
+        project_root=tmp_path,
+    )
+    assert "--strict-sensor-only" in cmd_on
+
+    cmd_off = launcher_gui.build_launch_command(
+        "gui",
+        {"strict_sensor_only": False},
+        python_exe=py,
+        project_root=tmp_path,
+    )
+    assert "--strict-sensor-only" not in cmd_off

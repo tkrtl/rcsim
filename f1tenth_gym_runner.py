@@ -19,6 +19,7 @@ import numpy as np
 
 from config import configure_windows_console_utf8, has_gui_display, load_config
 from core_racing_brain import CoreRacingBrain
+from perception_tracker import LidarRivalTracker
 
 try:
     import gymnasium as gym
@@ -141,6 +142,7 @@ def run_f1tenth_race(
     headless: bool = False,
     seed: int = 42,
     verbose: bool = True,
+    oracle_rival: bool = False,
 ) -> Dict[str, Any]:
     """Resmi F1TENTH Gym ortamında yarış koşturur ve özet metrik sözlüğü döndürür."""
     if gym is None:
@@ -195,6 +197,8 @@ def run_f1tenth_race(
         async_inference=False,
         cfg=cfg,
     )
+    lidar_rival_tracker = None if oracle_rival else LidarRivalTracker()
+    scan_angles: Optional[np.ndarray] = None
 
     track = getattr(unwrapped, "track", None)
     if use_gui and track is not None and getattr(track, "raceline", None) is not None:
@@ -238,14 +242,28 @@ def run_f1tenth_race(
             ego_scan = np.asarray(scans[0], dtype=np.float32)
             ego_speed = float(vels_x[0])
             speeds.append(ego_speed)
-            opp_rel = _nearest_rival_rel_xy(
-                float(poses_x[0]),
-                float(poses_y[0]),
-                float(poses_theta[0]),
-                poses_x,
-                poses_y,
-                ego_idx=0,
-            )
+            if oracle_rival:
+                opp_rel = _nearest_rival_rel_xy(
+                    float(poses_x[0]),
+                    float(poses_y[0]),
+                    float(poses_theta[0]),
+                    poses_x,
+                    poses_y,
+                    ego_idx=0,
+                )
+            else:
+                if scan_angles is None or len(scan_angles) != len(ego_scan):
+                    scan_angles = np.linspace(
+                        -0.5 * scan_fov_rad, 0.5 * scan_fov_rad, len(ego_scan), dtype=np.float32
+                    )
+                ego_yaw_rate = float(obs["ang_vels_z"][0]) if "ang_vels_z" in obs else 0.0
+                opp_rel = lidar_rival_tracker.update(
+                    ego_scan,
+                    scan_angles,
+                    current_speed_mps=ego_speed,
+                    yaw_rate_rad_s=ego_yaw_rate,
+                    dt=timestep,
+                )
 
             ctrl = brain.compute_lidar_camera_control(
                 ranges=ego_scan,
@@ -349,6 +367,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--max-speed", type=float, default=6.5, help="Azami hedef hız m/s")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--headless", action="store_true", help="Pencere açmadan maksimum hızda koştur")
+    parser.add_argument("--oracle-rival", action="store_true", help="Rakip pozisyonu için saf LiDAR yerine simülatör oracle poses_x/poses_y kullan")
     parser.add_argument("--json", action="store_true", help="Sonucu JSON yazdır")
     args = parser.parse_args(argv)
 
@@ -361,6 +380,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         headless=args.headless,
         seed=args.seed,
         verbose=not args.json,
+        oracle_rival=args.oracle_rival,
     )
     if args.json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))

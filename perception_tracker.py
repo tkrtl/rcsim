@@ -16,7 +16,7 @@ import threading
 import time
 from collections import Counter, deque
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -785,3 +785,240 @@ def resolve_stage2_classification(
     final_cls_id = name_to_cls_id.get(cls2_name, stage1_cls_id)
     final_name = target_classes.get(final_cls_id, cls2_name)
     return final_cls_id, combined_conf, final_name, cls_ms
+
+
+class _LidarKalmanTrack:
+    """2B LiDAR tabanlı 4-durumlu (x, y, vx, vy) sabit hız Kalman izi."""
+
+    __slots__ = ("track_id", "x", "P", "hits", "age")
+
+    def __init__(self, track_id: int, cx: float, cy: float):
+        self.track_id = int(track_id)
+        self.x = np.array([float(cx), float(cy), 0.0, 0.0], dtype=np.float64)
+        self.P = np.diag([0.05, 0.05, 16.0, 16.0]).astype(np.float64)
+        self.hits = 1
+        self.age = 0
+
+
+class LidarRivalTracker:
+    """
+    2B LiDAR taramalarından kompakt ön-plan rakip araç kümesini (cluster) ayırır
+    ve ego hareket telafili 4-durumlu 2B sabit hız Kalman filtresiyle takip eder.
+    """
+
+    _H = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]], dtype=np.float64)
+    _I4 = np.eye(4, dtype=np.float64)
+    _R_MEAS = np.diag([0.015, 0.015]).astype(np.float64)
+    _ASSOC_DIST_M = 0.85
+
+    def __init__(
+        self,
+        min_range_m: float = 0.4,
+        max_range_m: float = 9.0,
+        jump_thresh_m: float = 0.35,
+        min_width_m: float = 0.14,
+        max_width_m: float = 0.85,
+        max_fov_deg: float = 75.0,
+        min_hits: int = 2,
+        max_age: int = 5,
+    ):
+        self.min_range_m = float(min_range_m)
+        self.max_range_m = float(max_range_m)
+        self.jump_thresh_m = float(jump_thresh_m)
+        self.min_width_m = float(min_width_m)
+        self.max_width_m = float(max_width_m)
+        self.max_fov_deg = float(max_fov_deg)
+        self.min_hits = max(1, int(min_hits))
+        self.max_age = max(0, int(max_age))
+        self._tracks: List[_LidarKalmanTrack] = []
+        self._next_id: int = 1
+
+    def reset(self) -> None:
+        """Tüm aktif Kalman izlerini ve sayaçları sıfırlar."""
+        self._tracks = []
+        self._next_id = 1
+
+    def _neighbor_jumps_farther(self, r_neighbor: float, r_edge: float) -> bool:
+        if math.isnan(r_neighbor):
+            return False
+        if math.isinf(r_neighbor) and r_neighbor > 0.0:
+            return True
+        return r_neighbor > (r_edge + self.jump_thresh_m)
+
+    def _extract_compact_clusters(
+        self, ranges: np.ndarray, angles: np.ndarray
+    ) -> List[Tuple[float, float]]:
+        n = len(ranges)
+        if n < 3 or len(angles) != n:
+            return []
+
+        fov_rad = math.radians(self.max_fov_deg)
+        finite_mask = np.isfinite(ranges)
+        valid = (
+            finite_mask
+            & (np.abs(angles) <= fov_rad)
+            & (ranges >= self.min_range_m)
+            & (ranges <= self.max_range_m)
+        )
+        if not np.any(valid):
+            return []
+
+        r_safe = np.where(finite_mask, ranges, 0.0)
+        xs = r_safe * np.cos(angles)
+        ys = r_safe * np.sin(angles)
+
+        raw_clusters: List[Tuple[int, int]] = []
+        cur_start: Optional[int] = None
+        for i in range(n):
+            if not valid[i]:
+                if cur_start is not None:
+                    raw_clusters.append((cur_start, i - 1))
+                    cur_start = None
+                continue
+            if cur_start is None:
+                cur_start = i
+                continue
+            r_jump = abs(float(ranges[i] - ranges[i - 1]))
+            euclid = math.hypot(float(xs[i] - xs[i - 1]), float(ys[i] - ys[i - 1]))
+            if r_jump > self.jump_thresh_m or euclid > self.jump_thresh_m:
+                raw_clusters.append((cur_start, i - 1))
+                cur_start = i
+        if cur_start is not None:
+            raw_clusters.append((cur_start, n - 1))
+
+        centroids: List[Tuple[float, float]] = []
+        for s_idx, e_idx in raw_clusters:
+            if (e_idx - s_idx + 1) < 2:
+                continue
+            if s_idx <= 0 or e_idx >= n - 1:
+                continue
+            if not self._neighbor_jumps_farther(float(ranges[s_idx - 1]), float(ranges[s_idx])):
+                continue
+            if not self._neighbor_jumps_farther(float(ranges[e_idx + 1]), float(ranges[e_idx])):
+                continue
+
+            width = math.hypot(float(xs[e_idx] - xs[s_idx]), float(ys[e_idx] - ys[s_idx]))
+            if width < self.min_width_m or width > self.max_width_m:
+                continue
+
+            cx = float(np.mean(xs[s_idx : e_idx + 1]))
+            cy = float(np.mean(ys[s_idx : e_idx + 1]))
+            centroids.append((cx, cy))
+        return centroids
+
+    def _predict_tracks(
+        self, current_speed_mps: float, yaw_rate_rad_s: float, dt: float
+    ) -> None:
+        if not self._tracks:
+            return
+        dt_safe = max(1e-4, float(dt))
+        dx_ego = float(current_speed_mps) * dt_safe
+        dtheta = float(yaw_rate_rad_s) * dt_safe
+        c = math.cos(dtheta)
+        s = math.sin(dtheta)
+
+        F = np.array(
+            [
+                [c, s, c * dt_safe, s * dt_safe],
+                [-s, c, -s * dt_safe, c * dt_safe],
+                [0.0, 0.0, c, s],
+                [0.0, 0.0, -s, c],
+            ],
+            dtype=np.float64,
+        )
+        dt2 = dt_safe * dt_safe
+        dt3 = dt2 * dt_safe
+        dt4 = dt2 * dt2
+        sa2 = 9.0
+        Q = np.array(
+            [
+                [0.25 * dt4 * sa2, 0.0, 0.5 * dt3 * sa2, 0.0],
+                [0.0, 0.25 * dt4 * sa2, 0.0, 0.5 * dt3 * sa2],
+                [0.5 * dt3 * sa2, 0.0, dt2 * sa2, 0.0],
+                [0.0, 0.5 * dt3 * sa2, 0.0, dt2 * sa2],
+            ],
+            dtype=np.float64,
+        )
+        ego_shift = np.array([c * dx_ego, -s * dx_ego, 0.0, 0.0], dtype=np.float64)
+        for trk in self._tracks:
+            trk.x = F @ trk.x - ego_shift
+            trk.P = F @ trk.P @ F.T + Q
+
+    def _kalman_update(self, trk: _LidarKalmanTrack, cx: float, cy: float) -> None:
+        z = np.array([float(cx), float(cy)], dtype=np.float64)
+        y = z - trk.x[:2]
+        S = trk.P[:2, :2] + self._R_MEAS
+        det = float(S[0, 0] * S[1, 1] - S[0, 1] * S[1, 0])
+        if abs(det) > 1e-12:
+            S_inv = np.array(
+                [[S[1, 1], -S[0, 1]], [-S[1, 0], S[0, 0]]], dtype=np.float64
+            ) / det
+            K = trk.P[:, :2] @ S_inv
+            trk.x = trk.x + K @ y
+            I_KH = self._I4 - K @ self._H
+            trk.P = I_KH @ trk.P @ I_KH.T + K @ self._R_MEAS @ K.T
+        trk.hits += 1
+        trk.age = 0
+
+    def update(
+        self,
+        ranges: np.ndarray,
+        angles: np.ndarray,
+        current_speed_mps: float = 0.0,
+        yaw_rate_rad_s: float = 0.0,
+        dt: float = 0.02,
+    ) -> Optional[Tuple[float, float]]:
+        """
+        2B LiDAR taramalarından en yakın onaylı rakip aracın (+x ileri, +y sol)
+        göreli `(rel_x, rel_y)` koordinatını döndürür; onaylı iz yoksa `None`.
+        """
+        ranges_arr = np.asarray(ranges, dtype=np.float64)
+        angles_arr = np.asarray(angles, dtype=np.float64)
+
+        self._predict_tracks(current_speed_mps, yaw_rate_rad_s, dt)
+        detections = (
+            self._extract_compact_clusters(ranges_arr, angles_arr)
+            if (ranges_arr.ndim == 1 and angles_arr.ndim == 1)
+            else []
+        )
+
+        pairs: List[Tuple[float, int, int]] = []
+        for t_idx, trk in enumerate(self._tracks):
+            tx, ty = float(trk.x[0]), float(trk.x[1])
+            for d_idx, (cx, cy) in enumerate(detections):
+                dist = math.hypot(tx - cx, ty - cy)
+                if dist <= self._ASSOC_DIST_M:
+                    pairs.append((dist, t_idx, d_idx))
+        pairs.sort(key=lambda item: item[0])
+
+        matched_tracks = set()
+        matched_dets = set()
+        for _dist, t_idx, d_idx in pairs:
+            if t_idx in matched_tracks or d_idx in matched_dets:
+                continue
+            matched_tracks.add(t_idx)
+            matched_dets.add(d_idx)
+            cx, cy = detections[d_idx]
+            self._kalman_update(self._tracks[t_idx], cx, cy)
+
+        for t_idx, trk in enumerate(self._tracks):
+            if t_idx not in matched_tracks:
+                trk.age += 1
+
+        self._tracks = [t for t in self._tracks if t.age <= self.max_age]
+
+        for d_idx, (cx, cy) in enumerate(detections):
+            if d_idx not in matched_dets:
+                self._tracks.append(_LidarKalmanTrack(self._next_id, cx, cy))
+                self._next_id += 1
+
+        confirmed = [
+            t
+            for t in self._tracks
+            if t.hits >= self.min_hits and float(t.x[0]) > -0.25
+        ]
+        if not confirmed:
+            return None
+
+        closest = min(confirmed, key=lambda t: math.hypot(float(t.x[0]), float(t.x[1])))
+        return (float(closest.x[0]), float(closest.x[1]))
