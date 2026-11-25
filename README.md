@@ -46,15 +46,31 @@ Tüm modüller bu iki dosyayı `config.yaml` üzerinden okur. Eski `weights/`, `
   hesaplanır, LiDAR sektöründen milimetrik mesafe çıkarılır; 3B kamera motoru Z-sıralı duvarlar,
   1B derinlik tamponu (occlusion), düz zemin yaya geçidi/park çizgileri ve optik efektler sunar.
 - **Follow-The-Gap + Disparity Extender + Safety Bubble:** İki şeritli sağ şerit sürüşü,
-  kesikli/düz çizgi sollama ve takip, eğrisel Ackermann TTC acil freni ve kapalı döngü paralel park.
+  kesikli/düz çizgi sollama ve takip, pist/koridor genişliğine uyarlanan (width-adaptive)
+  eğrisel Ackermann TTC acil freni, canlı `DynamicSlipEstimator` ile önden kayma (understeer)
+  telafisi ve kapalı döngü paralel park.
+- **2B LiDAR SLAM, AMCL & 2-Fazlı Yarış Çizgisi (`slam_mapper.py`):** Log-odds ızgara
+  haritalama (`OccupancyGridMapper`), likelihood-field önbellekli (cache) AMCL parçacık
+  filtresi (`ParticleFilterLocalizer`), minimum eğrilikli hız profili çıkarıcı
+  (`optimize_raceline_and_speed`) ve F1TENTH Gym 2 fazlı **`--slam-racing`** keşif + optimize
+  yarış modu.
+- **Sim-to-Real Stres Testi & JSONL Telemetri (`sim_to_real_harness.py`, `telemetry_recorder.py`):**
+  `SensorLatencyBuffer` gecikme modeli, LiDAR gürültü/dropout enjeksiyonu, servo ölü-bölge/lag/slew
+  limitleri, `--record-telemetry` ile zaman damgalı JSONL kayıt/tekrar oynatma ve
+  `scripts/unseen_track_benchmark.py` ile görülmemiş prosedürel Fourier pistlerinde saf LiDAR doğrulaması.
+- **ROS 2 Güvenlik Denetçisi & Saf LiDAR Rakip Takibi (`ros2_online_race_node.py`, `perception_tracker.py`):**
+  0.30 sn LiDAR sensör zaman aşımı koruma köpeği (watchdog) ve harita/oracle olmadan çalışan
+  saf LiDAR rakip takipçisi (`LidarRivalTracker`).
+- **Three.js 3B Web Simülatörü (`run_web.py`, `web/index.html`):** 30 Hz GPU ONNX çıkarım
+  akışı, saf-sensör AI rakipler (`#chk-ai-rivals`, `#chk-pure-sensor`) ve telemetri JSONL indirme.
 - **Semantik durum makinesi:** DUR 3 sn + cooldown, yaya/kırmızı-sarı-yeşil ışık yönetimi,
   yaya geçidi hız sınırı, otoyol giriş/çıkış hız limiti, geçiş üstünlüğü, park ve girilmez.
 - **16 baytlık ESP32 UART paketi:** CRC-16/CCITT-FALSE ve 16 sektörlük açık koridor maskesi.
 - **Headless ve görsel değerlendirme:** Tur süresi, en iyi tur, ortalama hız, bariyer/engel çarpışması,
   hakem skoru ve 6 ortamlı 1920×1080 görsel tanı raporları.
-- **Testler:** 83 testlik `pytest` paketi ile Windows/CUDA, gerçekçi fizik, yarışma hakemi,
-  AI rakip sürüşü, CRC, füzyon, FTG, semantik kurallar, takipçi, asenkron çıkarım,
-  DonkeyCar/AutoDRIVE köprüleri ve headless tur doğrulaması.
+- **Kapsamlı `pytest` paketi:** Windows/CUDA, gerçekçi fizik, yarışma hakemi, AI rakip sürüşü,
+  SLAM/AMCL, Sim-to-Real, görülmemiş prosedürel pistler, CRC, füzyon, FTG, semantik kurallar,
+  takipçi, asenkron çıkarım, başlatıcı arayüzü ve DonkeyCar/AutoDRIVE köprü testleri.
 
 ## Kurulum
 
@@ -83,12 +99,15 @@ py -3.10 -m venv .venv
 
 ```powershell
 # PowerShell ile tek komutluk başlatıcılar (CMD için run_windows.bat kullanın)
+.\run_windows.ps1 launcher
 .\run_windows.ps1 install-sims --all
 .\run_windows.ps1 autodrive-live
 .\run_windows.ps1 donkey-live --scene roboracingleague_1
-.\run_windows.ps1 f1tenth-live --map Spielberg --rivals 1
+.\run_windows.ps1 f1tenth-live --map Spielberg --rivals 1 --slam-racing
 .\run_windows.ps1 web
 .\run_windows.ps1 competition --quick --use-onnx
+.\run_windows.ps1 unseen-tracks --quick
+.\run_windows.ps1 sim-to-real --json
 .\run_windows.ps1 test
 .\run_windows.ps1 full-verify --quick
 .\run_windows.ps1 visual-eval --quick
@@ -96,12 +115,22 @@ py -3.10 -m venv .venv
 
 ```cmd
 :: Komut İstemi (CMD) eşdeğeri
+run_windows.bat launcher
 run_windows.bat doctor
 run_windows.bat install-sims --all
 run_windows.bat autodrive-live
 run_windows.bat donkey-live --scene roboracingleague_1
 run_windows.bat f1tenth-live --map Spielberg --rivals 1
+run_windows.bat unseen-tracks --quick
+run_windows.bat sim-to-real --json
 ```
+
+### Grafik Başlatıcı (`launcher_gui.py` / `START_LAUNCHER.bat`)
+
+Tek pencereden tüm simülatörleri ve test araçlarını yöneten Dark Motorsport Tkinter arayüzü:
+- **F1TENTH Gym:** Pist/rakip seçimi, `--headless` ve 2-fazlı **`--slam-racing`** kutucuğu (varsayılan kapalı).
+- **Pygame + OpenCV GUI:** Profil/gerçekçilik seçimi, `--pure-onnx`, `--strict-sensor-only` ve isteğe bağlı **`--record-telemetry`** JSONL kayıt yolu.
+- **Test & Doğrulama:** `doctor`, `test`, `full_verify`, `competition`, `eval`, `visual_eval`, **`unseen_tracks`**, **`sim_to_real`** ve `install_sims` tek tık hazır düğmeleri.
 
 ### Linux / Genel Kurulum
 
@@ -120,10 +149,13 @@ kütüphaneleri sanal ortamda yoksa `core_racing_brain.py` bunları sessizce atl
 # Pygame + OpenCV dashboard (kanonik model config'ten okunur)
 python main.py
 
-# Avrupa yarışma profili, gerçekçi fizik ve saf ONNX çıkarımı
+# Avrupa yarışma profili, gerçekçi fizik ve saf ONNX / saf sensör / JSONL telemetri kaydı
 python main.py --profile bfmc_smart_city --realism realistic --pure-onnx
-python main.py --profile roboracer_f1tenth --realism realistic
-python main.py --profile carolo_cup --realism realistic
+python main.py --profile roboracer_f1tenth --realism realistic --strict-sensor-only
+python main.py --profile carolo_cup --realism realistic --record-telemetry logs/carolo.jsonl
+
+# F1TENTH Gym 2-fazlı SLAM keşif + optimize yarış çizgisi
+python f1tenth_gym_runner.py --map Spielberg --rivals 1 --slam-racing
 
 # Farklı model / güven eşiği
 python main.py --model models/best_detector.onnx --conf 0.40
@@ -131,7 +163,7 @@ python main.py --model models/best_detector.onnx --conf 0.40
 # Gerçek ESP32 UART çıkışı (Linux: /dev/ttyUSB0, Windows: COM3)
 python main.py --serial-port /dev/ttyUSB0
 
-# Three.js WebGL 3B test ortamı (canlı GPU ONNX katmanı, Hakem HUD ve AI Rakipler)
+# Three.js WebGL 3B test ortamı (30 Hz GPU ONNX katmanı, Hakem HUD, saf-sensör AI rakipler ve JSONL indirme)
 python run_web.py
 # http://localhost:8080/web/
 ```
@@ -234,11 +266,18 @@ python orchestrator.py visual-eval --out-dir /tmp/visual_eval
 # DonkeyCar + AutoDRIVE protokol benchmark'ları
 python orchestrator.py benchmark --frames 50
 
+# Görülmemiş prosedürel Fourier pistlerde saf LiDAR stres benchmark'ı
+python orchestrator.py unseen-tracks --quick
+python orchestrator.py unseen-tracks --json
+
+# Sim-to-Real gecikme, LiDAR gürültü/dropout, servo ve DynamicSlipEstimator doğrulaması
+python orchestrator.py sim-to-real --json
+
 # Uçtan uca doğrulama: doctor -> test -> eval -> benchmark
 python orchestrator.py full-verify --quick
 python orchestrator.py full-verify --json-out /tmp/verify.json
 
-# Simülatör / köprü hedeflerini tek noktadan başlat (gui, web, donkey, autodrive, ros2, sim-suite)
+# Simülatör / köprü hedeflerini tek noktadan başlat (launcher, gui, web, donkey, autodrive, ros2, f1tenth, sim-suite, install-sims)
 python orchestrator.py launch gui
 python orchestrator.py launch web
 python orchestrator.py launch donkey -- --show-hud
@@ -293,29 +332,37 @@ rc_autonomous_sim/
 ├── models/
 │   ├── best_detector.onnx    # 14 sınıflı kanonik dedektör
 │   └── best_sign_cls.onnx    # 10 sınıflı kanonik sınıflandırıcı
-├── core_racing_brain.py      # Ortak yarış çekirdeği (async + tracking + semantik)
+├── core_racing_brain.py      # Ortak yarış çekirdeği (async + tracking + genişlik-uyarlamalı kavisli fren + slip + semantik)
 ├── fusion_and_controller.py  # YOLO, füzyon, FTG, durum makinesi, UART
-├── perception_tracker.py     # TemporalDetectionTracker + AsyncInferenceWorker
+├── perception_tracker.py     # TemporalDetectionTracker, AsyncInferenceWorker, LidarRivalTracker
+├── slam_mapper.py            # OccupancyGridMapper, likelihood-cache ParticleFilterLocalizer, optimize_raceline_and_speed
+├── telemetry_recorder.py     # JSONL telemetri kaydedici, tekrar oynatma ve özetleyici
+├── sim_to_real_harness.py    # SensorLatencyBuffer, corrupt_lidar_scan, servo lag, DynamicSlipEstimator
 ├── track_and_physics.py      # Pist, gerçekçi Ackermann fiziği, çarpışma, vektörlü LiDAR, AIRivalDriver
 ├── competition_env.py        # Avrupa 1:10 yarışma profilleri, CompetitionReferee, DomainRandomizer
 ├── camera_3d_renderer.py     # 640x640 87° HFOV Z-sıralı/depth-buffer 3B kamera
 ├── asset_generator.py        # Prosedürel doku/sprite üretimi
-├── main.py                   # Pygame + OpenCV dashboard (--profile/--realism/--pure-onnx)
-├── run_web.py                # Three.js WebGL sunucusu (canlı ONNX + Hakem HUD + AI Rakipler)
+├── launcher_gui.py           # Dark Motorsport Tkinter Grafik Başlatıcı (--slam-racing, araçlar)
+├── START_LAUNCHER.bat        # Windows masaüstü / çift tıklamalı başlatıcı
+├── main.py                   # Pygame + OpenCV dashboard (--profile/--realism/--pure-onnx/--strict-sensor-only/--record-telemetry)
+├── run_web.py                # Three.js WebGL sunucusu (30 Hz ONNX + Hakem HUD + saf-sensör AI rakipler + JSONL)
 ├── run_windows.ps1           # Windows PowerShell tek komutluk başlatıcı
 ├── run_windows.bat           # Windows CMD tek komutluk başlatıcı
 ├── requirements-windows.txt  # Windows Python 3.10 + CUDA 12 onnxruntime-gpu bağımlılıkları
-├── ros2_online_race_node.py  # AutoDRIVE / F1TENTH ROS 2 düğümü
+├── ros2_online_race_node.py  # AutoDRIVE / F1TENTH ROS 2 düğümü (0.30s LiDAR watchdog + saf LiDAR rakip takibi)
+├── f1tenth_gym_runner.py     # Resmi F1TENTH Gym koşucusu (--slam-racing 2-fazlı keşif/yarış + AI rakipler)
 ├── donkey_online_client.py   # DonkeyCar TCP 9091 istemcisi
 ├── autodrive_direct_bridge.py # AutoDRIVE Socket.IO 4567 doğrudan köprü
 ├── sim_hud.py                # Ortak OpenCV HUD (kutu + BEV + LiDAR)
-├── orchestrator.py           # Merkezi CLI orkestratörü (doctor/test/eval/competition/visual-eval/benchmark/full-verify/launch)
+├── orchestrator.py           # Merkezi CLI orkestratörü (doctor/test/eval/competition/visual-eval/benchmark/unseen-tracks/sim-to-real/full-verify/launch)
 ├── visual_eval_suite.py      # 6 ortamlı görsel tanı paketi (1920x1080 harita + 4x OpenCVHUD)
 ├── run_sim_suite.py          # DonkeyCar/AutoDRIVE canlı test + benchmark + orkestratör köprüsü
+├── scripts/install_official_sims.py # DonkeySimWin, AutoDRIVE & F1TENTH Gym kurulumu
 ├── scripts/setup_autodrive.py # AutoDRIVE Docker/Unity kurulum doğrulama
+├── scripts/unseen_track_benchmark.py # Görülmemiş Fourier prosedürel pist saf LiDAR stres benchmark'ı
 ├── headless_eval.py          # Tur süresi / çarpışma raporu
 ├── CHANGELOG.md              # Sürüm geçmişi (Keep a Changelog / SemVer)
-├── tests/                    # 83 testlik pytest paketi
+├── tests/                    # Kapsamlı pytest test paketi
 ├── online_competitions/      # Yarışma adaptörleri
 ├── Dockerfile
 ├── docker-compose.yml

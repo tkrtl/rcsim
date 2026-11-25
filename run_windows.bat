@@ -76,7 +76,7 @@ if /I "%CMD%"=="f1tenth-live" (
     popd >nul
     exit /b %RC%
 )
-for %%C in (doctor test eval competition full-verify visual-eval) do (
+for %%C in (doctor test eval competition full-verify visual-eval unseen-tracks sim-to-real) do (
     if /I "%CMD%"=="%%C" (
         "%VENV_PYTHON%" "%PROJECT_ROOT%\orchestrator.py" %%C%EXTRA_ARGS%
         set "RC=%ERRORLEVEL%"
@@ -111,6 +111,8 @@ echo    eval          -^> 5 senaryolu headless pist degerlendirmesi
 echo    competition   -^> Avrupa 1:10 yarisma profilleri (BFMC, RoboRacer, Carolo-Cup)
 echo    full-verify   -^> Uctan uca dogrulama (doctor -^> test -^> eval -^> benchmark)
 echo    visual-eval   -^> 6 ortamli 1920x1080 gorsel teshis raporu
+echo    unseen-tracks -^> Prosedurel Fourier pistlerinde saf LiDAR stres testi
+echo    sim-to-real   -^> Sensor gecikmesi, gurultu, servo ve slip stres testi
 echo    help          -^> Bu kullanim menusunu goster
 echo.
 echo  Ornekler / Examples:
@@ -119,6 +121,8 @@ echo    run_windows.bat autodrive-live
 echo    run_windows.bat donkey-live --scene roboracingleague_1
 echo    run_windows.bat f1tenth-live --map Spielberg --rivals 1
 echo    run_windows.bat competition --quick --use-onnx
+echo    run_windows.bat unseen-tracks --quick
+echo    run_windows.bat sim-to-real --json
 echo    run_windows.bat doctor
 echo ========================================================================
 popd >nul

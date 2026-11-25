@@ -114,6 +114,8 @@ TOOLS_ACTIONS: Dict[str, Tuple[str, ...]] = {
     "competition": ("orchestrator.py", "competition", "--quick", "--use-onnx"),
     "eval": ("orchestrator.py", "eval", "--quick"),
     "visual_eval": ("orchestrator.py", "visual-eval", "--quick"),
+    "unseen_tracks": ("orchestrator.py", "unseen-tracks", "--quick"),
+    "sim_to_real": ("orchestrator.py", "sim-to-real"),
     "install_sims": ("scripts/install_official_sims.py", "--all"),
 }
 
@@ -124,6 +126,8 @@ TOOLS_PRESETS: Tuple[Tuple[str, str, str], ...] = (
     ("competition", "Avrupa Yarışması (Competition)", "BFMC, RoboRacer, Carolo-Cup (--use-onnx)"),
     ("eval", "Hızlı Pist Eval", "5 senaryolu headless pist değerlendirmesi"),
     ("visual_eval", "Görsel Tanı Raporu", "6 ortamlı 1920x1080 PNG teşhis raporu"),
+    ("unseen_tracks", "Görülmemiş Pist Testi", "Fourier pistlerde saf LiDAR (--quick)"),
+    ("sim_to_real", "Sim-to-Real Stres Testi", "Gecikme, gürültü, servo & slip doğrulaması"),
     ("install_sims", "Simülatörleri Kur (install-sims)", "DonkeySimWin, AutoDRIVE & F1TENTH kurulumu"),
 )
 
@@ -362,6 +366,8 @@ def build_launch_command(
         ]
         if bool(cfg.get("headless", False)):
             cmd.append("--headless")
+        if bool(cfg.get("slam_racing", False)):
+            cmd.append("--slam-racing")
         return cmd
 
     if tab_id == "gui":
@@ -385,6 +391,9 @@ def build_launch_command(
         serial_port = _coerce_str(cfg.get("serial_port"), "")
         if serial_port:
             cmd.extend(["--serial-port", serial_port])
+        record_telemetry = _coerce_str(cfg.get("record_telemetry"), "")
+        if record_telemetry:
+            cmd.extend(["--record-telemetry", record_telemetry])
         return cmd
 
     if tab_id == "tools":
@@ -659,6 +668,7 @@ class LauncherApp:
             "laps": tk.StringVar(value=str(f1_s.get("laps", "2"))),
             "max_speed": tk.StringVar(value=str(f1_s.get("max_speed", "6.5"))),
             "headless": tk.BooleanVar(value=bool(f1_s.get("headless", False))),
+            "slam_racing": tk.BooleanVar(value=bool(f1_s.get("slam_racing", False))),
         }
 
         gui_s = _tab("gui")
@@ -669,6 +679,7 @@ class LauncherApp:
             "pure_onnx": tk.BooleanVar(value=bool(gui_s.get("pure_onnx", False))),
             "strict_sensor_only": tk.BooleanVar(value=bool(gui_s.get("strict_sensor_only", False))),
             "serial_port": tk.StringVar(value=str(gui_s.get("serial_port", ""))),
+            "record_telemetry": tk.StringVar(value=str(gui_s.get("record_telemetry", ""))),
         }
 
         tools_s = _tab("tools")
@@ -1141,7 +1152,8 @@ class LauncherApp:
 
         flags_row = tk.Frame(frame, bg=BG_CARD)
         flags_row.grid(row=2, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 0))
-        self._add_checkbutton(flags_row, "Headless Mod (--headless)", v["headless"]).pack(side="left")
+        self._add_checkbutton(flags_row, "Headless Mod (--headless)", v["headless"]).pack(side="left", padx=(0, 18))
+        self._add_checkbutton(flags_row, "2-Fazlı SLAM Yarışı (--slam-racing)", v["slam_racing"]).pack(side="left")
         return frame
 
     def _build_gui_tab(self, parent: "tk.Frame") -> "tk.Frame":
@@ -1153,9 +1165,10 @@ class LauncherApp:
         self._add_labeled_combo(frame, 0, 1, "Fizik & Sensör Modu", v["realism"], GUI_REALISMS)
         self._add_labeled_entry(frame, 1, 0, "YOLO Güven Eşiği (--conf)", v["conf"])
         self._add_labeled_entry(frame, 1, 1, "ESP32 Seri Port (opsiyonel, ör. COM3)", v["serial_port"])
+        self._add_labeled_entry(frame, 2, 0, "Telemetri JSONL Kaydı (--record-telemetry, opsiyonel)", v["record_telemetry"])
 
         flags_row = tk.Frame(frame, bg=BG_CARD)
-        flags_row.grid(row=2, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 0))
+        flags_row.grid(row=3, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 0))
         self._add_checkbutton(flags_row, "Saf ONNX Çıkarım (--pure-onnx)", v["pure_onnx"]).pack(side="left", padx=(0, 18))
         self._add_checkbutton(flags_row, "Saf Sensör Modu (--strict-sensor-only)", v["strict_sensor_only"]).pack(side="left")
         return frame

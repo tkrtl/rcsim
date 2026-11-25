@@ -4,16 +4,19 @@ Unified orchestration, health check, test, evaluation, benchmark, and launch CLI
 for the 1:10 Autonomous RC Simulator.
 
 Subcommands:
-    doctor       Validate Python environment, imports, config, assets, and ONNX models
-    test         Run the pytest unit/integration test suite
-    eval         Run all 5 headless evaluation scenarios (--quick for 1 lap)
-    competition  Run European 1:10 competition profiles (BFMC, RoboRacer, Carolo-Cup)
-    benchmark    Run DonkeyCar and AutoDRIVE protocol benchmarks (--frames N)
-    full-verify  Run doctor -> test -> eval -> benchmark end-to-end
-    launch       Launch simulator/bridge target (gui, web, donkey, autodrive, ros2, sim-suite)
+    doctor        Validate Python environment, imports, config, assets, and ONNX models
+    test          Run the pytest unit/integration test suite
+    eval          Run all 5 headless evaluation scenarios (--quick for 1 lap)
+    competition   Run European 1:10 competition profiles (BFMC, RoboRacer, Carolo-Cup)
+    benchmark     Run DonkeyCar and AutoDRIVE protocol benchmarks (--frames N)
+    unseen-tracks Run procedural Fourier unseen-track pure-LiDAR stress benchmark
+    sim-to-real   Run Sim-to-Real latency, noise, servo, and slip stress validation
+    full-verify   Run doctor -> test -> eval -> benchmark end-to-end
+    launch        Launch simulator/bridge target (gui, web, donkey, autodrive, ros2, sim-suite)
 """
 
 import argparse
+import contextlib
 import importlib
 import json
 import os
@@ -21,6 +24,8 @@ import subprocess
 import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence
+
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
@@ -56,6 +61,10 @@ CORE_MODULES = (
     "perception_tracker",
     "fusion_and_controller",
     "core_racing_brain",
+    "competition_env",
+    "slam_mapper",
+    "telemetry_recorder",
+    "sim_to_real_harness",
     "headless_eval",
     "visual_eval_suite",
     "sim_hud",
@@ -63,6 +72,11 @@ CORE_MODULES = (
     "donkey_online_client",
     "autodrive_direct_bridge",
     "ros2_online_race_node",
+    "f1tenth_gym_runner",
+    "launcher_gui",
+    "scripts.unseen_track_benchmark",
+    "scripts.install_official_sims",
+    "scripts.setup_autodrive",
 )
 
 EXPECTED_ASSETS = (
@@ -593,6 +607,175 @@ def run_visual_eval_suite(quick: bool = False, out_dir: Optional[str] = None) ->
     return _run_visual(quick=quick, out_dir=out_dir)
 
 
+def run_unseen_tracks_suite(
+    quick: bool = False,
+    seeds: Optional[Sequence[int]] = None,
+    max_sec: Optional[float] = None,
+    dt: float = 0.02,
+    record_dir: Optional[str] = None,
+    quiet: bool = False,
+) -> Dict[str, Any]:
+    """Run procedural Fourier unseen-track pure-LiDAR benchmark via `scripts/unseen_track_benchmark.py`."""
+    from scripts.unseen_track_benchmark import DEFAULT_SEEDS, run_unseen_track_trial
+
+    if seeds is None:
+        seed_list = [int(DEFAULT_SEEDS[0])] if quick else [int(s) for s in DEFAULT_SEEDS]
+    else:
+        seed_list = [int(s) for s in seeds]
+    if not seed_list:
+        raise ValueError("seeds must not be empty")
+
+    max_sec_val = (25.0 if quick else 45.0) if max_sec is None else float(max_sec)
+    dt_val = float(dt)
+    if max_sec_val <= 0.0:
+        raise ValueError("max_sec must be positive")
+    if dt_val <= 0.0:
+        raise ValueError("dt must be positive")
+
+    if record_dir:
+        os.makedirs(record_dir, exist_ok=True)
+
+    started = time.perf_counter()
+    trials: List[Dict[str, Any]] = []
+    redirect_ctx = contextlib.redirect_stdout(sys.stderr) if quiet else contextlib.nullcontext()
+    with redirect_ctx:
+        for seed in seed_list:
+            rec_path = os.path.join(record_dir, f"track_seed_{seed}.jsonl") if record_dir else None
+            trials.append(
+                run_unseen_track_trial(
+                    seed=seed,
+                    max_sim_sec=max_sec_val,
+                    dt=dt_val,
+                    record_path=rec_path,
+                )
+            )
+
+    overall_ok = bool(trials) and all(bool(item.get("ok")) for item in trials)
+    return {
+        "ok": overall_ok,
+        "quick": bool(quick),
+        "seeds": seed_list,
+        "max_sec": max_sec_val,
+        "dt": dt_val,
+        "duration_sec": round(time.perf_counter() - started, 3),
+        "trials": trials,
+    }
+
+
+def _run_sim_to_real_component_checks() -> Dict[str, Any]:
+    """Run fast deterministic sanity checks across `sim_to_real_harness` primitives."""
+    import math
+    import numpy as np
+    from sim_to_real_harness import (
+        DynamicSlipEstimator,
+        SensorLatencyBuffer,
+        apply_servo_imperfections,
+        corrupt_lidar_scan,
+    )
+
+    buf = SensorLatencyBuffer(delay_sec=0.05)
+    buf.push(0.00, "a")
+    buf.push(0.02, "b")
+    buf.push(0.06, "c")
+    latency_ok = (
+        buf.pop_delayed(0.04) is None
+        and buf.pop_delayed(0.05) == "a"
+        and buf.pop_delayed(0.11) == "c"
+        and len(buf) == 0
+    )
+
+    clean = np.linspace(0.5, 10.0, 90, dtype=np.float64)
+    c1 = corrupt_lidar_scan(clean, dropout_prob=0.05, noise_std_m=0.04, max_range_m=12.0, rng=np.random.default_rng(7))
+    c2 = corrupt_lidar_scan(clean, dropout_prob=0.05, noise_std_m=0.04, max_range_m=12.0, rng=np.random.default_rng(7))
+    lidar_ok = bool(
+        c1.shape == clean.shape
+        and np.array_equal(c1, c2)
+        and np.all(np.isfinite(c1))
+        and np.all((c1 >= 0.05) & (c1 <= 12.0))
+    )
+
+    held = apply_servo_imperfections(0.12, 0.125, dt=0.02, deadband_rad=0.008)
+    slewed = apply_servo_imperfections(0.0, 0.45, dt=0.02, deadband_rad=0.008, lag_tau_sec=0.01, max_rate_rad_s=3.5)
+    servo_ok = bool(held == 0.12 and math.isclose(slewed, 3.5 * 0.02, rel_tol=0.0, abs_tol=1e-9))
+
+    est = DynamicSlipEstimator(wheelbase_m=0.32, understeer_gradient=0.015, max_gain=1.25)
+    exp_yaw = (4.0 / 0.32) * math.tan(0.25)
+    nom = est.update(0.25, 4.0, exp_yaw)
+    und = est.update(0.25, 4.0, 0.4 * exp_yaw)
+    low = est.update(0.25, 1.2, 0.1)
+    bounded = est.slip_compensated_steer(0.45, 6.0, 0.1, max_steer_rad=0.454)
+    slip_ok = bool(
+        nom["compensation_gain"] == 1.0
+        and 1.0 < und["compensation_gain"] <= 1.25
+        and low["compensation_gain"] == 1.0
+        and bounded <= 0.454
+    )
+
+    return {
+        "ok": bool(latency_ok and lidar_ok and servo_ok and slip_ok),
+        "latency_buffer_ok": bool(latency_ok),
+        "lidar_corruption_ok": bool(lidar_ok),
+        "servo_imperfections_ok": bool(servo_ok),
+        "dynamic_slip_estimator_ok": bool(slip_ok),
+    }
+
+
+def run_sim_to_real_suite(
+    quick: bool = False,
+    delay_sec: float = 0.05,
+    dropout_prob: float = 0.05,
+    noise_std_m: float = 0.04,
+    deadband_rad: float = 0.008,
+    sim_sec: Optional[float] = None,
+    dt: float = 0.02,
+    seed: int = 42,
+    use_slip_compensation: bool = True,
+    quiet: bool = False,
+) -> Dict[str, Any]:
+    """Run Sim-to-Real component validations and closed-loop stress test."""
+    from sim_to_real_harness import run_sim_to_real_stress_test
+
+    sim_sec_val = (15.0 if quick else 20.0) if sim_sec is None else float(sim_sec)
+    if sim_sec_val <= 0.0:
+        raise ValueError("sim_sec must be positive")
+    if float(dt) <= 0.0:
+        raise ValueError("dt must be positive")
+
+    started = time.perf_counter()
+    component_checks = _run_sim_to_real_component_checks()
+    redirect_ctx = contextlib.redirect_stdout(sys.stderr) if quiet else contextlib.nullcontext()
+    with redirect_ctx:
+        stress_test = run_sim_to_real_stress_test(
+            delay_sec=float(delay_sec),
+            dropout_prob=float(dropout_prob),
+            noise_std_m=float(noise_std_m),
+            deadband_rad=float(deadband_rad),
+            sim_sec=sim_sec_val,
+            dt=float(dt),
+            seed=int(seed),
+            use_slip_compensation=bool(use_slip_compensation),
+        )
+
+    overall_ok = bool(component_checks.get("ok") and stress_test.get("ok"))
+    return {
+        "ok": overall_ok,
+        "quick": bool(quick),
+        "duration_sec": round(time.perf_counter() - started, 3),
+        "params": {
+            "delay_sec": float(delay_sec),
+            "dropout_prob": float(dropout_prob),
+            "noise_std_m": float(noise_std_m),
+            "deadband_rad": float(deadband_rad),
+            "sim_sec": sim_sec_val,
+            "dt": float(dt),
+            "seed": int(seed),
+            "use_slip_compensation": bool(use_slip_compensation),
+        },
+        "component_checks": component_checks,
+        "stress_test": stress_test,
+    }
+
+
 def run_full_verify(quick: bool = False, json_out: Optional[str] = None) -> Dict[str, Any]:
     """Run doctor, pytest suite, 5-scenario eval suite, and protocol benchmarks."""
     started = time.perf_counter()
@@ -723,6 +906,46 @@ def _print_competition_summary(report: Dict[str, Any]) -> None:
     print("=" * 88)
 
 
+def _print_unseen_tracks_summary(report: Dict[str, Any]) -> None:
+    print("=" * 82)
+    print(
+        f" ORCHESTRATOR UNSEEN-TRACKS | ok={report['ok']} | quick={report['quick']} "
+        f"| seeds={report['seeds']} | {report['duration_sec']}s"
+    )
+    print("-" * 82)
+    for item in report["trials"]:
+        status = "PASS" if item.get("ok") else "FAIL"
+        print(
+            f" [{status}] seed={item['seed']:<3d} laps={item['laps_completed']} "
+            f"col={item['collisions']} avg_v={item['avg_speed_mps']:.2f} m/s "
+            f"steer_rms={item['steer_rms_rate_deg_s']:.1f} deg/s len={item['track_length_m']:.1f} m"
+        )
+    print("=" * 82)
+
+
+def _print_sim_to_real_summary(report: Dict[str, Any]) -> None:
+    comp = report["component_checks"]
+    st = report["stress_test"]
+    print("=" * 78)
+    print(
+        f" ORCHESTRATOR SIM-TO-REAL | ok={report['ok']} | quick={report['quick']} "
+        f"| {report['duration_sec']}s"
+    )
+    print("-" * 78)
+    print(
+        f" [{'PASS' if comp.get('ok') else 'FAIL'}] components "
+        f"latency={comp.get('latency_buffer_ok')} lidar={comp.get('lidar_corruption_ok')} "
+        f"servo={comp.get('servo_imperfections_ok')} slip={comp.get('dynamic_slip_estimator_ok')}"
+    )
+    print(
+        f" [{'PASS' if st.get('ok') else 'FAIL'}] stress_test "
+        f"laps={st.get('laps_completed')} col={st.get('collisions')} "
+        f"avg_v={st.get('avg_speed_mps', 0.0):.2f} m/s "
+        f"steer_rms={st.get('steer_rms_rate_deg_s', 0.0):.1f} deg/s sim_t={st.get('sim_time_sec', 0.0):.1f}s"
+    )
+    print("=" * 78)
+
+
 def _write_json_out(path: Optional[str], payload: Dict[str, Any]) -> None:
     if not path:
         return
@@ -774,6 +997,28 @@ def _build_parser() -> argparse.ArgumentParser:
     p_comp.add_argument("--quick", action="store_true", help="Run shorter evaluation per profile")
     p_comp.add_argument("--json", action="store_true", help="Print JSON report")
     p_comp.add_argument("--json-out", default=None, help="Write JSON report to file")
+
+    p_unseen = sub.add_parser("unseen-tracks", help="Run unseen procedural Fourier track pure-LiDAR benchmark")
+    p_unseen.add_argument("--quick", action="store_true", help="Run single seed (seed 11, 25s) quick stress pass")
+    p_unseen.add_argument("--seeds", nargs="+", default=None, help="Track RNG seeds (space or comma separated)")
+    p_unseen.add_argument("--max-sec", type=float, default=None, help="Simulation duration per track in seconds")
+    p_unseen.add_argument("--dt", type=float, default=0.02, help="Simulation step size in seconds (default: 0.02)")
+    p_unseen.add_argument("--record-dir", default=None, help="Optional directory to write per-seed JSONL logs")
+    p_unseen.add_argument("--json", action="store_true", help="Print JSON report")
+    p_unseen.add_argument("--json-out", default=None, help="Write JSON report to file")
+
+    p_s2r = sub.add_parser("sim-to-real", help="Run Sim-to-Real latency, noise, servo, and slip stress validation")
+    p_s2r.add_argument("--quick", action="store_true", help="Run shorter 15s closed-loop stress duration")
+    p_s2r.add_argument("--delay-sec", type=float, default=0.05, help="Sensor transport latency in seconds")
+    p_s2r.add_argument("--dropout-prob", type=float, default=0.05, help="LiDAR ray dropout probability [0..1]")
+    p_s2r.add_argument("--noise-std", type=float, default=0.04, help="LiDAR Gaussian noise std in meters")
+    p_s2r.add_argument("--deadband-rad", type=float, default=0.008, help="Servo deadband in radians")
+    p_s2r.add_argument("--sim-sec", type=float, default=None, help="Closed-loop stress duration in seconds")
+    p_s2r.add_argument("--dt", type=float, default=0.02, help="Simulation step size in seconds (default: 0.02)")
+    p_s2r.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed (default: 42)")
+    p_s2r.add_argument("--no-slip-comp", action="store_true", help="Disable DynamicSlipEstimator steering compensation")
+    p_s2r.add_argument("--json", action="store_true", help="Print JSON report")
+    p_s2r.add_argument("--json-out", default=None, help="Write JSON report to file")
 
     p_launch = sub.add_parser("launch", help="Launch a simulator or bridge target")
     p_launch.add_argument("target", choices=tuple(LAUNCH_TARGETS.keys()), help="Target entrypoint")
@@ -864,6 +1109,45 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
             _print_competition_summary(report)
+        return 0 if report["ok"] else 1
+
+    if args.command == "unseen-tracks":
+        from scripts.unseen_track_benchmark import _parse_seeds
+
+        parsed_seeds = _parse_seeds(args.seeds) if args.seeds else None
+        report = run_unseen_tracks_suite(
+            quick=args.quick,
+            seeds=parsed_seeds,
+            max_sec=args.max_sec,
+            dt=args.dt,
+            record_dir=args.record_dir,
+            quiet=bool(args.json),
+        )
+        _write_json_out(args.json_out, report)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            _print_unseen_tracks_summary(report)
+        return 0 if report["ok"] else 1
+
+    if args.command == "sim-to-real":
+        report = run_sim_to_real_suite(
+            quick=args.quick,
+            delay_sec=args.delay_sec,
+            dropout_prob=args.dropout_prob,
+            noise_std_m=args.noise_std,
+            deadband_rad=args.deadband_rad,
+            sim_sec=args.sim_sec,
+            dt=args.dt,
+            seed=args.seed,
+            use_slip_compensation=not args.no_slip_comp,
+            quiet=bool(args.json),
+        )
+        _write_json_out(args.json_out, report)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            _print_sim_to_real_summary(report)
         return 0 if report["ok"] else 1
 
     if args.command == "launch":

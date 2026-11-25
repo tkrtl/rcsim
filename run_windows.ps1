@@ -33,6 +33,8 @@ function Show-Usage {
     Write-Host "   competition   -> Avrupa 1:10 yarisma profilleri (BFMC, RoboRacer, Carolo-Cup)"
     Write-Host "   full-verify   -> Uctan uca dogrulama (doctor -> test -> eval -> benchmark)"
     Write-Host "   visual-eval   -> 6 ortamli 1920x1080 gorsel teshis raporu"
+    Write-Host "   unseen-tracks -> Prosedurel Fourier pistlerinde saf LiDAR stres testi"
+    Write-Host "   sim-to-real   -> Sensor gecikmesi, gurultu, servo ve slip stres testi"
     Write-Host "   help          -> Bu kullanim menusunu goster"
     Write-Host ""
     Write-Host " Ornekler / Examples:"
@@ -41,6 +43,8 @@ function Show-Usage {
     Write-Host "   .\run_windows.ps1 donkey-live --scene roboracingleague_1"
     Write-Host "   .\run_windows.ps1 f1tenth-live --map Spielberg --rivals 1"
     Write-Host "   .\run_windows.ps1 competition --quick --use-onnx"
+    Write-Host "   .\run_windows.ps1 unseen-tracks --quick"
+    Write-Host "   .\run_windows.ps1 sim-to-real --json"
     Write-Host "   .\run_windows.ps1 doctor"
     Write-Host "========================================================================" -ForegroundColor Cyan
 }
@@ -88,7 +92,7 @@ switch ($cmdLower) {
         & $VenvPython (Join-Path $ProjectRoot "f1tenth_gym_runner.py") @ExtraArgs
         exit $LASTEXITCODE
     }
-    { $_ -in @("doctor", "test", "eval", "competition", "full-verify", "visual-eval") } {
+    { $_ -in @("doctor", "test", "eval", "competition", "full-verify", "visual-eval", "unseen-tracks", "sim-to-real") } {
         & $VenvPython (Join-Path $ProjectRoot "orchestrator.py") $cmdLower @ExtraArgs
         exit $LASTEXITCODE
     }
