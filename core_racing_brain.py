@@ -473,6 +473,7 @@ class CoreRacingBrain:
         self.last_bev_info = None
 
         self.car_width_m = float(vehicle_cfg.get("width_m", 0.28) if car_width_m is None else car_width_m)
+        self.wheelbase_m = max(0.15, float(vehicle_cfg.get("wheelbase_m", 0.32)))
         self.safety_margin_m = float(control_cfg.get("safety_margin_m", 0.08) if safety_margin_m is None else safety_margin_m)
         self.disparity_thresh_m = float(control_cfg.get("disparity_thresh_m", 0.30) if disparity_thresh_m is None else disparity_thresh_m)
         self.max_lidar_range_m = float(lidar_cfg.get("max_range_m", 12.0) if max_lidar_range_m is None else max_lidar_range_m)
@@ -489,6 +490,11 @@ class CoreRacingBrain:
         if strict_sensor_only is None:
             strict_sensor_only = bool(control_cfg.get("strict_sensor_only", False))
         self.strict_sensor_only = bool(strict_sensor_only)
+
+        # Canli understeer / yanal kayma kestiricisi (sim_to_real_harness dongusel importunu onlemek icin yerel import)
+        from sim_to_real_harness import DynamicSlipEstimator
+
+        self.slip_estimator = DynamicSlipEstimator(wheelbase_m=self.wheelbase_m)
 
         # Zaman içi tespit takibi (flicker önleme) ve asenkron çıkarım
         track_cfg = perc_cfg.get("tracking", {})
@@ -516,6 +522,8 @@ class CoreRacingBrain:
 
         # Yumuşatma ve Durum Değişkenleri
         self.prev_steer_rad: float = 0.0
+        self._prev_base_steer_rad: float = 0.0
+        self._slip_delta_lpf: float = 0.0
         self._donkey_prev_steer: float = 0.0
         self.prev_cte: float = 0.0
         self.last_cmd_throttle: float = 0.0
@@ -571,6 +579,8 @@ class CoreRacingBrain:
         self._donkey_turn_sev_lpf = 0.0
         self._overtake_side = 0.0
         self._overtake_hold_until = 0.0
+        self._prev_base_steer_rad = self.prev_steer_rad
+        self._slip_delta_lpf = 0.0
 
     def _infer_frame(self, frame_bgr: np.ndarray) -> List[VisualDetection]:
         """Asenkron iş parçacığının çağırdığı saf çıkarım fonksiyonu."""
@@ -863,35 +873,10 @@ class CoreRacingBrain:
 
         return is_stop_sign_hold, is_emergency_ped_or_red, speed_mult, rule_str
 
-    def compute_lidar_camera_control(
-        self,
-        ranges: np.ndarray,
-        angle_min: float,
-        angle_max: float,
-        current_speed_mps: float,
-        camera_frame_bgr: Optional[np.ndarray] = None,
-        opponent_rel_xy: Optional[Tuple[float, float]] = None,
-        dt: Optional[float] = None,
-        track: Optional[Any] = None,
-        vehicle: Optional[Any] = None,
-        obstacles: Optional[List[Any]] = None,
-    ) -> ControlOutput:
-        """
-        2B LiDAR taraması ve opsiyonel RGB kamera görüntüsünü birleştirerek
-        direksiyon (radyan / normalize) ve hız/gaz komutlarını üretir.
-        """
-        wall_now = time.monotonic()
-        if dt is None:
-            dt = max(0.005, min(0.2, wall_now - self.last_step_ts))
-            self._clock = wall_now
-        else:
-            dt = float(dt)
-            self._clock += dt
-        self.last_step_ts = wall_now
-        now = self._clock
-
-        # 1. Kamera Çift Kademeli (Cascade) 12/14 Sınıf YOLO Çıkarımı
-        #    Asenkron modda LiDAR + BEV + kontrol döngüsü çıkarımı beklemez.
+    def _run_camera_perception_and_bev(
+        self, camera_frame_bgr: Optional[np.ndarray]
+    ) -> Tuple[List[VisualDetection], bool, Optional[Dict[str, Any]]]:
+        """Run asynchronous/synchronous YOLO cascade inference and BEV lane tracking."""
         detections: List[VisualDetection] = []
         detections_fresh = False
         if camera_frame_bgr is not None:
@@ -908,7 +893,7 @@ class CoreRacingBrain:
                         detections_fresh = True
                         detections = [replace(d) for d in latest]
                 elif self._async_primed:
-                    # Çıkarım bayatladı: güvenlik için eski tabela/ışık tespitlerini temizle
+                    # Cikarim bayatladi: guvenlik icin eski tabela/isik tespitlerini temizle
                     self.detection_tracker.reset()
                     self._last_tracked_detections = []
             else:
@@ -921,23 +906,15 @@ class CoreRacingBrain:
                 camera_frame_bgr, max_steer_rad=self.max_steer_rad
             )
         self.last_bev_info = bev_res
+        return detections, detections_fresh, bev_res
 
-        # 2. LiDAR Ön İşleme: inf/NaN temizliği + kenar korumalı 5 noktalı hareketli ortalama filtresi
+    def _preprocess_lidar_scan(
+        self, ranges: np.ndarray, angle_min: float, angle_max: float
+    ) -> Optional[Tuple[np.ndarray, np.ndarray, float]]:
+        """Clean non-finite/invalid LiDAR ranges and apply edge-preserving median + MA smoothing."""
         num_rays = len(ranges)
         if num_rays < 10:
-            return ControlOutput(
-                steering_rad=0.0,
-                steering_norm=0.0,
-                target_speed_mps=0.0,
-                throttle_norm=0.0,
-                brake_norm=1.0,
-                ttc_sec=0.0,
-                min_front_dist_m=0.0,
-                emergency_brake=True,
-                in_recovery=False,
-                status_text="LIDAR VERISI BEKLENIYOR",
-                detections=detections,
-            )
+            return None
 
         angles = np.linspace(angle_min, angle_max, num_rays, dtype=np.float32)
         angle_inc = abs(angle_max - angle_min) / max(1, num_rays - 1)
@@ -955,42 +932,19 @@ class CoreRacingBrain:
         kernel = np.ones(ma_w, dtype=np.float32) / ma_w
         padded_ranges = np.pad(med_ranges, (ma_w // 2, ma_w // 2), mode="edge")
         proc_ranges = np.convolve(padded_ranges, kernel, mode="valid")
+        return proc_ranges, angles, angle_inc
 
-        # 3. Kamera + LiDAR Açısal Füzyon ve Zamansal Takip
-        #    Yeni çıkarım gelmeyen 50 Hz adımlarda takipçiyi ilerletmeden canlı LiDAR mesafesini yeniden yansıt.
-        dynamic_margin_scale = 1.0
-        if camera_frame_bgr is not None:
-            if detections_fresh or self._last_tracked_detections is None:
-                dynamic_margin_scale = self._fuse_detections_with_lidar(detections, proc_ranges, angles)
-                self._last_tracked_detections = self._apply_temporal_tracking(
-                    detections, camera_frame_bgr
-                )
-                detections = [replace(d) for d in self._last_tracked_detections]
-            elif self._last_tracked_detections:
-                detections = [replace(d) for d in self._last_tracked_detections]
-                dynamic_margin_scale = self._fuse_detections_with_lidar(detections, proc_ranges, angles)
-
-        # Semantik Tabela ve Trafik Işığı Kurallarını İşlet
-        stop_sign_hold, ped_or_red_stop, speed_mult, sign_rule_str = self._evaluate_semantic_rules(
-            now=now,
-            detections=detections,
-            proc_ranges=proc_ranges,
-            angles=angles,
-            current_speed_mps=current_speed_mps,
-        )
-
-        # F1TENTH 1v1 rakip odometri füzyonu
-        if opponent_rel_xy is not None:
-            ox, oy = opponent_rel_xy
-            opp_dist = math.hypot(ox, oy)
-            if ox > -0.25 and 0.2 < opp_dist < 5.0:
-                opp_angle = math.atan2(oy, ox)
-                opp_sector = np.abs(angles - opp_angle) < math.atan2(0.28, opp_dist)
-                proc_ranges[opp_sector] = np.minimum(proc_ranges[opp_sector], opp_dist)
-                dynamic_margin_scale = max(dynamic_margin_scale, 1.35)
-
-        # 4. Takılma Kurtarma Durum Makinesi (Stuck Recovery State Machine)
-        is_intentionally_stopped = stop_sign_hold or ped_or_red_stop or (now < self.parking_until)
+    def _step_recovery_fsm(
+        self,
+        now: float,
+        dt: float,
+        proc_ranges: np.ndarray,
+        angles: np.ndarray,
+        current_speed_mps: float,
+        is_intentionally_stopped: bool,
+        detections: List[VisualDetection],
+    ) -> Optional[ControlOutput]:
+        """Update stuck-recovery FSM and return reverse maneuver ControlOutput when active."""
         if is_intentionally_stopped and self.recovery_remaining_sec > 0.0:
             self.recovery_remaining_sec = 0.0
             self.stall_Accum_sec = 0.0
@@ -1049,8 +1003,18 @@ class CoreRacingBrain:
                 )
         else:
             self.stall_Accum_sec = max(0.0, self.stall_Accum_sec - 1.5 * dt)
+        return None
 
-        # 5. Ön ±78° Sürüş Görüş Alanını (FOV) Filtrele
+    def _build_masked_fov_ranges(
+        self,
+        now: float,
+        proc_ranges: np.ndarray,
+        angles: np.ndarray,
+        angle_inc: float,
+        current_speed_mps: float,
+        dynamic_margin_scale: float,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, int, float]:
+        """Slice front +-78 deg FOV and apply disparity extender, close safety bubble, and no-entry mask."""
         fov_limit = math.radians(78.0)
         fov_mask = (angles >= -fov_limit) & (angles <= fov_limit)
         fov_indices = np.where(fov_mask)[0]
@@ -1064,11 +1028,9 @@ class CoreRacingBrain:
             min(0.34, base_half_width + 0.06 + 0.012 * max(0.0, float(current_speed_mps))),
         ) * dynamic_margin_scale
 
-        # 6. Disparity Extender (Değişmez raw_fov üzerinden tespit, fov_ranges içine güvenli yazım)
         raw_fov = fov_ranges.copy()
         self._apply_disparity_extender(raw_fov, fov_ranges, angle_inc, effective_half_width, self.disparity_thresh_m)
 
-        # 7. Yalnızca Çok Yakın Engel (< 0.90m) İçin Dar Safety Bubble (ham ışın üzerinde)
         min_idx = int(np.argmin(raw_fov))
         r_min = max(0.12, float(raw_fov[min_idx]))
         masked_ranges = fov_ranges.copy()
@@ -1083,15 +1045,71 @@ class CoreRacingBrain:
                 b_end = min(n_fov, min_idx + bubble_radius_rays + 1)
                 masked_ranges[b_start:b_end] = 0.0
 
-        # Girilmez yönü (sign_no_entry) yalnızca boşluk seçicisinde kapat (d_left/d_right duvar itmesini bozmadan)
+        # Girilmez yonu (sign_no_entry) yalnizca bosluk secicisinde kapat (d_left/d_right duvar itmesini bozmadan)
         if now < self.no_entry_until:
             ne_min, ne_max = self.no_entry_sector
             ne_mask_fov = (fov_angles >= ne_min) & (fov_angles <= ne_max)
             masked_ranges[ne_mask_fov] = 0.0
 
-        # 8. En İyi Boşluk (Max-Gap) Bulucu ve Dinamik Sollama (Overtake) Planlayıcısı
+        return fov_angles, fov_ranges, raw_fov, masked_ranges, fov_limit, min_idx, r_min
+
+    @staticmethod
+    def _estimate_corridor_clearance(proc_ranges: np.ndarray, angles: np.ndarray) -> Dict[str, float]:
+        """Estimate front/side/flank clearances, map-free centering bias, and local lateral width."""
         front_center_mask = (angles >= -math.radians(11.0)) & (angles <= math.radians(11.0))
         d_front_center = float(np.percentile(proc_ranges[front_center_mask], 20)) if np.any(front_center_mask) else 6.0
+
+        left_mask = (angles >= math.radians(20.0)) & (angles <= math.radians(65.0))
+        right_mask = (angles >= -math.radians(65.0)) & (angles <= -math.radians(20.0))
+        d_left = float(np.percentile(proc_ranges[left_mask], 20)) if np.any(left_mask) else 1.2
+        d_right = float(np.percentile(proc_ranges[right_mask], 20)) if np.any(right_mask) else 1.2
+
+        corridor_w = max(0.5, d_left + d_right)
+        center_bias = math.radians(5.0) * ((d_left - d_right) / corridor_w)
+        left_rep = math.radians(16.0) * (max(0.0, (0.70 - d_left) / 0.70) ** 1.25)
+        right_rep = math.radians(16.0) * (max(0.0, (0.70 - d_right) / 0.70) ** 1.25)
+        corridor_bias = center_bias + (right_rep - left_rep)
+
+        left_flank_mask = (angles >= math.radians(45.0)) & (angles <= math.radians(105.0))
+        right_flank_mask = (angles >= -math.radians(105.0)) & (angles <= -math.radians(45.0))
+        has_left_flank = bool(np.any(left_flank_mask))
+        has_right_flank = bool(np.any(right_flank_mask))
+        d_left_flank = float(np.percentile(proc_ranges[left_flank_mask], 15)) if has_left_flank else 3.0
+        d_right_flank = float(np.percentile(proc_ranges[right_flank_mask], 15)) if has_right_flank else 3.0
+        d_flank = min(d_left_flank, d_right_flank)
+
+        front_q_mask = (angles >= -math.radians(45.0)) & (angles <= math.radians(45.0))
+        d_front_q = float(np.percentile(proc_ranges[front_q_mask], 10)) if np.any(front_q_mask) else 3.0
+
+        eff_left = min(d_left, d_left_flank) if has_left_flank else d_left
+        eff_right = min(d_right, d_right_flank) if has_right_flank else d_right
+        corridor_width_m = max(0.5, eff_left + eff_right)
+
+        return {
+            "d_front_center": d_front_center,
+            "d_left": d_left,
+            "d_right": d_right,
+            "corridor_bias": corridor_bias,
+            "d_flank": d_flank,
+            "d_front_q": d_front_q,
+            "corridor_width_m": corridor_width_m,
+        }
+
+    def _plan_overtake_and_two_lane(
+        self,
+        now: float,
+        proc_ranges: np.ndarray,
+        angles: np.ndarray,
+        detections: List[VisualDetection],
+        d_front_center: float,
+        d_left: float,
+        d_right: float,
+        corridor_bias: float,
+        track: Optional[Any],
+        vehicle: Optional[Any],
+        obstacles: Optional[List[Any]],
+    ) -> Tuple[bool, float, float, bool, Optional[Dict[str, Any]], bool, bool, Optional[float], Optional[Any]]:
+        """Evaluate front obstruction, optional two-lane solid tailing, and dynamic overtake side hold."""
         has_front_obstruction = (d_front_center < 3.2) or any(
             d.cls_id == 0
             and getattr(d, "lidar_confirmed", True)
@@ -1139,18 +1157,6 @@ class CoreRacingBrain:
             if obstacles_eff is not None and not two_lane_has_blocker:
                 has_front_obstruction = False
 
-        # Yan Duvar Dengeleme ve Bariyer İtme Kuvveti (Map-Free Koridor Merkezleme)
-        left_mask = (angles >= math.radians(20.0)) & (angles <= math.radians(65.0))
-        right_mask = (angles >= -math.radians(65.0)) & (angles <= -math.radians(20.0))
-        d_left = float(np.percentile(proc_ranges[left_mask], 20)) if np.any(left_mask) else 1.2
-        d_right = float(np.percentile(proc_ranges[right_mask], 20)) if np.any(right_mask) else 1.2
-
-        corridor_w = max(0.5, d_left + d_right)
-        center_bias = math.radians(5.0) * ((d_left - d_right) / corridor_w)
-        left_rep = math.radians(16.0) * (max(0.0, (0.70 - d_left) / 0.70) ** 1.25)
-        right_rep = math.radians(16.0) * (max(0.0, (0.70 - d_right) / 0.70) ** 1.25)
-        corridor_bias = center_bias + (right_rep - left_rep)
-
         if has_front_obstruction:
             left_pass_mask = (angles >= math.radians(14.0)) & (angles <= math.radians(45.0))
             right_pass_mask = (angles >= -math.radians(45.0)) & (angles <= -math.radians(14.0))
@@ -1187,6 +1193,34 @@ class CoreRacingBrain:
         elif now >= self._overtake_hold_until:
             self._overtake_side = 0.0
 
+        return (
+            overtake_active,
+            overtake_angle,
+            corridor_bias,
+            two_lane_active,
+            two_lane_cl,
+            two_lane_solid,
+            two_lane_has_blocker,
+            tail_target_speed,
+            track_eff,
+        )
+
+    def _select_gap_steering(
+        self,
+        fov_angles: np.ndarray,
+        fov_ranges: np.ndarray,
+        masked_ranges: np.ndarray,
+        fov_limit: float,
+        r_min: float,
+        min_idx: int,
+        d_front_center: float,
+        d_left: float,
+        d_right: float,
+        corridor_bias: float,
+        overtake_active: bool,
+        overtake_angle: float,
+    ) -> Tuple[float, float, bool]:
+        """Select primary Follow-The-Gap steering target, passable gap width, and blockade flag."""
         gap_threshold = 1.50
         open_mask = masked_ranges > gap_threshold
         if not np.any(open_mask):
@@ -1197,8 +1231,6 @@ class CoreRacingBrain:
         is_blockade = False
         if not np.any(open_mask):
             best_idx = int(np.argmax(masked_ranges))
-            best_start = best_idx
-            best_end = best_idx
             is_blockade = (d_front_center < 2.0)
             raw_steer_rad = float(fov_angles[best_idx]) + corridor_bias * 0.5
             if r_min < 1.35:
@@ -1206,56 +1238,77 @@ class CoreRacingBrain:
                 if abs(angle_b) < math.radians(25.0):
                     obs_side = (1.0 if angle_b >= 0.0 else -1.0) if abs(angle_b) >= math.radians(3.0) else (1.0 if d_left < d_right else -1.0)
                     raw_steer_rad -= obs_side * math.radians(16.0) * min(1.0, (1.35 - r_min) / 0.65)
+            return raw_steer_rad, passable_width_m, is_blockade
+
+        gap_ref_angle = overtake_angle if overtake_active else 0.5 * self.prev_steer_rad
+        best_start, best_end = self._find_max_gap(open_mask, masked_ranges, angles=fov_angles, ref_angle=gap_ref_angle)
+        gap_slice = masked_ranges[best_start : best_end + 1]
+        if len(gap_slice) <= 0:
+            raw_steer_rad = float(fov_angles[int(np.argmax(fov_ranges))]) + corridor_bias
+            return raw_steer_rad, passable_width_m, is_blockade
+
+        gap_angles = fov_angles[best_start : best_end + 1]
+        gap_depth = float(np.median(gap_slice))
+        gap_span = abs(float(fov_angles[best_end] - fov_angles[best_start]))
+        passable_width_m = 2.0 * gap_depth * math.tan(gap_span / 2.0)
+
+        # Darbogaz ve Ezilme Reddi: 0.78m altindaki gecitlere dalma
+        if passable_width_m < 0.78 and d_front_center < 2.0:
+            is_blockade = True
+            raw_steer_rad = corridor_bias
+            if r_min < 1.35:
+                angle_b = float(fov_angles[min_idx])
+                if abs(angle_b) < math.radians(25.0):
+                    obs_side = (1.0 if angle_b >= 0.0 else -1.0) if abs(angle_b) >= math.radians(3.0) else (1.0 if d_left < d_right else -1.0)
+                    raw_steer_rad -= obs_side * math.radians(16.0) * min(1.0, (1.35 - r_min) / 0.65)
+            return raw_steer_rad, passable_width_m, is_blockade
+
+        ref_target_angle = overtake_angle if overtake_active else 0.5 * self.prev_steer_rad
+        angle_pen = 0.22 if overtake_active else 0.18
+        weighted_depths = gap_slice * (1.0 - angle_pen * (np.abs(gap_angles - ref_target_angle) / fov_limit))
+        w_max = float(np.max(weighted_depths))
+        seed_idx = int(np.argmax(weighted_depths))
+        plateau_thresh = 0.94 * w_max
+        lo = seed_idx
+        while lo > 0 and weighted_depths[lo - 1] >= plateau_thresh:
+            lo -= 1
+        hi = seed_idx
+        n_w = len(weighted_depths)
+        while hi + 1 < n_w and weighted_depths[hi + 1] >= plateau_thresh:
+            hi += 1
+        p_weights = weighted_depths[lo : hi + 1]
+        w_sum = float(np.sum(p_weights))
+        if w_sum > 1e-6:
+            best_point_angle = float(np.sum(gap_angles[lo : hi + 1] * p_weights) / w_sum)
         else:
-            gap_ref_angle = overtake_angle if overtake_active else 0.5 * self.prev_steer_rad
-            best_start, best_end = self._find_max_gap(open_mask, masked_ranges, angles=fov_angles, ref_angle=gap_ref_angle)
-            gap_slice = masked_ranges[best_start : best_end + 1]
-            if len(gap_slice) > 0:
-                gap_angles = fov_angles[best_start : best_end + 1]
-                gap_depth = float(np.median(gap_slice))
-                gap_span = abs(float(fov_angles[best_end] - fov_angles[best_start]))
-                passable_width_m = 2.0 * gap_depth * math.tan(gap_span / 2.0)
+            best_point_angle = float(gap_angles[seed_idx])
+        gap_center_angle = 0.5 * (float(gap_angles[0]) + float(gap_angles[-1]))
+        base_gap_steer = 0.60 * best_point_angle + 0.40 * gap_center_angle
+        bias_eff = corridor_bias
+        if gap_depth > 2.2 and (base_gap_steer * bias_eff < 0.0):
+            att_t = float(np.clip((abs(base_gap_steer) - math.radians(5.0)) / math.radians(10.0), 0.0, 1.0))
+            bias_eff *= (1.0 - 0.70 * att_t)
+        raw_steer_rad = base_gap_steer + bias_eff
+        return raw_steer_rad, passable_width_m, is_blockade
 
-                # Darboğaz ve Ezilme Reddi: 0.78m altındaki geçitlere dalma
-                if passable_width_m < 0.78 and d_front_center < 2.0:
-                    is_blockade = True
-                    raw_steer_rad = corridor_bias
-                    if r_min < 1.35:
-                        angle_b = float(fov_angles[min_idx])
-                        if abs(angle_b) < math.radians(25.0):
-                            obs_side = (1.0 if angle_b >= 0.0 else -1.0) if abs(angle_b) >= math.radians(3.0) else (1.0 if d_left < d_right else -1.0)
-                            raw_steer_rad -= obs_side * math.radians(16.0) * min(1.0, (1.35 - r_min) / 0.65)
-                else:
-                    ref_target_angle = overtake_angle if overtake_active else 0.5 * self.prev_steer_rad
-                    angle_pen = 0.22 if overtake_active else 0.18
-                    weighted_depths = gap_slice * (1.0 - angle_pen * (np.abs(gap_angles - ref_target_angle) / fov_limit))
-                    w_max = float(np.max(weighted_depths))
-                    seed_idx = int(np.argmax(weighted_depths))
-                    plateau_thresh = 0.94 * w_max
-                    lo = seed_idx
-                    while lo > 0 and weighted_depths[lo - 1] >= plateau_thresh:
-                        lo -= 1
-                    hi = seed_idx
-                    n_w = len(weighted_depths)
-                    while hi + 1 < n_w and weighted_depths[hi + 1] >= plateau_thresh:
-                        hi += 1
-                    p_weights = weighted_depths[lo : hi + 1]
-                    w_sum = float(np.sum(p_weights))
-                    if w_sum > 1e-6:
-                        best_point_angle = float(np.sum(gap_angles[lo : hi + 1] * p_weights) / w_sum)
-                    else:
-                        best_point_angle = float(gap_angles[seed_idx])
-                    gap_center_angle = 0.5 * (float(gap_angles[0]) + float(gap_angles[-1]))
-                    base_gap_steer = 0.60 * best_point_angle + 0.40 * gap_center_angle
-                    bias_eff = corridor_bias
-                    if gap_depth > 2.2 and (base_gap_steer * bias_eff < 0.0):
-                        att_t = float(np.clip((abs(base_gap_steer) - math.radians(5.0)) / math.radians(10.0), 0.0, 1.0))
-                        bias_eff *= (1.0 - 0.70 * att_t)
-                    raw_steer_rad = base_gap_steer + bias_eff
-            else:
-                raw_steer_rad = float(fov_angles[int(np.argmax(fov_ranges))]) + corridor_bias
-
-        # İki şeritli pistlerde (bfmc_smart_city, carolo_cup) sağ şerit bağlılığı (target_lat = -0.42m)
+    def _blend_two_lane_and_bev_steer(
+        self,
+        raw_steer_rad: float,
+        r_min: float,
+        d_front_center: float,
+        d_right: float,
+        detections: List[VisualDetection],
+        bev_res: Optional[Dict[str, Any]],
+        two_lane_active: bool,
+        two_lane_cl: Optional[Dict[str, Any]],
+        two_lane_solid: bool,
+        two_lane_has_blocker: bool,
+        tail_target_speed: Optional[float],
+        overtake_active: bool,
+        track_eff: Optional[Any],
+        vehicle: Optional[Any],
+    ) -> float:
+        """Blend right-lane guidance on two-lane tracks and BEV white-line steering when clear."""
         if two_lane_active and two_lane_cl is not None and (tail_target_speed is not None or (not overtake_active and not two_lane_has_blocker)):
             target_lat = -0.42
             lat_err_m = float(two_lane_cl["lateral_error"])
@@ -1269,7 +1322,7 @@ class CoreRacingBrain:
             rl_x = float(la_cx) - la_ty * target_lat
             rl_y = float(la_cy) + la_tx * target_lat
             rl_goal = math.atan2(rl_y - float(vehicle.y), rl_x - float(vehicle.x))
-            wheelbase_rl = max(0.15, float(getattr(vehicle, "L", 0.32)))
+            wheelbase_rl = max(0.15, float(getattr(vehicle, "L", self.wheelbase_m)))
             actual_ld_rl = max(0.8, math.hypot(rl_x - float(vehicle.x), rl_y - float(vehicle.y)))
             alpha_rl = (rl_goal - float(vehicle.heading) + math.pi) % (2.0 * math.pi) - math.pi
             rl_steer = math.atan2(2.0 * wheelbase_rl * math.sin(alpha_rl), actual_ld_rl)
@@ -1284,7 +1337,6 @@ class CoreRacingBrain:
                 blend_w *= max(0.15, (r_min - 0.35) / 0.40)
             raw_steer_rad = (1.0 - blend_w) * raw_steer_rad + blend_w * rl_steer
 
-        # Pistte duba (traffic_cone) olmadığında Kuşbakışı BEV Beyaz Şerit Takipçisi desteği (ön engel yoksa)
         cone_detected = any(d.cls_id == 2 and getattr(d, "lidar_confirmed", True) for d in detections)
         if (
             not cone_detected
@@ -1300,7 +1352,18 @@ class CoreRacingBrain:
             )
             bev_w = (0.14 if two_lane_active else 0.18) * clr_factor
             raw_steer_rad = bev_w * bev_res["steer_rad"] + (1.0 - bev_w) * raw_steer_rad
+        return raw_steer_rad
 
+    def _filter_and_limit_steering(
+        self,
+        raw_steer_rad: float,
+        current_speed_mps: float,
+        dt: float,
+        r_min: float,
+        overtake_active: bool,
+        yaw_rate_rad_s: Optional[float] = None,
+    ) -> Tuple[float, float]:
+        """Apply speed attenuation, derivative damping, live slip compensation, EMA filter, and slew clamp."""
         dt_safe = max(0.002, min(0.20, float(dt)))
         if not overtake_active and r_min > 1.0:
             small_blend = 1.0 - float(np.clip((abs(raw_steer_rad) - math.radians(10.0)) / math.radians(3.0), 0.0, 1.0))
@@ -1318,29 +1381,71 @@ class CoreRacingBrain:
         self._prev_raw_steer_rad = raw_steer_rad
 
         tau_steer = 0.030 if (r_min < 0.95 or overtake_active) else 0.065
+        if r_min < 0.65:
+            slew_mult = 2.30
+        elif r_min < 0.90 or overtake_active:
+            slew_mult = 1.50
+        else:
+            slew_mult = 1.0
+        max_rate = self.max_steer_rate_rad_s * slew_mult
+        max_delta = max_rate * dt_safe
+
         if not self._has_prev_steer:
             ema_cold = 0.80 if (r_min < 0.95 or overtake_active) else 0.75
-            steer_rad = float(np.clip(ema_cold * raw_steer_rad + (1.0 - ema_cold) * self.prev_steer_rad, -self.max_steer_rad, self.max_steer_rad))
+            base_steer = float(
+                np.clip(
+                    ema_cold * raw_steer_rad + (1.0 - ema_cold) * self._prev_base_steer_rad,
+                    -self.max_steer_rad,
+                    self.max_steer_rad,
+                )
+            )
         else:
             alpha_dt = 1.0 - math.exp(-dt_safe / tau_steer)
-            steer_rad = alpha_dt * raw_steer_rad + (1.0 - alpha_dt) * self.prev_steer_rad
-            if r_min < 0.65:
-                slew_mult = 2.30
-            elif r_min < 0.90 or overtake_active:
-                slew_mult = 1.50
-            else:
-                slew_mult = 1.0
-            max_rate = self.max_steer_rate_rad_s * slew_mult
-            max_delta = max_rate * dt_safe
+            base_steer = alpha_dt * raw_steer_rad + (1.0 - alpha_dt) * self._prev_base_steer_rad
+            delta_b = base_steer - self._prev_base_steer_rad
+            if abs(delta_b) > max_delta:
+                base_steer = self._prev_base_steer_rad + math.copysign(max_delta, delta_b)
+            base_steer = float(np.clip(base_steer, -self.max_steer_rad, self.max_steer_rad))
+        self._prev_base_steer_rad = base_steer
+
+        target_slip_delta = 0.0
+        if yaw_rate_rad_s is not None and math.isfinite(float(yaw_rate_rad_s)):
+            speed_f = float(current_speed_mps)
+            if speed_f > 1.5:
+                comp_steer = self.slip_estimator.slip_compensated_steer(
+                    base_steer,
+                    speed_f,
+                    float(yaw_rate_rad_s),
+                    max_steer_rad=self.max_steer_rad,
+                )
+                target_slip_delta = comp_steer - base_steer
+
+        if not self._has_prev_steer:
+            self._slip_delta_lpf = target_slip_delta
+            steer_rad = float(np.clip(base_steer + self._slip_delta_lpf, -self.max_steer_rad, self.max_steer_rad))
+        else:
+            alpha_slip = 1.0 - math.exp(-dt_safe / 0.045)
+            self._slip_delta_lpf += alpha_slip * (target_slip_delta - self._slip_delta_lpf)
+            steer_rad = base_steer + self._slip_delta_lpf
             delta_s = steer_rad - self.prev_steer_rad
             if abs(delta_s) > max_delta:
                 steer_rad = self.prev_steer_rad + math.copysign(max_delta, delta_s)
             steer_rad = float(np.clip(steer_rad, -self.max_steer_rad, self.max_steer_rad))
+
         self.prev_steer_rad = steer_rad
         self._has_prev_steer = True
         steer_norm = float(np.clip(steer_rad / self.max_steer_rad, -1.0, 1.0))
+        return steer_rad, steer_norm
 
-        # 9. Yönelinen Seyir Koridoru (Kavisli Ackermann Yörüngesi) Boyunca Dinamik TTC ve Acil Fren Analizi
+    def _estimate_curved_corridor_clearance(
+        self,
+        proc_ranges: np.ndarray,
+        angles: np.ndarray,
+        steer_rad: float,
+        r_min: float,
+        vehicle: Optional[Any] = None,
+    ) -> Tuple[float, float, float]:
+        """Project Ackermann curved trajectory corridor to measure tangent and arc clearance."""
         corridor_half = math.radians(11.0)
         corridor_mask = (angles >= steer_rad - corridor_half) & (angles <= steer_rad + corridor_half)
         corridor_ranges = proc_ranges[corridor_mask]
@@ -1349,7 +1454,7 @@ class CoreRacingBrain:
         d_min_corridor = cone_min_corridor
         d_curve_open = min(6.0, float(d_corridor))
         if len(proc_ranges) > 0:
-            wheelbase_m = max(0.15, float(getattr(vehicle, "L", 0.32))) if vehicle is not None else 0.32
+            wheelbase_m = max(0.15, float(getattr(vehicle, "L", self.wheelbase_m))) if vehicle is not None else self.wheelbase_m
             kappa = math.tan(steer_rad) / wheelbase_m
             fwd_pred_mask = (angles >= -math.radians(55.0)) & (angles <= math.radians(55.0))
             if np.any(fwd_pred_mask):
@@ -1367,11 +1472,297 @@ class CoreRacingBrain:
                 in_pred_tube = (x_p > 0.15) & (np.abs(y_rel_pred) < 0.30)
                 if np.any(in_pred_tube):
                     d_curve_open = min(6.0, float(np.min(r_p[in_pred_tube])))
+        return d_corridor, d_min_corridor, d_curve_open
+
+    @staticmethod
+    def _compute_adaptive_curve_brake_speed(
+        d_curve_open: float,
+        corridor_width_m: float,
+    ) -> Optional[float]:
+        """
+        Compute width-adaptive predictive curve-braking speed limit.
+
+        Narrow chicanes (< 2.4m) apply conservative decel, larger margin, and earlier
+        lookahead trigger during corner approach (`entry_ramp` above 1.25m) while
+        keeping baseline agility when already weaving close past obstacles; wide
+        sweeping corners (>= 2.4m) permit higher safe entry speeds without spurious
+        braking while preserving close-wall stopping safety.
+        """
+        d_open = float(d_curve_open)
+        w = float(corridor_width_m)
+        if w < 2.40:
+            t = float(np.clip((w - 1.20) / 1.20, 0.0, 1.0))
+            entry_ramp = float(np.clip((d_open - 1.25) / 0.85, 0.0, 1.0))
+            curve_decel = 3.80 - 1.15 * (1.0 - t) * entry_ramp
+            curve_margin = 0.55 + 0.22 * (1.0 - t) * entry_ramp
+            trigger_dist = 4.50 + 0.65 * (1.0 - t)
+        else:
+            t = float(np.clip((w - 2.40) / 1.20, 0.0, 1.0))
+            # Preserve full baseline braking margin when an obstacle is closely inside the arc (< 1.95m)
+            open_ramp = float(np.clip((d_open - 1.95) / 0.65, 0.0, 1.0))
+            curve_decel = 3.80 + 1.20 * t * open_ramp
+            curve_margin = 0.55 - 0.10 * t * open_ramp
+            trigger_dist = 4.50 - 0.90 * t
+
+        if d_open >= trigger_dist:
+            return None
+        return math.sqrt(2.0 * curve_decel * max(0.25, d_open - curve_margin))
+
+    def _compute_target_speed_and_pedals(
+        self,
+        now: float,
+        steer_rad: float,
+        current_speed_mps: float,
+        d_corridor: float,
+        d_curve_open: float,
+        d_flank: float,
+        d_front_q: float,
+        corridor_width_m: float,
+        r_min: float,
+        passable_width_m: float,
+        is_blockade: bool,
+        overtake_active: bool,
+        ped_or_red_stop: bool,
+        speed_mult: float,
+        tail_target_speed: Optional[float],
+    ) -> Tuple[float, float, float]:
+        """Compute target speed with curved/flank/semantic caps and convert to throttle/brake commands."""
+        dist_factor = min(1.0, max(0.20, d_corridor / self.d_lookahead_m))
+        steer_factor = math.exp(-self.k_steer * abs(steer_rad))
+        highway_scale = min(1.30, self.throttle_max / 0.50)
+        effective_vmax = self.v_max_mps * highway_scale
+
+        if passable_width_m >= 0.85 and d_corridor > 2.4 and r_min > 1.0:
+            dist_factor = max(dist_factor, 0.72)
+
+        if is_blockade:
+            v_target = 1.20 * min(1.15, highway_scale)
+        else:
+            v_target = (self.v_min_mps + (effective_vmax - self.v_min_mps) * steer_factor * dist_factor) * speed_mult
+            if overtake_active and r_min > 1.15:
+                v_target = max(v_target, min(3.8 * highway_scale, effective_vmax * 0.70))
+            if now < self.priority_until and speed_mult >= 1.0:
+                p_min = float(self.semantics.get("priority_min_speed_mps", 4.2)) * highway_scale
+                p_curve_floor = p_min * math.exp(-1.55 * abs(steer_rad))
+                p_safe_cap = math.sqrt(2.0 * 2.5 * max(0.14, d_corridor - 0.45))
+                v_target = max(v_target, min(p_curve_floor, p_safe_cap))
+
+        # Kinematik fren mesafesi korumasi (Sikan/viraj girisinde duvara carpmayi engeller)
+        v_brake_cap = math.sqrt(2.0 * 2.8 * max(0.14, d_corridor - 0.42))
+        v_target = min(v_target, v_brake_cap)
+
+        # Genislige uyumlu kavisli Ackermann koridoru boyunca ongorulu viraj frenlemesi
+        if not ped_or_red_stop:
+            v_curve_brake = self._compute_adaptive_curve_brake_speed(d_curve_open, corridor_width_m)
+            if v_curve_brake is not None:
+                v_target = min(v_target, v_curve_brake)
+
+        # Kutu/engel yanindan gecerken (on-ceyrekte yakin engel ve yanda d_flank < 0.70m varsa) hizi sinirla
+        if d_front_q < 1.35 and d_flank < 0.70:
+            flank_speed_cap = min(2.85, 1.85 + 1.35 * max(0.0, d_front_q - 0.35))
+            if d_flank < 0.50:
+                flank_speed_cap = min(flank_speed_cap, 2.30)
+            v_target = min(v_target, flank_speed_cap)
+
+        if now < self.crosswalk_cap_until:
+            v_target = min(v_target, 2.4)
+        if now < self.ped_creep_until:
+            v_target = min(v_target, 0.38)
+        if tail_target_speed is not None:
+            v_target = min(v_target, float(tail_target_speed))
+
+        v_target = float(np.clip(v_target, 0.0, effective_vmax))
+
+        speed_err = v_target - current_speed_mps
+        if v_target < current_speed_mps - 0.35:
+            throttle_norm = 0.0
+            brake_norm = float(np.clip((current_speed_mps - v_target) / 4.0, 0.15, 0.90))
+        else:
+            raw_throttle = ((v_target / max(1.0, effective_vmax)) * self.throttle_max + 0.18 * speed_err) * speed_mult
+            throttle_norm = float(np.clip(raw_throttle, 0.10 * speed_mult, self.throttle_max))
+            brake_norm = 0.0
+        self.last_cmd_throttle = throttle_norm
+        return v_target, throttle_norm, brake_norm
+
+    def compute_lidar_camera_control(
+        self,
+        ranges: np.ndarray,
+        angle_min: float,
+        angle_max: float,
+        current_speed_mps: float,
+        camera_frame_bgr: Optional[np.ndarray] = None,
+        opponent_rel_xy: Optional[Tuple[float, float]] = None,
+        dt: Optional[float] = None,
+        track: Optional[Any] = None,
+        vehicle: Optional[Any] = None,
+        obstacles: Optional[List[Any]] = None,
+        yaw_rate_rad_s: Optional[float] = None,
+    ) -> ControlOutput:
+        """
+        2B LiDAR taraması ve opsiyonel RGB kamera görüntüsünü birleştirerek
+        direksiyon (radyan / normalize) ve hız/gaz komutlarını üretir.
+        """
+        wall_now = time.monotonic()
+        if dt is None:
+            dt = max(0.005, min(0.2, wall_now - self.last_step_ts))
+            self._clock = wall_now
+        else:
+            dt = float(dt)
+            self._clock += dt
+        self.last_step_ts = wall_now
+        now = self._clock
+
+        detections, detections_fresh, bev_res = self._run_camera_perception_and_bev(camera_frame_bgr)
+
+        lidar_prep = self._preprocess_lidar_scan(ranges, angle_min, angle_max)
+        if lidar_prep is None:
+            return ControlOutput(
+                steering_rad=0.0,
+                steering_norm=0.0,
+                target_speed_mps=0.0,
+                throttle_norm=0.0,
+                brake_norm=1.0,
+                ttc_sec=0.0,
+                min_front_dist_m=0.0,
+                emergency_brake=True,
+                in_recovery=False,
+                status_text="LIDAR VERISI BEKLENIYOR",
+                detections=detections,
+            )
+        proc_ranges, angles, angle_inc = lidar_prep
+
+        dynamic_margin_scale = 1.0
+        if camera_frame_bgr is not None:
+            if detections_fresh or self._last_tracked_detections is None:
+                dynamic_margin_scale = self._fuse_detections_with_lidar(detections, proc_ranges, angles)
+                self._last_tracked_detections = self._apply_temporal_tracking(
+                    detections, camera_frame_bgr
+                )
+                detections = [replace(d) for d in self._last_tracked_detections]
+            elif self._last_tracked_detections:
+                detections = [replace(d) for d in self._last_tracked_detections]
+                dynamic_margin_scale = self._fuse_detections_with_lidar(detections, proc_ranges, angles)
+
+        stop_sign_hold, ped_or_red_stop, speed_mult, sign_rule_str = self._evaluate_semantic_rules(
+            now=now,
+            detections=detections,
+            proc_ranges=proc_ranges,
+            angles=angles,
+            current_speed_mps=current_speed_mps,
+        )
+
+        if opponent_rel_xy is not None:
+            ox, oy = opponent_rel_xy
+            opp_dist = math.hypot(ox, oy)
+            if ox > -0.25 and 0.2 < opp_dist < 5.0:
+                opp_angle = math.atan2(oy, ox)
+                opp_sector = np.abs(angles - opp_angle) < math.atan2(0.28, opp_dist)
+                proc_ranges[opp_sector] = np.minimum(proc_ranges[opp_sector], opp_dist)
+                dynamic_margin_scale = max(dynamic_margin_scale, 1.35)
+
+        is_intentionally_stopped = stop_sign_hold or ped_or_red_stop or (now < self.parking_until)
+        recovery_out = self._step_recovery_fsm(
+            now=now,
+            dt=dt,
+            proc_ranges=proc_ranges,
+            angles=angles,
+            current_speed_mps=current_speed_mps,
+            is_intentionally_stopped=is_intentionally_stopped,
+            detections=detections,
+        )
+        if recovery_out is not None:
+            return recovery_out
+
+        fov_angles, fov_ranges, _raw_fov, masked_ranges, fov_limit, min_idx, r_min = self._build_masked_fov_ranges(
+            now=now,
+            proc_ranges=proc_ranges,
+            angles=angles,
+            angle_inc=angle_inc,
+            current_speed_mps=current_speed_mps,
+            dynamic_margin_scale=dynamic_margin_scale,
+        )
+
+        corridor = self._estimate_corridor_clearance(proc_ranges, angles)
+        d_front_center = corridor["d_front_center"]
+        d_left = corridor["d_left"]
+        d_right = corridor["d_right"]
+
+        (
+            overtake_active,
+            overtake_angle,
+            corridor_bias,
+            two_lane_active,
+            two_lane_cl,
+            two_lane_solid,
+            two_lane_has_blocker,
+            tail_target_speed,
+            track_eff,
+        ) = self._plan_overtake_and_two_lane(
+            now=now,
+            proc_ranges=proc_ranges,
+            angles=angles,
+            detections=detections,
+            d_front_center=d_front_center,
+            d_left=d_left,
+            d_right=d_right,
+            corridor_bias=corridor["corridor_bias"],
+            track=track,
+            vehicle=vehicle,
+            obstacles=obstacles,
+        )
+
+        raw_steer_rad, passable_width_m, is_blockade = self._select_gap_steering(
+            fov_angles=fov_angles,
+            fov_ranges=fov_ranges,
+            masked_ranges=masked_ranges,
+            fov_limit=fov_limit,
+            r_min=r_min,
+            min_idx=min_idx,
+            d_front_center=d_front_center,
+            d_left=d_left,
+            d_right=d_right,
+            corridor_bias=corridor_bias,
+            overtake_active=overtake_active,
+            overtake_angle=overtake_angle,
+        )
+
+        raw_steer_rad = self._blend_two_lane_and_bev_steer(
+            raw_steer_rad=raw_steer_rad,
+            r_min=r_min,
+            d_front_center=d_front_center,
+            d_right=d_right,
+            detections=detections,
+            bev_res=bev_res,
+            two_lane_active=two_lane_active,
+            two_lane_cl=two_lane_cl,
+            two_lane_solid=two_lane_solid,
+            two_lane_has_blocker=two_lane_has_blocker,
+            tail_target_speed=tail_target_speed,
+            overtake_active=overtake_active,
+            track_eff=track_eff,
+            vehicle=vehicle,
+        )
+
+        steer_rad, steer_norm = self._filter_and_limit_steering(
+            raw_steer_rad=raw_steer_rad,
+            current_speed_mps=current_speed_mps,
+            dt=dt,
+            r_min=r_min,
+            overtake_active=overtake_active,
+            yaw_rate_rad_s=yaw_rate_rad_s,
+        )
+
+        d_corridor, d_min_corridor, d_curve_open = self._estimate_curved_corridor_clearance(
+            proc_ranges=proc_ranges,
+            angles=angles,
+            steer_rad=steer_rad,
+            r_min=r_min,
+            vehicle=vehicle,
+        )
 
         v_eff = max(0.10, abs(current_speed_mps))
         ttc_sec = d_min_corridor / v_eff
 
-        # Acil frenleme: SADECE yönelinen koridor kritik mesafenin altındaysa devreye girer (0.7m viraj duvarlarında titreme önlenir)
         is_emergency = False
         if ped_or_red_stop:
             is_emergency = True
@@ -1427,71 +1818,23 @@ class CoreRacingBrain:
                 detections=detections,
             )
 
-        # Dinamik Üstel Hız Formülü + Semantik Hız Çarpanları (crosswalk %40, highway throttle_max 0.85 / 0.50)
-        dist_factor = min(1.0, max(0.20, d_corridor / self.d_lookahead_m))
-        steer_factor = math.exp(-self.k_steer * abs(steer_rad))
-        highway_scale = min(1.30, self.throttle_max / 0.50)
-        effective_vmax = self.v_max_mps * highway_scale
-
-        # Yan/Flank ve Ön-Yakın Engel Hız Düzenlemesi (Kutu yanından geçerken dip gazı önler)
-        left_flank_mask = (angles >= math.radians(45.0)) & (angles <= math.radians(105.0))
-        right_flank_mask = (angles >= -math.radians(105.0)) & (angles <= -math.radians(45.0))
-        d_left_flank = float(np.percentile(proc_ranges[left_flank_mask], 15)) if np.any(left_flank_mask) else 3.0
-        d_right_flank = float(np.percentile(proc_ranges[right_flank_mask], 15)) if np.any(right_flank_mask) else 3.0
-        d_flank = min(d_left_flank, d_right_flank)
-        front_q_mask = (angles >= -math.radians(45.0)) & (angles <= math.radians(45.0))
-        d_front_q = float(np.percentile(proc_ranges[front_q_mask], 10)) if np.any(front_q_mask) else 3.0
-
-        # Geniş bir kaçış koridoru VE yeterli ön açıklık varsa akıcı geçiş sağla
-        if passable_width_m >= 0.85 and d_corridor > 2.4 and r_min > 1.0:
-            dist_factor = max(dist_factor, 0.72)
-
-        if is_blockade:
-            v_target = 1.20 * min(1.15, highway_scale)
-        else:
-            v_target = (self.v_min_mps + (effective_vmax - self.v_min_mps) * steer_factor * dist_factor) * speed_mult
-            if overtake_active and r_min > 1.15:
-                v_target = max(v_target, min(3.8 * highway_scale, effective_vmax * 0.70))
-            if now < self.priority_until and speed_mult >= 1.0:
-                p_min = float(self.semantics.get("priority_min_speed_mps", 4.2)) * highway_scale
-                p_curve_floor = p_min * math.exp(-1.55 * abs(steer_rad))
-                p_safe_cap = math.sqrt(2.0 * 2.5 * max(0.14, d_corridor - 0.45))
-                v_target = max(v_target, min(p_curve_floor, p_safe_cap))
-
-        # Kinematik fren mesafesi koruması (Şikan/viraj girişinde duvara çarpmayı engeller)
-        v_brake_cap = math.sqrt(2.0 * 2.8 * max(0.14, d_corridor - 0.42))
-        v_target = min(v_target, v_brake_cap)
-
-        # Kavisli Ackermann koridoru boyunca öngörülü viraj frenlemesi
-        if (not ped_or_red_stop) and d_curve_open < 4.5:
-            v_curve_brake = math.sqrt(2.0 * 3.8 * max(0.25, d_curve_open - 0.55))
-            v_target = min(v_target, v_curve_brake)
-
-        # Kutu/engel yanından geçerken (ön-çeyrekte yakın engel ve yanda d_flank < 0.70m varsa) hızı güvenli baypas seviyesine sınırla!
-        if (d_front_q < 1.35 and d_flank < 0.70):
-            flank_speed_cap = min(2.85, 1.85 + 1.35 * max(0.0, d_front_q - 0.35))
-            if d_flank < 0.50:
-                flank_speed_cap = min(flank_speed_cap, 2.30)
-            v_target = min(v_target, flank_speed_cap)
-
-        if now < self.crosswalk_cap_until:
-            v_target = min(v_target, 2.4)
-        if now < self.ped_creep_until:
-            v_target = min(v_target, 0.38)
-        if tail_target_speed is not None:
-            v_target = min(v_target, float(tail_target_speed))
-
-        v_target = float(np.clip(v_target, 0.0, effective_vmax))
-
-        speed_err = v_target - current_speed_mps
-        if v_target < current_speed_mps - 0.35:
-            throttle_norm = 0.0
-            brake_norm = float(np.clip((current_speed_mps - v_target) / 4.0, 0.15, 0.90))
-        else:
-            raw_throttle = ((v_target / max(1.0, effective_vmax)) * self.throttle_max + 0.18 * speed_err) * speed_mult
-            throttle_norm = float(np.clip(raw_throttle, 0.10 * speed_mult, self.throttle_max))
-            brake_norm = 0.0
-        self.last_cmd_throttle = throttle_norm
+        v_target, throttle_norm, brake_norm = self._compute_target_speed_and_pedals(
+            now=now,
+            steer_rad=steer_rad,
+            current_speed_mps=current_speed_mps,
+            d_corridor=d_corridor,
+            d_curve_open=d_curve_open,
+            d_flank=corridor["d_flank"],
+            d_front_q=corridor["d_front_q"],
+            corridor_width_m=corridor["corridor_width_m"],
+            r_min=r_min,
+            passable_width_m=passable_width_m,
+            is_blockade=is_blockade,
+            overtake_active=overtake_active,
+            ped_or_red_stop=ped_or_red_stop,
+            speed_mult=speed_mult,
+            tail_target_speed=tail_target_speed,
+        )
 
         status_msg = sign_rule_str if sign_rule_str else f"FTG + CASCADE YOLO (T_MAX={self.throttle_max:.2f})"
         if dynamic_margin_scale > 1.0 and not sign_rule_str:

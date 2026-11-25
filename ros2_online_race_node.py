@@ -29,6 +29,7 @@ import os
 import sys
 import math
 import time
+import inspect
 import argparse
 from typing import Optional, Tuple
 
@@ -37,6 +38,9 @@ import cv2
 
 from config import configure_windows_console_utf8, load_config, resolve_path
 from core_racing_brain import CoreRacingBrain, ControlOutput, LiveRaceSpectatorViewer, VisualDetection, TARGET_CLASSES
+from perception_tracker import LidarRivalTracker
+
+SCAN_WATCHDOG_TIMEOUT_SEC = 0.30
 
 
 def decode_ros2_image_to_bgr(msg) -> Optional[np.ndarray]:
@@ -99,6 +103,304 @@ def quaternion_to_yaw(qx: float, qy: float, qz: float, qw: float) -> float:
     return math.atan2(siny_cosp, cosy_cosp)
 
 
+def is_valid_lidar_scan(
+    ranges,
+    angle_min: Optional[float] = None,
+    angle_max: Optional[float] = None,
+) -> bool:
+    """LiDAR taramasının uzunluk, sonluluk ve açı aralığı açısından geçerli olup olmadığını doğrular."""
+    if ranges is None:
+        return False
+    try:
+        arr = np.asarray(ranges, dtype=np.float32)
+    except (TypeError, ValueError):
+        return False
+    if arr.ndim != 1 or arr.size < 10:
+        return False
+    valid_count = int(np.count_nonzero(np.isfinite(arr) & (arr > 0.0)))
+    if valid_count < min(5, arr.size):
+        return False
+    if angle_min is not None and angle_max is not None:
+        try:
+            a_min = float(angle_min)
+            a_max = float(angle_max)
+        except (TypeError, ValueError):
+            return False
+        if not (math.isfinite(a_min) and math.isfinite(a_max) and a_max > a_min):
+            return False
+    return True
+
+
+def make_safe_stop_control(
+    status_text: str = "WATCHDOG SAFE STOP (LIDAR TIMEOUT)",
+) -> ControlOutput:
+    """Dead-man emniyet bekçisi veya geçersiz tarama için sıfır hız/direksiyon duruş komutu üretir."""
+    return ControlOutput(
+        steering_rad=0.0,
+        steering_norm=0.0,
+        target_speed_mps=0.0,
+        throttle_norm=0.0,
+        brake_norm=1.0,
+        ttc_sec=0.0,
+        min_front_dist_m=0.0,
+        emergency_brake=True,
+        in_recovery=False,
+        status_text=status_text,
+        detections=[],
+    )
+
+
+def _supports_kwarg(fn, kwarg_name: str) -> bool:
+    """Hedef fonksiyonun belirli bir anahtar kelime argümanını kabul edip etmediğini güvenle kontrol eder."""
+    if fn is None:
+        return False
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.name == kwarg_name or param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+    return False
+
+
+class DeadmanSafetyWatchdog:
+    """
+    0.30s LiDAR dead-man emniyet bekçisi:
+    - En son geçerli LiDAR taramasının zaman damgasını (`_last_scan_monotonic`) takip eder.
+    - Geçerli tarama gelmeden > `timeout_sec` (0.30s) geçtiğinde `watchdog_tripped=True` olur.
+    - Taze geçerli tarama geldiğinde temiz biçimde normale döner.
+    """
+
+    def __init__(
+        self,
+        timeout_sec: float = SCAN_WATCHDOG_TIMEOUT_SEC,
+        now: Optional[float] = None,
+    ):
+        self.timeout_sec: float = float(timeout_sec)
+        init_now = time.monotonic() if now is None else float(now)
+        self._created_monotonic: float = init_now
+        self._last_scan_monotonic: Optional[float] = None
+        self.watchdog_tripped: bool = False
+
+    def elapsed_since_last_scan(self, now: Optional[float] = None) -> float:
+        """Son geçerli LiDAR taramasından (veya başlangıçtan) bu yana geçen süreyi (sn) döndürür."""
+        ts = time.monotonic() if now is None else float(now)
+        ref = self._last_scan_monotonic if self._last_scan_monotonic is not None else self._created_monotonic
+        return max(0.0, ts - ref)
+
+    def check(self, now: Optional[float] = None) -> bool:
+        """Zaman aşımı (> timeout_sec) oluştuysa watchdog bayrağını kurar ve True döndürür."""
+        elapsed = self.elapsed_since_last_scan(now=now)
+        self.watchdog_tripped = elapsed > (self.timeout_sec + 1e-6)
+        return self.watchdog_tripped
+
+    def record_valid_scan(self, now: Optional[float] = None) -> bool:
+        """Geçerli LiDAR taramasını kaydeder ve önceki kesintiden toparlanmayı döndürür."""
+        ts = time.monotonic() if now is None else float(now)
+        was_tripped = self.watchdog_tripped
+        self._last_scan_monotonic = ts
+        self.watchdog_tripped = False
+        return was_tripped
+
+    def reset(self, now: Optional[float] = None) -> None:
+        """Watchdog zamanlayıcısını ve bayrağını başlangıç durumuna sıfırlar."""
+        init_now = time.monotonic() if now is None else float(now)
+        self._created_monotonic = init_now
+        self._last_scan_monotonic = None
+        self.watchdog_tripped = False
+
+
+class OnlineRaceHandler:
+    """
+    Saf Python ortamında (rclpy gerektirmeden) dead-man emniyet bekçisi, IMU yaw-hızı takibi,
+    saf-LiDAR LidarRivalTracker yedeği ve beyin kontrol çağrısını yönetir.
+    """
+
+    def __init__(
+        self,
+        mode: str,
+        brain,
+        watchdog_timeout_sec: float = SCAN_WATCHDOG_TIMEOUT_SEC,
+        rival_tracker: Optional[LidarRivalTracker] = None,
+        now: Optional[float] = None,
+    ):
+        self.mode: str = str(mode).lower().strip()
+        self.brain = brain
+        self.watchdog = DeadmanSafetyWatchdog(timeout_sec=watchdog_timeout_sec, now=now)
+        self.rival_tracker = rival_tracker if rival_tracker is not None else LidarRivalTracker()
+        ctrl_fn = getattr(brain, "compute_lidar_camera_control", None)
+        self._supports_yaw_rate: bool = _supports_kwarg(ctrl_fn, "yaw_rate_rad_s")
+        self._supports_dt: bool = _supports_kwarg(ctrl_fn, "dt")
+
+        self.current_speed_mps: float = 0.0
+        self.latest_camera_bgr: Optional[np.ndarray] = None
+        self.yaw_rate_rad_s: float = 0.0
+        self.lat_accel_mps2: float = 0.0
+        self._last_imu_ts: float = 0.0
+        self._cached_scan_spec: Optional[Tuple[int, float, float]] = None
+        self._cached_angles: Optional[np.ndarray] = None
+        self.last_opponent_rel_xy: Optional[Tuple[float, float]] = None
+        self.last_control: ControlOutput = make_safe_stop_control("INITIALIZING")
+
+    @property
+    def _last_scan_monotonic(self) -> Optional[float]:
+        return self.watchdog._last_scan_monotonic
+
+    @_last_scan_monotonic.setter
+    def _last_scan_monotonic(self, value: Optional[float]) -> None:
+        self.watchdog._last_scan_monotonic = value
+
+    @property
+    def watchdog_timeout_sec(self) -> float:
+        return self.watchdog.timeout_sec
+
+    @watchdog_timeout_sec.setter
+    def watchdog_timeout_sec(self, value: float) -> None:
+        self.watchdog.timeout_sec = float(value)
+
+    @property
+    def watchdog_tripped(self) -> bool:
+        return self.watchdog.watchdog_tripped
+
+    @watchdog_tripped.setter
+    def watchdog_tripped(self, value: bool) -> None:
+        self.watchdog.watchdog_tripped = bool(value)
+
+    @property
+    def yaw_rate_rads(self) -> float:
+        return self.yaw_rate_rad_s
+
+    @yaw_rate_rads.setter
+    def yaw_rate_rads(self, value: float) -> None:
+        self.yaw_rate_rad_s = float(value)
+
+    def _get_scan_angles(self, num_rays: int, angle_min: float, angle_max: float) -> np.ndarray:
+        spec = (int(num_rays), float(angle_min), float(angle_max))
+        if self._cached_scan_spec != spec or self._cached_angles is None:
+            self._cached_scan_spec = spec
+            self._cached_angles = np.linspace(spec[1], spec[2], spec[0], dtype=np.float32)
+        return self._cached_angles
+
+    def update_imu(
+        self,
+        yaw_rate_rad_s: Optional[float] = None,
+        lat_accel_mps2: Optional[float] = None,
+        now: Optional[float] = None,
+    ) -> None:
+        """IMU yaw-hızı (rad/s) ve yanal ivme (m/s^2) durumunu günceller."""
+        if yaw_rate_rad_s is not None:
+            yr = float(yaw_rate_rad_s)
+            if math.isfinite(yr):
+                self.yaw_rate_rad_s = yr
+        if lat_accel_mps2 is not None:
+            la = float(lat_accel_mps2)
+            if math.isfinite(la):
+                self.lat_accel_mps2 = la
+        self._last_imu_ts = time.monotonic() if now is None else float(now)
+
+    def check_watchdog(self, now: Optional[float] = None) -> bool:
+        """Watchdog zaman aşımı kontrolünü çalıştırır; aşıldıysa True döndürür."""
+        return self.watchdog.check(now=now)
+
+    def enforce_watchdog(self, now: Optional[float] = None) -> Optional[ControlOutput]:
+        """Watchdog tetiklendiyse güvenli sıfır hız/direksiyon komutu döndürür; sağlıklıysa None."""
+        was_tripped = self.watchdog.watchdog_tripped
+        if not self.watchdog.check(now=now):
+            return None
+        if not was_tripped:
+            self.rival_tracker.reset()
+            self.last_opponent_rel_xy = None
+        safe_ctrl = make_safe_stop_control()
+        self.last_control = safe_ctrl
+        return safe_ctrl
+
+    def process_lidar_scan(
+        self,
+        ranges,
+        angle_min: float,
+        angle_max: float,
+        current_speed_mps: Optional[float] = None,
+        camera_frame_bgr: Optional[np.ndarray] = None,
+        opponent_rel_xy: Optional[Tuple[float, float]] = None,
+        now: Optional[float] = None,
+        dt: Optional[float] = None,
+    ) -> ControlOutput:
+        """
+        Gelen LiDAR taramasını doğrular, watchdog zaman damgasını günceller, gerekirse
+        LidarRivalTracker ile rakibi tahmin eder ve beyin kontrol komutunu üretir.
+        """
+        ts = time.monotonic() if now is None else float(now)
+        if current_speed_mps is not None:
+            self.current_speed_mps = float(current_speed_mps)
+        cam_bgr = self.latest_camera_bgr if camera_frame_bgr is None else camera_frame_bgr
+
+        if not is_valid_lidar_scan(ranges, angle_min=angle_min, angle_max=angle_max):
+            safe_ctrl = self.enforce_watchdog(now=ts)
+            if safe_ctrl is not None:
+                return safe_ctrl
+            safe_ctrl = make_safe_stop_control("INVALID LIDAR SCAN -> SAFE HOLD")
+            self.last_control = safe_ctrl
+            return safe_ctrl
+
+        prev_scan_ts = self.watchdog._last_scan_monotonic
+        if dt is not None:
+            dt_step = max(0.002, min(0.20, float(dt)))
+        elif prev_scan_ts is not None:
+            dt_step = max(0.005, min(0.20, ts - prev_scan_ts))
+        else:
+            dt_step = 0.02
+
+        was_tripped = self.watchdog.record_valid_scan(now=ts)
+        if was_tripped:
+            self.rival_tracker.reset()
+
+        # IMU verisi bayatladıysa yanal ivmeyi ve yaw hızını sıfıra doğru sönümle
+        if self._last_imu_ts > 0.0 and (ts - self._last_imu_ts) > 0.5:
+            self.lat_accel_mps2 *= 0.5
+            if abs(self.lat_accel_mps2) < 0.05:
+                self.lat_accel_mps2 = 0.0
+            self.yaw_rate_rad_s *= 0.5
+            if abs(self.yaw_rate_rad_s) < 0.01:
+                self.yaw_rate_rad_s = 0.0
+
+        ranges_arr = np.asarray(ranges, dtype=np.float32)
+        opp_rel = opponent_rel_xy
+        if opp_rel is None and self.mode in ("f1tenth", "racing"):
+            angles = self._get_scan_angles(len(ranges_arr), float(angle_min), float(angle_max))
+            opp_rel = self.rival_tracker.update(
+                ranges_arr,
+                angles,
+                current_speed_mps=self.current_speed_mps,
+                yaw_rate_rad_s=self.yaw_rate_rad_s,
+                dt=dt_step,
+            )
+        self.last_opponent_rel_xy = opp_rel
+
+        call_kwargs = {
+            "ranges": ranges_arr,
+            "angle_min": float(angle_min),
+            "angle_max": float(angle_max),
+            "current_speed_mps": self.current_speed_mps,
+            "camera_frame_bgr": cam_bgr,
+            "opponent_rel_xy": opp_rel,
+        }
+        if self._supports_yaw_rate:
+            call_kwargs["yaw_rate_rad_s"] = self.yaw_rate_rad_s
+        if self._supports_dt and dt is not None:
+            call_kwargs["dt"] = dt_step
+
+        ctrl: ControlOutput = self.brain.compute_lidar_camera_control(**call_kwargs)
+
+        # IMU Yanal İvme Stabilizasyonu (Aşırı savrulmada gazı yumuşat)
+        if abs(self.lat_accel_mps2) > 6.5 and not ctrl.in_recovery and not ctrl.emergency_brake:
+            ctrl.throttle_norm *= 0.80
+            ctrl.target_speed_mps *= 0.85
+
+        self.last_control = ctrl
+        return ctrl
+
+
 def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
     """rclpy yüklü olduğunda UniversalOnlineRaceNode sınıfını dinamik olarak inşa eder."""
     from std_msgs.msg import Float32
@@ -116,13 +418,7 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                 model_path=model_path, cls_model_path=cls_model_path, v_max_mps=max_speed, cfg=self.cfg
             )
             self._Float32 = Float32
-
-            # Ortak Durum Değişkenleri
-            self.current_speed_mps: float = 0.0
-            self.latest_camera_bgr: Optional[np.ndarray] = None
-            self.yaw_rate_rads: float = 0.0
-            self.lat_accel_mps2: float = 0.0
-            self._last_imu_ts: float = 0.0
+            self.runtime = OnlineRaceHandler(mode=self.mode, brain=self.brain)
 
             # Konum ve Tur Takibi (IPS / Odometry)
             self.ego_x: float = 0.0
@@ -148,10 +444,107 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                     LaserScan, Image, Odometry, AckermannDriveStamped, qos_profile_sensor
                 )
 
-            self.get_logger().info(
+            if hasattr(self, "create_timer"):
+                self.watchdog_timer = self.create_timer(0.05, self._on_watchdog_timer)
+
+            self._log_info(
                 f"UniversalOnlineRaceNode HAZIR | Mod: {self.mode.upper()} | "
                 f"Model: {self.brain.detector.model_path} ({self.brain.detector.active_provider})"
             )
+
+        @property
+        def rival_tracker(self) -> LidarRivalTracker:
+            return self.runtime.rival_tracker
+
+        @property
+        def watchdog(self) -> DeadmanSafetyWatchdog:
+            return self.runtime.watchdog
+
+        @property
+        def _last_scan_monotonic(self) -> Optional[float]:
+            return self.runtime._last_scan_monotonic
+
+        @_last_scan_monotonic.setter
+        def _last_scan_monotonic(self, value: Optional[float]) -> None:
+            self.runtime._last_scan_monotonic = value
+
+        @property
+        def watchdog_timeout_sec(self) -> float:
+            return self.runtime.watchdog_timeout_sec
+
+        @watchdog_timeout_sec.setter
+        def watchdog_timeout_sec(self, value: float) -> None:
+            self.runtime.watchdog_timeout_sec = float(value)
+
+        @property
+        def watchdog_tripped(self) -> bool:
+            return self.runtime.watchdog_tripped
+
+        @watchdog_tripped.setter
+        def watchdog_tripped(self, value: bool) -> None:
+            self.runtime.watchdog_tripped = bool(value)
+
+        @property
+        def current_speed_mps(self) -> float:
+            return self.runtime.current_speed_mps
+
+        @current_speed_mps.setter
+        def current_speed_mps(self, value: float) -> None:
+            self.runtime.current_speed_mps = float(value)
+
+        @property
+        def latest_camera_bgr(self) -> Optional[np.ndarray]:
+            return self.runtime.latest_camera_bgr
+
+        @latest_camera_bgr.setter
+        def latest_camera_bgr(self, value: Optional[np.ndarray]) -> None:
+            self.runtime.latest_camera_bgr = value
+
+        @property
+        def yaw_rate_rad_s(self) -> float:
+            return self.runtime.yaw_rate_rad_s
+
+        @yaw_rate_rad_s.setter
+        def yaw_rate_rad_s(self, value: float) -> None:
+            self.runtime.yaw_rate_rad_s = float(value)
+
+        @property
+        def yaw_rate_rads(self) -> float:
+            return self.runtime.yaw_rate_rad_s
+
+        @yaw_rate_rads.setter
+        def yaw_rate_rads(self, value: float) -> None:
+            self.runtime.yaw_rate_rad_s = float(value)
+
+        @property
+        def lat_accel_mps2(self) -> float:
+            return self.runtime.lat_accel_mps2
+
+        @lat_accel_mps2.setter
+        def lat_accel_mps2(self, value: float) -> None:
+            self.runtime.lat_accel_mps2 = float(value)
+
+        @property
+        def _last_imu_ts(self) -> float:
+            return self.runtime._last_imu_ts
+
+        @_last_imu_ts.setter
+        def _last_imu_ts(self, value: float) -> None:
+            self.runtime._last_imu_ts = float(value)
+
+        def _log_info(self, text: str) -> None:
+            if hasattr(self, "get_logger"):
+                self.get_logger().info(text)
+
+        def _log_warning(self, text: str) -> None:
+            if hasattr(self, "get_logger"):
+                logger = self.get_logger()
+                if hasattr(logger, "warning"):
+                    logger.warning(text)
+                elif hasattr(logger, "warn"):
+                    logger.warn(text)
+                else:
+                    logger.info(text)
 
         def _init_autodrive_interfaces(
             self, LaserScan, Image, Imu, Point, Float32, qos_sensor
@@ -211,9 +604,10 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                 self.latest_camera_bgr = bgr
 
         def _on_autodrive_imu(self, msg):
-            self.yaw_rate_rads = float(msg.angular_velocity.z)
-            self.lat_accel_mps2 = float(msg.linear_acceleration.y)
-            self._last_imu_ts = time.monotonic()
+            self.runtime.update_imu(
+                yaw_rate_rad_s=float(msg.angular_velocity.z),
+                lat_accel_mps2=float(msg.linear_acceleration.y),
+            )
 
         def _on_autodrive_ips(self, msg):
             self.ego_x = float(msg.x)
@@ -244,7 +638,7 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                     self.last_lap_cross_ts = now
                     self._left_start_zone = False
                     self._lap_travel_m = 0.0
-                    self.get_logger().info(f"[AutoDRIVE IPS] Tur Tamamlandi! Aktif Tur: {self.lap_count}")
+                    self._log_info(f"[AutoDRIVE IPS] Tur Tamamlandi! Aktif Tur: {self.lap_count}")
 
         def _on_autodrive_speed(self, msg):
             self.current_speed_mps = float(msg.data)
@@ -257,6 +651,9 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
             self.ego_y = float(msg.pose.pose.position.y)
             q = msg.pose.pose.orientation
             self.ego_yaw = quaternion_to_yaw(float(q.x), float(q.y), float(q.z), float(q.w))
+            angular = getattr(getattr(getattr(msg, "twist", None), "twist", None), "angular", None)
+            if angular is not None and hasattr(angular, "z"):
+                self.runtime.update_imu(yaw_rate_rad_s=float(angular.z))
 
         def _on_opp_odom(self, msg):
             ox = float(msg.pose.pose.position.x)
@@ -275,33 +672,7 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
             rel_y = dx * sin_y + dy * cos_y
             return (rel_x, rel_y)
 
-        def _on_lidar_scan(self, msg):
-            ranges = np.array(msg.ranges, dtype=np.float32)
-            angle_min = float(msg.angle_min)
-            angle_max = float(msg.angle_max)
-
-            opp_rel = self._compute_opponent_rel_xy() if self.mode == "f1tenth" else None
-
-            ctrl: ControlOutput = self.brain.compute_lidar_camera_control(
-                ranges=ranges,
-                angle_min=angle_min,
-                angle_max=angle_max,
-                current_speed_mps=self.current_speed_mps,
-                camera_frame_bgr=self.latest_camera_bgr,
-                opponent_rel_xy=opp_rel,
-            )
-
-            # IMU verisi bayatladıysa yanal ivmeyi sıfıra doğru sönümle
-            if self._last_imu_ts > 0.0 and (time.monotonic() - self._last_imu_ts) > 0.5:
-                self.lat_accel_mps2 *= 0.5
-                if abs(self.lat_accel_mps2) < 0.05:
-                    self.lat_accel_mps2 = 0.0
-
-            # IMU Yanal İvme Stabilizasyonu (Aşırı savrulmada gazı yumuşat)
-            if abs(self.lat_accel_mps2) > 6.5 and not ctrl.in_recovery and not ctrl.emergency_brake:
-                ctrl.throttle_norm *= 0.80
-                ctrl.target_speed_mps *= 0.85
-
+        def _publish_control(self, ctrl: ControlOutput) -> None:
             if self.mode == "autodrive":
                 steer_msg = self._Float32()
                 steer_msg.data = float(np.clip(ctrl.steering_norm, -1.0, 1.0))
@@ -312,11 +683,51 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                 self.pub_throttle.publish(throttle_msg)
             else:
                 drive_msg = self._AckermannDriveStamped()
-                drive_msg.header.stamp = self.get_clock().now().to_msg()
+                if hasattr(self, "get_clock"):
+                    drive_msg.header.stamp = self.get_clock().now().to_msg()
                 drive_msg.header.frame_id = "ego_racecar/base_link"
                 drive_msg.drive.steering_angle = float(ctrl.steering_rad)
                 drive_msg.drive.speed = float(ctrl.target_speed_mps)
                 self.pub_drive.publish(drive_msg)
+
+        def check_watchdog(self, now: Optional[float] = None) -> bool:
+            """0.30s LiDAR dead-man emniyet bekçisini denetler; aşımda sıfır komut yayınlar."""
+            was_tripped = self.runtime.watchdog_tripped
+            safe_ctrl = self.runtime.enforce_watchdog(now=now)
+            if safe_ctrl is None:
+                return False
+            if not was_tripped:
+                self._log_warning(
+                    f"[WATCHDOG] LiDAR taramasi > {self.runtime.watchdog_timeout_sec:.2f}s gecikti! "
+                    "Guvenli durus komutu yayinlaniyor."
+                )
+            self._publish_control(safe_ctrl)
+            return True
+
+        def _on_watchdog_timer(self) -> None:
+            self.check_watchdog()
+
+        def _on_lidar_scan(self, msg):
+            ranges = np.array(msg.ranges, dtype=np.float32)
+            angle_min = float(msg.angle_min)
+            angle_max = float(msg.angle_max)
+
+            opp_rel = self._compute_opponent_rel_xy() if self.mode in ("f1tenth", "racing") else None
+            was_tripped = self.runtime.watchdog_tripped
+
+            ctrl = self.runtime.process_lidar_scan(
+                ranges=ranges,
+                angle_min=angle_min,
+                angle_max=angle_max,
+                current_speed_mps=self.current_speed_mps,
+                camera_frame_bgr=self.latest_camera_bgr,
+                opponent_rel_xy=opp_rel,
+            )
+
+            if was_tripped and not self.runtime.watchdog_tripped:
+                self._log_info("[WATCHDOG] Taze LiDAR taramasi alindi; otonom surus devam ediyor.")
+
+            self._publish_control(ctrl)
 
         def destroy_node(self):
             if getattr(self, "brain", None) is not None:
@@ -342,6 +753,7 @@ def run_local_ros2_emulation_loop(mode: str, model_path: str, max_speed: float, 
     asset_dir = resolve_path("assets")
     build_all_assets(asset_dir)
     brain = CoreRacingBrain(model_path=model_path, cls_model_path=cls_model_path, v_max_mps=max_speed, cfg=cfg)
+    handler = OnlineRaceHandler(mode=mode, brain=brain)
     track = RaceTrack(cfg=cfg)
     vehicle = AckermannVehicle(x=3.5, y=2.2, heading=0.0, cfg=cfg)
     lidar = LiDAR2D(cfg=cfg)
@@ -371,16 +783,27 @@ def run_local_ros2_emulation_loop(mode: str, model_path: str, max_speed: float, 
             for obs in obstacles:
                 obs.update(dt, track)
 
+            imu_data = vehicle.read_imu()
+            handler.update_imu(
+                yaw_rate_rad_s=imu_data["yaw_rate_rps"],
+                lat_accel_mps2=imu_data["lat_accel_mps2"],
+                now=now,
+            )
+
             ranges, _, _ = lidar.scan(vehicle.x, vehicle.y, vehicle.heading, track.wall_segments, obstacles)
             frame_bgr, gt_raw = renderer.render(vehicle.x, vehicle.y, vehicle.heading, track, obstacles)
 
-            ctrl = brain.compute_lidar_camera_control(
+            ctrl = handler.process_lidar_scan(
                 ranges=ranges,
                 angle_min=-math.radians(135.0),
                 angle_max=math.radians(135.0),
                 current_speed_mps=vehicle.speed,
                 camera_frame_bgr=frame_bgr,
+                now=now,
+                dt=dt,
             )
+            if handler.check_watchdog(now=now):
+                ctrl = make_safe_stop_control()
 
             fx = renderer.fx
             uc = renderer.cx
@@ -404,6 +827,7 @@ def run_local_ros2_emulation_loop(mode: str, model_path: str, max_speed: float, 
                         )
                     )
 
+            vehicle.emergency_brake = bool(ctrl.emergency_brake)
             vehicle.target_steer = ctrl.steering_rad
             vehicle.target_speed = ctrl.target_speed_mps
             vehicle.update(dt, track)

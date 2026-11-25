@@ -1264,26 +1264,14 @@ class SensorFusionAndController:
             "has_blocker": bool(closest_moving is not None or closest_static is not None or has_ped_ahead),
         }
 
-    def compute_follow_the_gap(self, lidar_ranges, vehicle_speed, vehicle=None, track=None, obstacles=None, dt: float = 0.02):
-        """
-        Pür Sensör Tabanlı (Haritasız / Ezberlemesiz) Follow-The-Gap Kontrolcüsü:
-        - Pist çizgilerini veya küresel haritayı ezberlemez; tamamen 270° LiDAR ve kamera algısıyla sürer.
-        - Ön yönelim önceliği (Forward Bias: exp(-2.2 * |center|)) ile U-dönüşü ve ters yöne sapmayı engeller.
-        - Yan duvar dengeleme (Corridor Centering) ile bariyerlere sürtünmeyi ve çarpmayı önler.
-        - Şişirilmiş Disparity Extender ve Safety Bubble ile tabela ve kutuların yanından güvenle geçer.
-        """
-        if self.strict_sensor_only:
-            track = None
-            obstacles = None
+    def _preprocess_ftg_scan(self, lidar_ranges):
+        """LiDAR menzil dizisini kırpıp medyan + 3-noktalı ortalama ile temizler ve ±65° FOV indekslerini döndürür."""
         ranges = np.asarray(lidar_ranges, dtype=np.float32).copy()
         num_rays = len(ranges)
         angles = self._angles_for_scan(ranges)
         angle_inc = abs(float(angles[-1] - angles[0])) / max(1, num_rays - 1) if num_rays > 1 else 0.017
-        two_lane = self._analyze_two_lane_context(vehicle, track, obstacles)
-        dt_safe = max(0.002, min(0.20, float(dt)))
-        self._overtake_hold_timer = max(0.0, self._overtake_hold_timer - dt_safe)
 
-        # 1-2. Ön Sürüş Açısını Sınırla (±65° ile U-dönüşünü ve geri yönelmeyi engelle)
+        # Ön sürüş açısını ±65° ile sınırla (U-dönüşünü ve geri yönelmeyi engelle)
         fov_limit = math.radians(65.0)
         fov_mask = (angles >= -fov_limit) & (angles <= fov_limit)
         fov_indices = np.where(fov_mask)[0]
@@ -1297,9 +1285,11 @@ class SensorFusionAndController:
             r_clean = np.convolve(np.pad(r_med, (1, 1), mode="edge"), kernel, mode="valid")
         else:
             r_clean = r_eval
-        r_smooth = r_clean.copy()
+        return r_clean, r_clean.copy(), angles, angle_inc, fov_indices
 
-        # 3. Yan Duvar Dengeleme ve Bariyer İtme Kuvveti (Map-Free Koridor Merkezleme)
+    @staticmethod
+    def _compute_corridor_bias(r_clean, angles, two_lane):
+        """Yan duvar mesafelerini (d_left, d_right) ve koridor merkezleme / bariyer itme sapmasını hesaplar."""
         left_mask = (angles >= math.radians(20.0)) & (angles <= math.radians(65.0))
         right_mask = (angles >= -math.radians(65.0)) & (angles <= -math.radians(20.0))
         d_left = float(np.percentile(r_clean[left_mask], 20)) if np.any(left_mask) else 1.2
@@ -1311,13 +1301,15 @@ class SensorFusionAndController:
         left_rep = math.radians(16.0) * (max(0.0, (wall_rep_thresh - d_left) / wall_rep_thresh) ** 1.5)
         right_rep = math.radians(16.0) * (max(0.0, (wall_rep_thresh - d_right) / wall_rep_thresh) ** 1.5)
         corridor_bias = center_bias + (right_rep - left_rep)
+        return d_left, d_right, corridor_bias
 
-        # 4. Disparity Extender (Değişmez r_clean üzerinden tespit, r_smooth'a güvenli yazım)
+    def _mask_disparity_and_safety_bubble(self, r_clean, r_smooth, angles, angle_inc, vehicle_speed):
+        """Disparity Extender, yakın ön engel (< 0.98m) Safety Bubble ve sign_no_entry sektör maskesini uygular."""
+        num_rays = len(r_clean)
         base_half_w = self.R_car + self.safety_margin + 0.03
         half_car_w = min(max(0.36, base_half_w), base_half_w + 0.015 * max(0.0, float(vehicle_speed)))
         self._apply_disparity_extender(r_clean, r_smooth, angle_inc, half_car_w, self.disparity_thresh)
 
-        # 5. Yalnızca Çok Yakın Ön Engel (< 0.98m) İçin Dar Safety Bubble (±45° ham ışın üzerinde)
         bubble_mask = (angles >= -math.radians(45.0)) & (angles <= math.radians(45.0))
         b_indices = np.where(bubble_mask)[0]
         if len(b_indices) > 0:
@@ -1344,33 +1336,13 @@ class SensorFusionAndController:
             ne_mask = (angles >= ne_min - ne_pad) & (angles <= ne_max + ne_pad)
             r_smooth[ne_mask] = 0.05
 
-        # 6. Açık Koridorları (Gaps) Tespit Et
-        fov_r = r_smooth[fov_indices]
-        fov_a = angles[fov_indices]
+        return min_b_idx, min_b_dist
 
-        gap_thresh = 1.20
-        open_mask = fov_r >= gap_thresh
-        if not np.any(open_mask) and len(fov_r) > 0:
-            gap_thresh = max(0.35, 0.60 * float(np.max(fov_r)))
-            open_mask = fov_r >= gap_thresh
-
-        gaps = []
-        curr = []
-        for idx, is_open in enumerate(open_mask):
-            if is_open:
-                curr.append(idx)
-            else:
-                if len(curr) > 3:
-                    gaps.append(curr)
-                curr = []
-        if len(curr) > 3:
-            gaps.append(curr)
-
-        # Ön Koridordaki Rakip Araç / Engel Tespiti ve Dinamik Sollama (Overtake) Planlayıcısı
+    def _plan_ftg_overtake(self, r_clean, angles, d_left, d_right, corridor_bias, two_lane, obstacles):
+        """Ön koridor engeli veya hareketli rakip için histerezisli sollama yönü ve düz-çizgi takip hızını belirler."""
         front_center_mask = (angles >= -math.radians(11.0)) & (angles <= math.radians(11.0))
         d_front_center = float(np.percentile(r_clean[front_center_mask], 20)) if np.any(front_center_mask) else 6.0
 
-        # Rakip araç kontrolü: Ön sektörde engel/araç varsa açık koridora aktif sollama açısı belirle
         has_front_obstruction = (d_front_center < 3.2)
         overtake_angle = 0.0
         overtake_active = False
@@ -1446,10 +1418,54 @@ class SensorFusionAndController:
         elif self._overtake_hold_timer <= 0.0:
             self._overtake_side = 0.0
 
+        return (
+            d_front_center,
+            overtake_active,
+            overtake_angle,
+            tailing_moving_vehicle,
+            tail_target_speed,
+            corridor_bias,
+        )
+
+    def _select_best_ftg_gap_and_steer(
+        self,
+        r_smooth,
+        angles,
+        fov_indices,
+        d_front_center,
+        d_left,
+        d_right,
+        min_b_idx,
+        min_b_dist,
+        corridor_bias,
+        overtake_active,
+        overtake_angle,
+    ):
+        """Açık koridorları tarar, en geniş/derin güvenli boşluğu seçer ve ham direksiyon açısını hesaplar."""
+        num_rays = len(r_smooth)
+        fov_r = r_smooth[fov_indices]
+        fov_a = angles[fov_indices]
+
+        gap_thresh = 1.20
+        open_mask = fov_r >= gap_thresh
+        if not np.any(open_mask) and len(fov_r) > 0:
+            gap_thresh = max(0.35, 0.60 * float(np.max(fov_r)))
+            open_mask = fov_r >= gap_thresh
+
+        gaps = []
+        curr = []
+        for idx, is_open in enumerate(open_mask):
+            if is_open:
+                curr.append(idx)
+            else:
+                if len(curr) > 3:
+                    gaps.append(curr)
+                curr = []
+        if len(curr) > 3:
+            gaps.append(curr)
+
         passable_width_m = 0.0
         gap_start, gap_end = 0, max(0, num_rays - 1)
-        is_blockade = False
-
         if not gaps:
             if len(fov_r) > 0:
                 best_i = int(np.argmax(fov_r))
@@ -1458,78 +1474,95 @@ class SensorFusionAndController:
             else:
                 target_steer = corridor_bias * 0.5
             is_blockade = (d_front_center < 2.0)
-        else:
-            def score(g):
-                ga = fov_a[g]
-                gr = fov_r[g]
-                span = abs(ga[-1] - ga[0])
-                depth = float(np.mean(gr))
-                center_a = float(np.mean(ga))
-                p_w = 2.0 * min(3.5, depth) * math.tan(span / 2.0)
-                # Darboğaz ve Ezilme Reddi: 0.78m altındaki dar yarıklar sollama koridoru olamaz!
-                if p_w < 0.78:
-                    bonus = 0.05
-                elif p_w >= 0.95:
-                    bonus = 2.2
-                else:
-                    bonus = 1.0
+            return target_steer, gap_start, gap_end, passable_width_m, is_blockade
 
-                # Sollama modunda hedef açıyı sollama koridoruna göre skorla
-                ref_angle = overtake_angle if overtake_active else 0.0
-                angle_penalty = 1.4 if overtake_active else 2.2
-                return (span ** 0.8) * (depth ** 0.6) * math.exp(-angle_penalty * abs(center_a - ref_angle)) * bonus
+        ref_angle = overtake_angle if overtake_active else 0.0
+        angle_penalty = 1.4 if overtake_active else 2.2
 
-            best_g = max(gaps, key=score)
-            ga = fov_a[best_g]
-            gr = fov_r[best_g]
+        def score(g):
+            ga = fov_a[g]
+            gr = fov_r[g]
             span = abs(ga[-1] - ga[0])
             depth = float(np.mean(gr))
-            passable_width_m = 2.0 * min(3.5, depth) * math.tan(span / 2.0)
-
-            # Eğer seçilen en iyi koridor bile 0.78m altındaysa veya ön tamamen tıkalıysa (Blokaj/Darboğaz)
-            is_blockade = (passable_width_m < 0.78 and d_front_center < 2.0)
-            if is_blockade:
-                target_steer = corridor_bias
-                if min_b_dist < 1.35:
-                    angle_b = float(angles[min_b_idx])
-                    if abs(angle_b) < math.radians(25.0):
-                        obs_side = (1.0 if angle_b >= 0.0 else -1.0) if abs(angle_b) >= math.radians(3.0) else (1.0 if d_left < d_right else -1.0)
-                        target_steer -= obs_side * math.radians(16.0) * min(1.0, (1.35 - min_b_dist) / 0.65)
-                gap_start = fov_indices[best_g[0]]
-                gap_end = fov_indices[best_g[-1]]
+            center_a = float(np.mean(ga))
+            p_w = 2.0 * min(3.5, depth) * math.tan(span / 2.0)
+            # Darboğaz ve Ezilme Reddi: 0.78m altındaki dar yarıklar sollama koridoru olamaz!
+            if p_w < 0.78:
+                bonus = 0.05
+            elif p_w >= 0.95:
+                bonus = 2.2
             else:
-                gr_max = float(np.max(gr))
-                ref_tie = overtake_angle if overtake_active else 0.4 * self.prev_steer_cmd
-                plateau_mask = gr >= (gr_max - 0.18)
-                plateau_idx = np.where(plateau_mask)[0]
-                if len(plateau_idx) > 0:
-                    # Kutu/engel ortadaki koridoru bölmediğinde iki ayrı platoyu ortalayıp engele sürmeyi önle
-                    seed_scores = gr[plateau_idx] * np.exp(-0.35 * np.abs(ga[plateau_idx] - ref_tie))
-                    seed_rel = int(plateau_idx[int(np.argmax(seed_scores))])
-                    lo = seed_rel
-                    while lo > 0 and plateau_mask[lo - 1]:
-                        lo -= 1
-                    hi = seed_rel
-                    while hi + 1 < len(gr) and plateau_mask[hi + 1]:
-                        hi += 1
-                    p_angles = ga[lo : hi + 1]
-                    p_weights = gr[lo : hi + 1] * np.exp(-0.35 * np.abs(p_angles - ref_tie))
-                    deepest_ang = float(np.sum(p_angles * p_weights) / max(1e-6, float(np.sum(p_weights))))
-                else:
-                    deepest_ang = float(ga[int(np.argmax(gr))])
-                center_rel = len(best_g) // 2
-                raw_steer = 0.60 * deepest_ang + 0.40 * ga[center_rel]
-                bias_eff = corridor_bias
-                # Viraj iç duvar itmesi açık dönüş yönünü dış bariyere çevirmesin
-                if depth > 2.2 and (raw_steer * bias_eff < 0.0):
-                    att_t = float(np.clip((abs(raw_steer) - math.radians(5.0)) / math.radians(10.0), 0.0, 1.0))
-                    bias_eff *= (1.0 - 0.70 * att_t)
-                target_steer = raw_steer + bias_eff
-                gap_start = fov_indices[best_g[0]]
-                gap_end = fov_indices[best_g[-1]]
+                bonus = 1.0
+            return (span ** 0.8) * (depth ** 0.6) * math.exp(-angle_penalty * abs(center_a - ref_angle)) * bonus
 
-        # İki Şeritli Sağ Şerit Bağlılığı (bfmc_smart_city, carolo_cup):
-        # Önde engel yokken (veya düz çizgide araç takip ederken) sağ şerit merkezine (target_lat = -0.42m) yumuşak hizala
+        best_g = max(gaps, key=score)
+        ga = fov_a[best_g]
+        gr = fov_r[best_g]
+        span = abs(ga[-1] - ga[0])
+        depth = float(np.mean(gr))
+        passable_width_m = 2.0 * min(3.5, depth) * math.tan(span / 2.0)
+
+        # Eğer seçilen en iyi koridor bile 0.78m altındaysa veya ön tamamen tıkalıysa (Blokaj/Darboğaz)
+        is_blockade = (passable_width_m < 0.78 and d_front_center < 2.0)
+        if is_blockade:
+            target_steer = corridor_bias
+            if min_b_dist < 1.35:
+                angle_b = float(angles[min_b_idx])
+                if abs(angle_b) < math.radians(25.0):
+                    obs_side = (
+                        (1.0 if angle_b >= 0.0 else -1.0)
+                        if abs(angle_b) >= math.radians(3.0)
+                        else (1.0 if d_left < d_right else -1.0)
+                    )
+                    target_steer -= obs_side * math.radians(16.0) * min(1.0, (1.35 - min_b_dist) / 0.65)
+            gap_start = fov_indices[best_g[0]]
+            gap_end = fov_indices[best_g[-1]]
+            return target_steer, gap_start, gap_end, passable_width_m, is_blockade
+
+        gr_max = float(np.max(gr))
+        ref_tie = overtake_angle if overtake_active else 0.4 * self.prev_steer_cmd
+        plateau_mask = gr >= (gr_max - 0.18)
+        plateau_idx = np.where(plateau_mask)[0]
+        if len(plateau_idx) > 0:
+            # Kutu/engel ortadaki koridoru bölmediğinde iki ayrı platoyu ortalayıp engele sürmeyi önle
+            seed_scores = gr[plateau_idx] * np.exp(-0.35 * np.abs(ga[plateau_idx] - ref_tie))
+            seed_rel = int(plateau_idx[int(np.argmax(seed_scores))])
+            lo = seed_rel
+            while lo > 0 and plateau_mask[lo - 1]:
+                lo -= 1
+            hi = seed_rel
+            while hi + 1 < len(gr) and plateau_mask[hi + 1]:
+                hi += 1
+            p_angles = ga[lo : hi + 1]
+            p_weights = gr[lo : hi + 1] * np.exp(-0.35 * np.abs(p_angles - ref_tie))
+            deepest_ang = float(np.sum(p_angles * p_weights) / max(1e-6, float(np.sum(p_weights))))
+        else:
+            deepest_ang = float(ga[int(np.argmax(gr))])
+
+        center_rel = len(best_g) // 2
+        raw_steer = 0.60 * deepest_ang + 0.40 * ga[center_rel]
+        bias_eff = corridor_bias
+        # Viraj iç duvar itmesi açık dönüş yönünü dış bariyere çevirmesin
+        if depth > 2.2 and (raw_steer * bias_eff < 0.0):
+            att_t = float(np.clip((abs(raw_steer) - math.radians(5.0)) / math.radians(10.0), 0.0, 1.0))
+            bias_eff *= (1.0 - 0.70 * att_t)
+        target_steer = raw_steer + bias_eff
+        gap_start = fov_indices[best_g[0]]
+        gap_end = fov_indices[best_g[-1]]
+        return target_steer, gap_start, gap_end, passable_width_m, is_blockade
+
+    def _apply_two_lane_fusion(
+        self,
+        target_steer,
+        d_right,
+        min_b_dist,
+        two_lane,
+        vehicle,
+        track,
+        overtake_active,
+        tailing_moving_vehicle,
+    ):
+        """İki şeritli pistlerde (bfmc_smart_city, carolo_cup) sağ şerit füzyonu ve taşma sınırını uygular."""
         if (
             two_lane is not None
             and two_lane["heading_align"] > 0.35
@@ -1597,7 +1630,10 @@ class SensorFusionAndController:
             # Düz çizgide statik engel geçerken karşı şeride (lat_err_m > 0.45) aşırı taşmayı sınırla
             target_steer = min(target_steer, -math.radians(5.0))
 
-        target_steer = float(np.clip(target_steer, -self.max_steer_rad, self.max_steer_rad))
+        return float(np.clip(target_steer, -self.max_steer_rad, self.max_steer_rad))
+
+    def _filter_and_slew_steer(self, target_steer, dt_safe, min_b_dist, overtake_active):
+        """Türevsel sönümleme, dt-normalize EMA yumuşatma ve slew-rate sınırlamasını uygular."""
         was_warm = self._has_prev_steer
         if was_warm:
             raw_ds = float(np.clip((target_steer - self._prev_raw_steer_rad) / dt_safe, -8.0, 8.0))
@@ -1624,8 +1660,22 @@ class SensorFusionAndController:
         target_steer = float(np.clip(target_steer, -self.max_steer_rad, self.max_steer_rad))
         self.prev_steer_cmd = target_steer
         self._has_prev_steer = True
+        return target_steer
 
-        # 7. Dinamik Hız Planlaması (Direksiyon Açısı, Koridor Açıklığı, Ön Viraj Ufku ve Yanal Güvenliğe Göre)
+    def _compute_ftg_target_speed(
+        self,
+        r_clean,
+        angles,
+        target_steer,
+        min_b_dist,
+        passable_width_m,
+        is_blockade,
+        overtake_active,
+        two_lane,
+        tailing_moving_vehicle,
+        tail_target_speed,
+    ):
+        """Direksiyon açısı, kinematik fren mesafesi, viraj eğriliği ve yanal engele göre hedef hızı sentezler."""
         front_q_mask = (angles >= -math.radians(45.0)) & (angles <= math.radians(45.0))
         d_front_q = float(np.percentile(r_clean[front_q_mask], 10)) if np.any(front_q_mask) else 3.0
 
@@ -1653,13 +1703,11 @@ class SensorFusionAndController:
         d_flank = min(d_left_flank, d_right_flank)
 
         if is_blockade:
-            # Darboğaz / tam blokaj: güvenli bekleme hızı
             target_speed = 1.20 * min(1.15, speed_scale)
         elif passable_width_m < 0.75:
             target_speed = 2.2 * min(1.15, speed_scale)
         else:
             target_speed = (v_min + (v_max - v_min) * steer_factor * dist_factor)
-            # Sollama modunda atak hız sağla (ancak yakın engelde kontrolsüzleşme)
             if overtake_active and min_b_dist > 1.25:
                 target_speed = max(target_speed, min(3.8 * speed_scale, v_max * 0.70))
 
@@ -1667,19 +1715,19 @@ class SensorFusionAndController:
         kinematic_cap = math.sqrt(2.0 * 2.5 * max(0.14, d_braking - 0.45))
         target_speed = min(target_speed, kinematic_cap)
 
-        # Viraj / duvar yaklaşımında önleyici yavaşlama (maganda tarzı viraj girişini engeller)
+        # Viraj / duvar yaklaşımında önleyici yavaşlama
         if d_front_look < 2.6 or abs(target_steer) > math.radians(11.0):
             corner_cap = max(2.2, 1.45 * math.sqrt(max(0.5, d_front_look))) * math.exp(-0.85 * abs(target_steer))
             target_speed = min(target_speed, corner_cap * speed_scale)
 
-        # İki şeritli virajlarda sağ şerit eğriliği hız sınırı (sağ dış bariyere ve karşı şeride savrulmayı engeller)
+        # İki şeritli virajlarda sağ şerit eğriliği hız sınırı
         if two_lane is not None and two_lane["cl_info"].get("is_approaching_curve", False):
             curve_safe = float(two_lane["cl_info"].get("safe_corner_speed", 4.5))
             max_curv_v = float(two_lane["cl_info"].get("max_curv", 0.0))
             curve_scale = 0.76 if max_curv_v > 0.35 else 0.86
             target_speed = min(target_speed, max(1.9, min(3.6, curve_safe * curve_scale)))
 
-        # Kutu/engel yanından geçerken (ön-çeyrekte yakın engel ve yanda d_flank < 0.70m varsa) hızı güvenli baypas seviyesine sınırla!
+        # Kutu/engel yanından geçerken hızı güvenli baypas seviyesine sınırla
         if (d_front_q < 1.35 and d_flank < 0.70):
             flank_speed_cap = min(2.85, 1.85 + 1.35 * max(0.0, d_front_q - 0.35))
             if d_flank < 0.50:
@@ -1689,6 +1737,78 @@ class SensorFusionAndController:
         # Düz çizgide öndeki hareketli aracı takip etme (tailing) hız eşlemesi
         if tailing_moving_vehicle and tail_target_speed is not None:
             target_speed = min(target_speed, float(tail_target_speed))
+
+        return target_speed
+
+    def compute_follow_the_gap(self, lidar_ranges, vehicle_speed, vehicle=None, track=None, obstacles=None, dt: float = 0.02):
+        """
+        Pür Sensör Tabanlı (Haritasız / Ezberlemesiz) Follow-The-Gap Kontrolcüsü:
+        - Pist çizgilerini veya küresel haritayı ezberlemez; tamamen 270° LiDAR ve kamera algısıyla sürer.
+        - Ön yönelim önceliği (Forward Bias: exp(-2.2 * |center|)) ile U-dönüşü ve ters yöne sapmayı engeller.
+        - Yan duvar dengeleme (Corridor Centering) ile bariyerlere sürtünmeyi ve çarpmayı önler.
+        - Şişirilmiş Disparity Extender ve Safety Bubble ile tabela ve kutuların yanından güvenle geçer.
+        """
+        if self.strict_sensor_only:
+            track = None
+            obstacles = None
+        two_lane = self._analyze_two_lane_context(vehicle, track, obstacles)
+        dt_safe = max(0.002, min(0.20, float(dt)))
+        self._overtake_hold_timer = max(0.0, self._overtake_hold_timer - dt_safe)
+
+        r_clean, r_smooth, angles, angle_inc, fov_indices = self._preprocess_ftg_scan(lidar_ranges)
+        d_left, d_right, corridor_bias = self._compute_corridor_bias(r_clean, angles, two_lane)
+        min_b_idx, min_b_dist = self._mask_disparity_and_safety_bubble(
+            r_clean, r_smooth, angles, angle_inc, vehicle_speed
+        )
+
+        (
+            d_front_center,
+            overtake_active,
+            overtake_angle,
+            tailing_moving_vehicle,
+            tail_target_speed,
+            corridor_bias,
+        ) = self._plan_ftg_overtake(
+            r_clean, angles, d_left, d_right, corridor_bias, two_lane, obstacles
+        )
+
+        target_steer, gap_start, gap_end, passable_width_m, is_blockade = self._select_best_ftg_gap_and_steer(
+            r_smooth,
+            angles,
+            fov_indices,
+            d_front_center,
+            d_left,
+            d_right,
+            min_b_idx,
+            min_b_dist,
+            corridor_bias,
+            overtake_active,
+            overtake_angle,
+        )
+
+        target_steer = self._apply_two_lane_fusion(
+            target_steer,
+            d_right,
+            min_b_dist,
+            two_lane,
+            vehicle,
+            track,
+            overtake_active,
+            tailing_moving_vehicle,
+        )
+        target_steer = self._filter_and_slew_steer(target_steer, dt_safe, min_b_dist, overtake_active)
+        target_speed = self._compute_ftg_target_speed(
+            r_clean,
+            angles,
+            target_steer,
+            min_b_dist,
+            passable_width_m,
+            is_blockade,
+            overtake_active,
+            two_lane,
+            tailing_moving_vehicle,
+            tail_target_speed,
+        )
 
         track_meta = {
             "lat_err_m": 0.0,

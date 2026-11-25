@@ -36,6 +36,7 @@ import numpy as np
 from config import BASE_DIR, configure_windows_console_utf8, has_gui_display, load_config
 from core_racing_brain import ControlOutput, CoreRacingBrain
 from sim_hud import OpenCVHUD
+from telemetry_recorder import TelemetryRecorder
 
 try:
     import socketio
@@ -204,6 +205,127 @@ def decode_autodrive_gzip_lidar(data: Any, max_range: float = 10.0) -> Optional[
     return np.clip(values, 0.05, float(max_range))
 
 
+def parse_imu_yaw_rate(data: Any) -> Optional[float]:
+    """IMU / açısal hız paketlerinden Z-ekseni (yaw rate, rad/s) bilgisini çözer; yoksa None döner."""
+    if data is None:
+        return None
+    if isinstance(data, dict):
+        for nested_key in ("angular_velocity", "imu", "data", "value"):
+            if nested_key in data and data[nested_key] is not None:
+                parsed = parse_imu_yaw_rate(data[nested_key])
+                if parsed is not None:
+                    return parsed
+        for scalar_key in ("yaw_rate_rad_s", "yaw_rate_rps", "yaw_rate", "gyro_z", "wz", "z"):
+            if scalar_key in data and data[scalar_key] is not None:
+                val = _safe_float_token(data[scalar_key], float("nan"))
+                if math.isfinite(val):
+                    return float(val)
+        return None
+    if isinstance(data, (int, float)):
+        val = float(data)
+        return val if math.isfinite(val) else None
+    if isinstance(data, str):
+        text = data.strip().replace(",", ".")
+        if not text:
+            return None
+        arr = np.fromstring(text, dtype=np.float32, sep=" ")
+        if arr.size >= 3 and math.isfinite(float(arr[2])):
+            return float(arr[2])
+        if arr.size == 1 and math.isfinite(float(arr[0])):
+            return float(arr[0])
+        return None
+    if isinstance(data, (list, tuple, np.ndarray)):
+        arr = _parse_float_vector(data, min_len=0)
+        if arr.size >= 3 and math.isfinite(float(arr[2])):
+            return float(arr[2])
+        if arr.size == 1 and math.isfinite(float(arr[0])):
+            return float(arr[0])
+    return None
+
+
+def _quaternion_to_yaw(quat: Any) -> float:
+    """Kuaterniyon [qx, qy, qz, qw] bileşenlerinden düzlemsel Z-ekseni yaw açısını (radyan) döndürür."""
+    try:
+        qx, qy, qz, qw = float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3])
+    except (TypeError, ValueError, IndexError):
+        return 0.0
+    siny_cosp = 2.0 * (qw * qz + qx * qy)
+    cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz)
+    yaw = math.atan2(siny_cosp, cosy_cosp)
+    return float(yaw) if math.isfinite(yaw) else 0.0
+
+
+def _write_telemetry_record(
+    bridge_obj: Any,
+    now_monotonic: float,
+    x: float,
+    y: float,
+    heading_rad: float,
+    speed_mps: float,
+    ctrl: ControlOutput,
+    extra: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Thread-safe helper that writes a bridge control frame to an optional TelemetryRecorder."""
+    recorder = getattr(bridge_obj, "telemetry_recorder", None)
+    if recorder is None:
+        return
+    if getattr(recorder, "_closed", False):
+        return
+    t0 = getattr(bridge_obj, "_telemetry_t0", None)
+    if t0 is None:
+        t0 = float(now_monotonic)
+        bridge_obj._telemetry_t0 = t0
+    recorder.record(
+        t_sec=max(0.0, float(now_monotonic) - float(t0)),
+        x=float(x),
+        y=float(y),
+        heading_rad=float(heading_rad),
+        speed_mps=float(speed_mps),
+        steer_rad=float(ctrl.steering_rad),
+        target_speed_mps=float(ctrl.target_speed_mps),
+        min_front_dist_m=float(ctrl.min_front_dist_m),
+        status=str(ctrl.status_text),
+        extra=extra,
+    )
+
+
+def _record_bridge_telemetry(
+    bridge_obj: Any,
+    now_monotonic: float,
+    x: float,
+    y: float,
+    heading_rad: float,
+    speed_mps: float,
+    ctrl: ControlOutput,
+    extra: Optional[Dict[str, Any]] = None,
+) -> None:
+    lock = getattr(bridge_obj, "_telemetry_lock", None)
+    if lock is not None:
+        with lock:
+            _write_telemetry_record(bridge_obj, now_monotonic, x, y, heading_rad, speed_mps, ctrl, extra)
+    else:
+        _write_telemetry_record(bridge_obj, now_monotonic, x, y, heading_rad, speed_mps, ctrl, extra)
+
+
+def _close_bridge_telemetry(bridge_obj: Any) -> None:
+    """Thread-safely close an attached TelemetryRecorder if present."""
+    recorder = getattr(bridge_obj, "telemetry_recorder", None)
+    if recorder is None:
+        return
+    lock = getattr(bridge_obj, "_telemetry_lock", None)
+    if lock is not None:
+        with lock:
+            try:
+                recorder.close()
+            except Exception:
+                pass
+    else:
+        try:
+            recorder.close()
+        except Exception:
+            pass
+
+
 def parse_autodrive_bridge_packet(data: Dict[str, Any], max_range: float = 10.0) -> Dict[str, Any]:
     """Resmi AutoDRIVE RoboRacer 2026-IROS `'Bridge'` Socket.IO telemetri sözlüğünü çözer."""
     if not isinstance(data, dict):
@@ -214,6 +336,7 @@ def parse_autodrive_bridge_packet(data: Dict[str, Any], max_range: float = 10.0)
             "position": [0.0, 0.0, 0.0],
             "quaternion": [0.0, 0.0, 0.0, 1.0],
             "angular_velocity": [0.0, 0.0, 0.0],
+            "yaw_rate_rad_s": None,
             "throttle": 0.0,
             "steering": 0.0,
             "lidar_scan_rate": 40.0,
@@ -234,7 +357,15 @@ def parse_autodrive_bridge_packet(data: Dict[str, Any], max_range: float = 10.0)
     speed_mps = float(math.hypot(float(lin_vel[0]), float(lin_vel[1])))
     pos = _parse_float_vector(data.get("V1 Position"), min_len=3)
     quat = _parse_float_vector(data.get("V1 Orientation Quaternion"), min_len=4)
-    ang_vel = _parse_float_vector(data.get("V1 Angular Velocity"), min_len=3)
+    raw_ang_vel = data.get("V1 Angular Velocity")
+    ang_vel = _parse_float_vector(raw_ang_vel, min_len=3)
+    yaw_rate_rad_s = parse_imu_yaw_rate(raw_ang_vel)
+    if yaw_rate_rad_s is None:
+        for fallback_key in ("V1 IMU", "yaw_rate_rad_s", "imu", "angular_velocity"):
+            if data.get(fallback_key) is not None:
+                yaw_rate_rad_s = parse_imu_yaw_rate(data.get(fallback_key))
+                if yaw_rate_rad_s is not None:
+                    break
 
     return {
         "frame": frame,
@@ -243,6 +374,7 @@ def parse_autodrive_bridge_packet(data: Dict[str, Any], max_range: float = 10.0)
         "position": [float(pos[0]), float(pos[1]), float(pos[2])],
         "quaternion": [float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3])],
         "angular_velocity": [float(ang_vel[0]), float(ang_vel[1]), float(ang_vel[2])],
+        "yaw_rate_rad_s": yaw_rate_rad_s,
         "throttle": _safe_float_token(data.get("V1 Throttle"), 0.0),
         "steering": _safe_float_token(data.get("V1 Steering"), 0.0),
         "lidar_scan_rate": _safe_float_token(data.get("V1 LIDAR Scan Rate"), 40.0),
@@ -356,6 +488,7 @@ class AutoDriveUnityBridgeServer:
         headless_sim: bool = False,
         no_graphics: bool = False,
         variant: str = "practice",
+        record_telemetry_path: Optional[str] = None,
     ):
         self.cfg = cfg or load_config()
         self.host = host
@@ -381,6 +514,11 @@ class AutoDriveUnityBridgeServer:
         self.hud = OpenCVHUD(
             enabled=bool(show_hud),
             window_name="AutoDRIVE RoboRacer 2026-IROS (Port 4567) - YOLO11 / BEV / LiDAR HUD",
+        )
+        self._telemetry_lock = threading.Lock()
+        self._telemetry_t0: Optional[float] = None
+        self.telemetry_recorder: Optional[TelemetryRecorder] = (
+            TelemetryRecorder(record_telemetry_path) if record_telemetry_path else None
         )
 
         self._server_sock: Optional[socket.socket] = None
@@ -582,6 +720,7 @@ class AutoDriveUnityBridgeServer:
         dt_eff = max(0.005, min(0.15, dt_eff))
         self._last_compute_ts = now
 
+        yaw_rate_rad_s = tel.get("yaw_rate_rad_s")
         ctrl = self.brain.compute_lidar_camera_control(
             ranges=ranges,
             angle_min=-math.radians(self.lidar_fov_deg) / 2.0,
@@ -589,6 +728,7 @@ class AutoDriveUnityBridgeServer:
             current_speed_mps=speed,
             camera_frame_bgr=frame,
             dt=dt_eff,
+            yaw_rate_rad_s=yaw_rate_rad_s,
         )
         cmd_dict = build_unity_bridge_command(ctrl, current_speed_mps=speed, reset=False)
 
@@ -604,6 +744,22 @@ class AutoDriveUnityBridgeServer:
         self.positions_seen.append((float(pos[0]), float(pos[1])))
         if len(self.positions_seen) > 2000:
             self.positions_seen = self.positions_seen[-1000:]
+        _record_bridge_telemetry(
+            self,
+            now_monotonic=now,
+            x=float(pos[0]),
+            y=float(pos[1]),
+            heading_rad=_quaternion_to_yaw(tel.get("quaternion")),
+            speed_mps=speed,
+            ctrl=ctrl,
+            extra={
+                "yaw_rate_rad_s": yaw_rate_rad_s,
+                "throttle_norm": float(ctrl.throttle_norm),
+                "brake_norm": float(ctrl.brake_norm),
+                "lap_count": int(tel.get("lap_count", 0)),
+                "collisions": int(tel.get("collisions", 0)),
+            },
+        )
 
         elapsed = max(1e-6, now - self._fps_ts)
         if elapsed >= 1.0:
@@ -879,6 +1035,7 @@ class AutoDriveUnityBridgeServer:
         if self._accept_thread is not None and self._accept_thread.is_alive():
             self._accept_thread.join(timeout=1.5)
         self.hud.close()
+        _close_bridge_telemetry(self)
         if getattr(self, "brain", None) is not None:
             try:
                 self.brain.close()
@@ -910,6 +1067,7 @@ class AutoDriveDirectBridge:
         compute_hz: float = 30.0,
         lidar_fov_deg: Optional[float] = None,
         cfg: Optional[Dict[str, Any]] = None,
+        record_telemetry_path: Optional[str] = None,
     ):
         self.cfg = cfg or load_config()
         self.host = host
@@ -931,6 +1089,11 @@ class AutoDriveDirectBridge:
             enabled=bool(show_hud),
             window_name="AutoDRIVE RoboRacer 4567 - 14 Sinif YOLO / BEV / LiDAR HUD",
         )
+        self._telemetry_lock = threading.Lock()
+        self._telemetry_t0: Optional[float] = None
+        self.telemetry_recorder: Optional[TelemetryRecorder] = (
+            TelemetryRecorder(record_telemetry_path) if record_telemetry_path else None
+        )
         self.sio = None
         self.running = False
         self._lock = threading.Lock()
@@ -938,6 +1101,7 @@ class AutoDriveDirectBridge:
         self._ranges = None
         self._speed = 0.0
         self._ips = {"x": 0.0, "y": 0.0, "yaw": 0.0}
+        self._yaw_rate_rad_s: Optional[float] = None
         self._sensor_seq = 0
         self._last_processed_seq = 0
         self._lidar_warned = False
@@ -961,6 +1125,7 @@ class AutoDriveDirectBridge:
             self._ranges = None
             self._speed = 0.0
             self._ips = {"x": 0.0, "y": 0.0, "yaw": 0.0}
+            self._yaw_rate_rad_s = None
             self._sensor_seq = 0
             self._last_processed_seq = 0
             self._lidar_warned = False
@@ -990,6 +1155,12 @@ class AutoDriveDirectBridge:
         with self._lock:
             self._ips = parse_ips(data)
 
+    def _on_imu(self, data):
+        yaw_rate = parse_imu_yaw_rate(data)
+        if yaw_rate is not None:
+            with self._lock:
+                self._yaw_rate_rad_s = yaw_rate
+
     def _process_latest(self):
         now = time.monotonic()
         if now - self._last_compute_ts < (1.0 / self.compute_hz):
@@ -1001,6 +1172,8 @@ class AutoDriveDirectBridge:
             frame = self._frame
             ranges = self._ranges
             speed = self._speed
+            ips = dict(self._ips)
+            yaw_rate_rad_s = self._yaw_rate_rad_s
         if frame is None and ranges is None:
             return
         lidar_missing = ranges is None
@@ -1018,6 +1191,7 @@ class AutoDriveDirectBridge:
             angle_max=math.radians(self.lidar_fov_deg) / 2.0,
             current_speed_mps=speed,
             camera_frame_bgr=frame,
+            yaw_rate_rad_s=yaw_rate_rad_s,
         )
         if lidar_missing:
             ctrl.throttle_norm = min(float(ctrl.throttle_norm), 0.25)
@@ -1028,6 +1202,20 @@ class AutoDriveDirectBridge:
         self.last_payload = payload
         self._frames += 1
         self.total_frames += 1
+        _record_bridge_telemetry(
+            self,
+            now_monotonic=now,
+            x=float(ips.get("x", 0.0)),
+            y=float(ips.get("y", 0.0)),
+            heading_rad=float(ips.get("yaw", 0.0)),
+            speed_mps=speed,
+            ctrl=ctrl,
+            extra={
+                "yaw_rate_rad_s": yaw_rate_rad_s,
+                "throttle_norm": float(ctrl.throttle_norm),
+                "brake_norm": float(ctrl.brake_norm),
+            },
+        )
 
         elapsed = max(1e-6, now - self._fps_ts)
         if elapsed >= 1.0:
@@ -1074,6 +1262,8 @@ class AutoDriveDirectBridge:
             self.sio.on(event, self._on_speed)
         for event in ("ips", "position"):
             self.sio.on(event, self._on_ips)
+        for event in ("imu", "imu_data", "roboracer_1/imu", "angular_velocity"):
+            self.sio.on(event, self._on_imu)
         self.sio.on("connect", self._on_connect)
         self.sio.on("disconnect", self._on_disconnect)
         options = {"wait_timeout": timeout_sec}
@@ -1099,6 +1289,7 @@ class AutoDriveDirectBridge:
 
     def stop(self):
         self.running = False
+        _close_bridge_telemetry(self)
         if getattr(self, "brain", None) is not None:
             try:
                 self.brain.close()
@@ -1112,9 +1303,9 @@ class AutoDriveDirectBridge:
                 pass
 
 
-def main():
-    configure_windows_console_utf8()
-    cfg = load_config()
+def build_arg_parser(cfg: Optional[Dict[str, Any]] = None) -> argparse.ArgumentParser:
+    """Build the AutoDRIVE bridge CLI argument parser."""
+    cfg = cfg or load_config()
     parser = argparse.ArgumentParser(description="AutoDRIVE RoboRacer Unity Socket.IO 4567 köprüsü")
     parser.add_argument(
         "--mode",
@@ -1139,6 +1330,19 @@ def main():
     parser.add_argument("--max-speed", type=float, default=None)
     parser.add_argument("--compute-hz", type=float, default=30.0)
     parser.add_argument("--lidar-fov", type=float, default=None)
+    parser.add_argument(
+        "--record-telemetry",
+        type=str,
+        default=None,
+        help="Opsiyonel JSONL telemetri kayıt dosya yolu (.jsonl)",
+    )
+    return parser
+
+
+def main():
+    configure_windows_console_utf8()
+    cfg = load_config()
+    parser = build_arg_parser(cfg)
     args = parser.parse_args()
 
     if args.mode == "server":
@@ -1155,9 +1359,13 @@ def main():
             headless_sim=args.headless_sim,
             no_graphics=args.no_graphics,
             variant=args.variant,
+            record_telemetry_path=args.record_telemetry,
         )
         print(f"[AutoDRIVE-Bridge] {args.host}:{args.port} üzerinden Unity bağlantısı bekleniyor...")
-        server.run(max_frames=args.max_frames)
+        try:
+            server.run(max_frames=args.max_frames)
+        finally:
+            server.stop()
         return
 
     bridge = AutoDriveDirectBridge(
@@ -1169,6 +1377,7 @@ def main():
         max_speed=args.max_speed,
         compute_hz=args.compute_hz,
         lidar_fov_deg=args.lidar_fov,
+        record_telemetry_path=args.record_telemetry,
     )
     print(f"[AutoDRIVE] {args.host}:{args.port} bekleniyor...")
     try:

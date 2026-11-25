@@ -30,6 +30,7 @@ import cv2
 from config import configure_windows_console_utf8, has_gui_display, load_config, resolve_path
 from core_racing_brain import CoreRacingBrain, ControlOutput, LiveRaceSpectatorViewer, VisualDetection, TARGET_CLASSES
 from sim_hud import OpenCVHUD
+from telemetry_recorder import TelemetryRecorder
 
 
 class EmbeddedDonkeySimServer:
@@ -270,6 +271,7 @@ class DonkeyOnlineRaceClient:
         show_hud: bool = False,
         steering_sign: str = "auto",
         no_viewer: bool = False,
+        record_telemetry_path: Optional[str] = None,
     ):
         self.host = host
         self.port = port
@@ -312,6 +314,10 @@ class DonkeyOnlineRaceClient:
         self._last_cross_start_ts: Optional[float] = None
         self.last_fps: float = 0.0
         self.last_log_ts: float = time.monotonic()
+        self._telemetry_t0: Optional[float] = None
+        self.telemetry_recorder: Optional[TelemetryRecorder] = (
+            TelemetryRecorder(record_telemetry_path) if record_telemetry_path else None
+        )
 
     def _uses_unity_steering_sign(self) -> bool:
         """
@@ -540,6 +546,50 @@ class DonkeyOnlineRaceClient:
         except Exception:
             return None
 
+    def _record_telemetry_packet(
+        self,
+        pkt: Dict[str, Any],
+        speed: float,
+        cte: float,
+        hit: str,
+        ctrl: ControlOutput,
+    ) -> None:
+        recorder = getattr(self, "telemetry_recorder", None)
+        if recorder is None or getattr(recorder, "_closed", False):
+            return
+
+        def _f(val: Any, default: float = 0.0) -> float:
+            try:
+                out = float(val)
+                return out if math.isfinite(out) else float(default)
+            except (TypeError, ValueError):
+                return float(default)
+
+        now_ts = time.monotonic()
+        t0 = getattr(self, "_telemetry_t0", None)
+        if t0 is None:
+            t0 = now_ts
+            self._telemetry_t0 = t0
+        y_raw = pkt.get("pos_z") if pkt.get("pos_z") is not None else pkt.get("pos_y", pkt.get("y", 0.0))
+        recorder.record(
+            t_sec=max(0.0, now_ts - float(t0)),
+            x=_f(pkt.get("pos_x", pkt.get("x", 0.0)), 0.0),
+            y=_f(y_raw, 0.0),
+            heading_rad=_f(pkt.get("yaw", pkt.get("heading", 0.0)), 0.0),
+            speed_mps=_f(speed, 0.0),
+            steer_rad=float(ctrl.steering_rad),
+            target_speed_mps=float(ctrl.target_speed_mps),
+            min_front_dist_m=float(ctrl.min_front_dist_m),
+            status=str(ctrl.status_text),
+            extra={
+                "cte": _f(cte, 0.0),
+                "throttle_norm": float(ctrl.throttle_norm),
+                "brake_norm": float(ctrl.brake_norm),
+                "hit": str(hit),
+                "lap_count": int(getattr(self, "lap_count", 0)),
+            },
+        )
+
     def handle_packet(self, pkt: Dict[str, Any]) -> Optional[ControlOutput]:
         msg_type = pkt.get("msg_type", "")
 
@@ -707,6 +757,7 @@ class DonkeyOnlineRaceClient:
                 out_steer, ctrl.throttle_norm, ctrl.brake_norm
             )
             self.send_json(control_pkt)
+            self._record_telemetry_packet(pkt, speed, cte, hit, ctrl)
             self.frames_processed += 1
             self.total_telemetry_packets = int(getattr(self, "total_telemetry_packets", 0)) + 1
 
@@ -815,6 +866,12 @@ class DonkeyOnlineRaceClient:
 
     def close(self) -> None:
         self.running = False
+        recorder = getattr(self, "telemetry_recorder", None)
+        if recorder is not None:
+            try:
+                recorder.close()
+            except Exception:
+                pass
         if getattr(self, "brain", None) is not None:
             try:
                 self.brain.close()
@@ -915,8 +972,9 @@ def run_donkey_selftest(model_path: str, cls_model_path: Optional[str] = None) -
     )
 
 
-def main() -> int:
-    configure_windows_console_utf8()
+def build_arg_parser(cfg: Optional[Dict[str, Any]] = None) -> argparse.ArgumentParser:
+    """Build the DonkeyCar TCP 9091 online client CLI argument parser."""
+    cfg = cfg or load_config()
     parser = argparse.ArgumentParser(description="DonkeyCar Virtual Race League TCP 9091 Online Client")
     parser.add_argument(
         "--host",
@@ -936,7 +994,6 @@ def main() -> int:
         default=os.environ.get("DONKEY_RACER_NAME", "TR_Autonomous_YOLO11n"),
         help="Yarışçı / Takım adı",
     )
-    cfg = load_config()
     parser.add_argument(
         "--model",
         type=str,
@@ -993,6 +1050,19 @@ def main() -> int:
         action="store_true",
         help="9091 kapaliysa yerel DonkeySimWin veya dahili sunucuyu otomatik baslatma",
     )
+    parser.add_argument(
+        "--record-telemetry",
+        type=str,
+        default=None,
+        help="Opsiyonel JSONL telemetri kayıt dosya yolu (.jsonl)",
+    )
+    return parser
+
+
+def main() -> int:
+    configure_windows_console_utf8()
+    cfg = load_config()
+    parser = build_arg_parser(cfg)
     args = parser.parse_args()
 
     if args.self_test:
@@ -1010,6 +1080,7 @@ def main() -> int:
         show_hud=args.show_hud,
         steering_sign=args.steering_sign,
         no_viewer=args.no_viewer,
+        record_telemetry_path=args.record_telemetry,
     )
     try:
         client.connect(auto_start_local_sim=(not args.no_auto_launch))
