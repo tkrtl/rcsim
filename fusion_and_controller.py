@@ -604,6 +604,8 @@ class BevWhiteLineTracker:
         self._prev_bev_steer: float = 0.0
         self._bev_miss_count: int = 0
         self._has_bev_prev: bool = False
+        create_clahe = getattr(cv2, "createCLAHE", None)
+        self._clahe = create_clahe(clipLimit=2.2, tileGridSize=(8, 8)) if callable(create_clahe) else None
 
     def reset(self):
         self.last_debug_bev = None
@@ -651,8 +653,17 @@ class BevWhiteLineTracker:
         self.M = cv2.getPerspectiveTransform(src_pts, dst_pts)
         self.Minv = cv2.getPerspectiveTransform(dst_pts, src_pts)
 
+    @staticmethod
+    def _scaled_sobel_x(lum: np.ndarray, min_grad: float = 1e-5) -> np.ndarray:
+        """L kanalı üzerinde normalize edilmiş mutlak Sobel X dikey kenar yanıtı döndürür."""
+        sobelx = np.abs(cv2.Sobel(lum, cv2.CV_64F, 1, 0, ksize=3))
+        max_s = float(np.max(sobelx))
+        if max_s > min_grad:
+            return np.uint8(255.0 * sobelx / max_s)
+        return np.zeros_like(lum)
+
     def _compute_hls_sobel_mask(self, bev_bgr):
-        """HLS renk uzayında Beyaz/Sarı maskesi + Sobel X kenar filtresi üretir."""
+        """HLS renk uzayında Beyaz/Sarı maskesi + Sobel X kenar filtresi (ve zorlu ışıkta CLAHE) üretir."""
         hls = cv2.cvtColor(bev_bgr, cv2.COLOR_BGR2HLS)
         H = hls[:, :, 0]
         L = hls[:, :, 1]
@@ -664,16 +675,32 @@ class BevWhiteLineTracker:
         yellow_mask = (H >= 12) & (H <= 42) & (S >= 65) & (L >= 80)
 
         # Sobel X dikey kenar filtresi (L kanalı üzerinde)
-        sobelx = np.abs(cv2.Sobel(L, cv2.CV_64F, 1, 0, ksize=3))
-        max_s = float(np.max(sobelx))
-        if max_s > 1e-5:
-            scaled_sobel = np.uint8(255.0 * sobelx / max_s)
-        else:
-            scaled_sobel = np.zeros_like(L)
+        scaled_sobel = self._scaled_sobel_x(L)
         sobel_mask = (scaled_sobel >= 40) & (L >= 115)
 
         combined = np.zeros_like(L, dtype=np.uint8)
         combined[white_mask | yellow_mask | sobel_mask] = 255
+
+        # Zorlu aydınlatma uyarlaması: karanlık iç mekan (mean_L < 85) veya düşük kontrastlı parlama (p95 - p15 < 55)
+        if self._clahe is not None and L.size > 0:
+            w_bev = L.shape[1]
+            x0 = int(w_bev * 0.20)
+            x1 = max(x0 + 1, int(w_bev * 0.80))
+            roi_L = L[:, x0:x1]
+            mean_L = float(np.mean(roi_L))
+            p5_L, p15_L, p50_L, p95_L, p_hi_L = [
+                float(v) for v in np.percentile(roi_L, (5.0, 15.0, 50.0, 95.0, 99.5))
+            ]
+            has_signal = (p_hi_L - p5_L) >= 22.0 and max(p_hi_L - p50_L, p95_L - p15_L) >= 20.0
+            if has_signal and (mean_L < 85.0 or (p95_L - p15_L) < 55.0):
+                span = max(32.0, p_hi_L - p5_L)
+                L_stretch = np.clip((L.astype(np.float32) - p5_L) * (255.0 / span), 0.0, 255.0).astype(np.uint8)
+                L_eq = self._clahe.apply(L_stretch)
+                sobel_eq = self._scaled_sobel_x(L_eq, min_grad=25.0)
+                adaptive_white = (L_eq >= 185) & (L >= 55) & (S <= 105)
+                adaptive_edge = (sobel_eq >= 45) & (L_eq >= 120) & (L >= 35)
+                combined[adaptive_white | adaptive_edge] = 255
+
         return combined
 
     def process_frame(self, frame_bgr, max_steer_rad=0.4538):

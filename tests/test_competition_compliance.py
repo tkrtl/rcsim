@@ -858,3 +858,99 @@ def test_launcher_gui_strict_sensor_only_flag(tmp_path):
         project_root=tmp_path,
     )
     assert "--strict-sensor-only" not in cmd_off
+
+
+def test_core_brain_curved_corridor_predictive_braking():
+    import math
+    import numpy as np
+    from core_racing_brain import CoreRacingBrain
+
+    angles = np.linspace(-math.radians(135.0), math.radians(135.0), 270, dtype=np.float32)
+
+    brain_straight = CoreRacingBrain(async_inference=False, strict_sensor_only=True)
+    brain_open_turn = CoreRacingBrain(async_inference=False, strict_sensor_only=True)
+    brain_curve_wall = CoreRacingBrain(async_inference=False, strict_sensor_only=True)
+    try:
+        # 1. Open straight (8.0m ahead): no predictive braking throttle
+        straight_ranges = np.full(270, 8.0, dtype=np.float32)
+        out_straight = brain_straight.compute_lidar_camera_control(
+            ranges=straight_ranges,
+            angle_min=float(angles[0]),
+            angle_max=float(angles[-1]),
+            current_speed_mps=4.0,
+            camera_frame_bgr=None,
+            dt=0.02,
+        )
+        assert out_straight.target_speed_mps > 4.5
+        assert out_straight.emergency_brake is False
+
+        # 2. Turning scan: open tangent corridor (> 5m) vs wall closing along curved Ackermann arc at 1.8m
+        turn_open = np.full(270, 5.5, dtype=np.float32)
+        turn_open[angles < -math.radians(12.0)] = 1.4
+        turn_open[angles > math.radians(32.0)] = 2.8
+        out_turn_open = brain_open_turn.compute_lidar_camera_control(
+            ranges=turn_open,
+            angle_min=float(angles[0]),
+            angle_max=float(angles[-1]),
+            current_speed_mps=4.0,
+            camera_frame_bgr=None,
+            dt=0.02,
+        )
+        assert out_turn_open.steering_rad > math.radians(10.0)
+        assert out_turn_open.target_speed_mps > 3.5
+
+        kappa = math.tan(out_turn_open.steering_rad) / 0.32
+        x_r = 1.8 * np.cos(angles)
+        y_r = 1.8 * np.sin(angles)
+        y_rel = y_r - 0.5 * kappa * (x_r * x_r)
+        arc_tube = (angles >= -math.radians(55.0)) & (angles <= math.radians(55.0)) & (x_r > 0.15) & (np.abs(y_rel) < 0.25)
+
+        turn_wall = turn_open.copy()
+        turn_wall[arc_tube] = 1.8
+        out_turn_wall = brain_curve_wall.compute_lidar_camera_control(
+            ranges=turn_wall,
+            angle_min=float(angles[0]),
+            angle_max=float(angles[-1]),
+            current_speed_mps=4.0,
+            camera_frame_bgr=None,
+            dt=0.02,
+        )
+        assert out_turn_wall.target_speed_mps < 3.5
+        assert out_turn_wall.target_speed_mps < out_turn_open.target_speed_mps - 0.4
+        assert out_turn_wall.emergency_brake is False
+    finally:
+        brain_straight.close()
+        brain_open_turn.close()
+        brain_curve_wall.close()
+
+
+def test_bev_tracker_adaptive_clahe_handles_dim_lighting_and_rejects_blank():
+    import cv2
+    import numpy as np
+    from fusion_and_controller import BevWhiteLineTracker
+
+    tracker = BevWhiteLineTracker()
+
+    # 1. Dim white-lane road frame (~0.40 brightness: lane L ~ 90 instead of ~225)
+    bright_road = np.full((160, 320, 3), 60, dtype=np.uint8)
+    cv2.line(bright_road, (30, 150), (110, 82), (225, 225, 225), 8)
+    cv2.line(bright_road, (290, 150), (210, 82), (225, 225, 225), 8)
+    dim_road = (bright_road.astype(np.float32) * 0.40).astype(np.uint8)
+
+    res_dim = tracker.process_frame(dim_road)
+    assert res_dim["valid"] is True
+    assert res_dim["mode"] in ("BOTH_LINES", "SINGLE_LEFT_RECOVERY", "SINGLE_RIGHT_RECOVERY")
+
+    # 2. Bright glare / low-contrast road frame (clip(frame * 0.25 + 155)) also tracks validly
+    glare_road = np.clip(bright_road.astype(np.float32) * 0.25 + 155.0, 0, 255).astype(np.uint8)
+    tracker.reset()
+    res_glare = tracker.process_frame(glare_road)
+    assert res_glare["valid"] is True
+
+    # 3. Uniform blank dark/gray frames MUST remain invalid (NO_LINE)
+    for val in (0, 60, 120):
+        tracker.reset()
+        blank = np.full((160, 320, 3), val, dtype=np.uint8)
+        res_blank = tracker.process_frame(blank)
+        assert res_blank["valid"] is False
+        assert res_blank["mode"] == "NO_LINE"

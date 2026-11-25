@@ -1347,21 +1347,26 @@ class CoreRacingBrain:
         d_corridor = float(np.percentile(corridor_ranges, 20)) if len(corridor_ranges) > 0 else r_min
         cone_min_corridor = float(np.min(corridor_ranges)) if len(corridor_ranges) > 0 else r_min
         d_min_corridor = cone_min_corridor
-        if abs(steer_rad) > 0.06 and len(proc_ranges) > 0:
+        d_curve_open = min(6.0, float(d_corridor))
+        if len(proc_ranges) > 0:
             wheelbase_m = max(0.15, float(getattr(vehicle, "L", 0.32))) if vehicle is not None else 0.32
             kappa = math.tan(steer_rad) / wheelbase_m
-            fwd_c_mask = (angles >= -math.radians(55.0)) & (angles <= math.radians(55.0))
-            if np.any(fwd_c_mask):
-                r_f = proc_ranges[fwd_c_mask]
-                a_f = angles[fwd_c_mask]
-                x_f = r_f * np.cos(a_f)
-                y_f = r_f * np.sin(a_f)
-                y_rel = y_f - 0.5 * kappa * (x_f * x_f)
-                in_curve_tube = (x_f > 0.05) & (r_f < 2.2) & (np.abs(y_rel) < 0.22)
-                if np.any(in_curve_tube):
-                    d_min_corridor = float(np.min(r_f[in_curve_tube]))
-                else:
-                    d_min_corridor = max(cone_min_corridor, 0.75)
+            fwd_pred_mask = (angles >= -math.radians(55.0)) & (angles <= math.radians(55.0))
+            if np.any(fwd_pred_mask):
+                r_p = proc_ranges[fwd_pred_mask]
+                a_p = angles[fwd_pred_mask]
+                x_p = r_p * np.cos(a_p)
+                y_p = r_p * np.sin(a_p)
+                y_rel_pred = y_p - 0.5 * kappa * (x_p * x_p)
+                if abs(steer_rad) > 0.06:
+                    in_curve_tube = (x_p > 0.05) & (r_p < 2.2) & (np.abs(y_rel_pred) < 0.22)
+                    if np.any(in_curve_tube):
+                        d_min_corridor = float(np.min(r_p[in_curve_tube]))
+                    else:
+                        d_min_corridor = max(cone_min_corridor, 0.75)
+                in_pred_tube = (x_p > 0.15) & (np.abs(y_rel_pred) < 0.30)
+                if np.any(in_pred_tube):
+                    d_curve_open = min(6.0, float(np.min(r_p[in_pred_tube])))
 
         v_eff = max(0.10, abs(current_speed_mps))
         ttc_sec = d_min_corridor / v_eff
@@ -1456,6 +1461,11 @@ class CoreRacingBrain:
         # Kinematik fren mesafesi koruması (Şikan/viraj girişinde duvara çarpmayı engeller)
         v_brake_cap = math.sqrt(2.0 * 2.8 * max(0.14, d_corridor - 0.42))
         v_target = min(v_target, v_brake_cap)
+
+        # Kavisli Ackermann koridoru boyunca öngörülü viraj frenlemesi
+        if (not ped_or_red_stop) and d_curve_open < 4.5:
+            v_curve_brake = math.sqrt(2.0 * 3.8 * max(0.25, d_curve_open - 0.55))
+            v_target = min(v_target, v_curve_brake)
 
         # Kutu/engel yanından geçerken (ön-çeyrekte yakın engel ve yanda d_flank < 0.70m varsa) hızı güvenli baypas seviyesine sınırla!
         if (d_front_q < 1.35 and d_flank < 0.70):
