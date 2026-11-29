@@ -31,7 +31,7 @@ import math
 import time
 import inspect
 import argparse
-from typing import Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 import cv2
@@ -41,6 +41,64 @@ from core_racing_brain import CoreRacingBrain, ControlOutput, LiveRaceSpectatorV
 from perception_tracker import LidarRivalTracker
 
 SCAN_WATCHDOG_TIMEOUT_SEC = 0.30
+VALID_RACE_PHASES = ("qualification", "time_attack")
+RACE_PHASE_PROFILES: Dict[str, Dict[str, Any]] = {
+    "qualification": {
+        "throttle_max": 0.48,
+        "safety_margin_m": 0.14,
+        "k_steer": 3.0,
+        "d_lookahead_m": 5.0,
+        "ttc_brake_sec": 0.34,
+        "v_max_cap_mps": 5.2,
+    },
+    "time_attack": {
+        "throttle_max": 0.85,
+        "safety_margin_m": 0.08,
+        "k_steer": 2.0,
+        "d_lookahead_m": 4.5,
+        "ttc_brake_sec": 0.28,
+        "v_max_cap_mps": None,
+    },
+}
+
+
+def normalize_race_phase(race_phase: Optional[str]) -> str:
+    """Normalize competition phase name (`qualification` or `time_attack`)."""
+    phase = (race_phase or "qualification").strip().lower().replace("-", "_")
+    if phase not in RACE_PHASE_PROFILES:
+        raise ValueError(f"Gecersiz yarisma fazi: {race_phase!r} (gecerli: {VALID_RACE_PHASES})")
+    return phase
+
+
+def normalize_autodrive_ns(autodrive_ns: Optional[str]) -> str:
+    """Normalize AutoDRIVE vehicle namespace (`roboracer_1`, `f1tenth_1`, etc.)."""
+    ns = (autodrive_ns or "roboracer_1").strip().strip("/")
+    return ns or "roboracer_1"
+
+
+def apply_race_phase_profile(
+    brain: CoreRacingBrain,
+    race_phase: Optional[str],
+    max_speed: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Apply competition phase (`qualification` / `time_attack`) tuning to `CoreRacingBrain`."""
+    phase = normalize_race_phase(race_phase)
+    profile = RACE_PHASE_PROFILES[phase]
+    if hasattr(brain, "throttle_max"):
+        brain.throttle_max = float(profile["throttle_max"])
+    if hasattr(brain, "safety_margin_m"):
+        brain.safety_margin_m = float(profile["safety_margin_m"])
+    if hasattr(brain, "k_steer"):
+        brain.k_steer = float(profile["k_steer"])
+    if hasattr(brain, "d_lookahead_m"):
+        brain.d_lookahead_m = float(profile["d_lookahead_m"])
+    if hasattr(brain, "ttc_brake_sec"):
+        brain.ttc_brake_sec = float(profile["ttc_brake_sec"])
+    v_cap = profile.get("v_max_cap_mps")
+    if hasattr(brain, "v_max_mps"):
+        base_v = float(max_speed) if max_speed is not None else float(brain.v_max_mps)
+        brain.v_max_mps = min(base_v, float(v_cap)) if v_cap is not None else base_v
+    return dict(profile)
 
 
 def decode_ros2_image_to_bgr(msg) -> Optional[np.ndarray]:
@@ -403,27 +461,45 @@ class OnlineRaceHandler:
 
 def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
     """rclpy yüklü olduğunda UniversalOnlineRaceNode sınıfını dinamik olarak inşa eder."""
-    from std_msgs.msg import Float32
+    import std_msgs.msg as std_msgs_msg
+
+    Float32 = std_msgs_msg.Float32
+    Int32 = getattr(std_msgs_msg, "Int32", Float32)
     from sensor_msgs.msg import LaserScan, Image, Imu
     from geometry_msgs.msg import Point
     from nav_msgs.msg import Odometry
     from ackermann_msgs.msg import AckermannDriveStamped
 
     class UniversalOnlineRaceNode(rclpy_node_base):
-        def __init__(self, mode: str, model_path: str, max_speed: float, cls_model_path: Optional[str] = None):
+        def __init__(
+            self,
+            mode: str,
+            model_path: str,
+            max_speed: float,
+            cls_model_path: Optional[str] = None,
+            race_phase: str = "qualification",
+            autodrive_ns: str = "roboracer_1",
+            use_sim_time: bool = False,
+        ):
             super().__init__("universal_online_race_node")
             self.mode = mode.lower().strip()
+            self.race_phase = normalize_race_phase(race_phase)
+            self.autodrive_ns = normalize_autodrive_ns(autodrive_ns)
+            self.use_sim_time = self._configure_sim_time_param(bool(use_sim_time))
             self.cfg = load_config()
             self.brain = CoreRacingBrain(
                 model_path=model_path, cls_model_path=cls_model_path, v_max_mps=max_speed, cfg=self.cfg
             )
+            apply_race_phase_profile(self.brain, self.race_phase, max_speed=max_speed)
             self._Float32 = Float32
+            self._Int32 = Int32
             self.runtime = OnlineRaceHandler(mode=self.mode, brain=self.brain)
 
-            # Konum ve Tur Takibi (IPS / Odometry)
+            # Konum, Çarpışma ve Tur Takibi (IPS / Odometry)
             self.ego_x: float = 0.0
             self.ego_y: float = 0.0
             self.ego_yaw: float = 0.0
+            self.collision_count: int = 0
             self.start_xy: Optional[Tuple[float, float]] = None
             self._prev_ips_xy: Optional[Tuple[float, float]] = None
             self._left_start_zone: bool = False
@@ -437,7 +513,7 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
 
             if self.mode == "autodrive":
                 self._init_autodrive_interfaces(
-                    LaserScan, Image, Imu, Point, Float32, qos_profile_sensor
+                    LaserScan, Image, Imu, Point, Float32, Int32, qos_profile_sensor
                 )
             else:
                 self._init_f1tenth_interfaces(
@@ -448,9 +524,24 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                 self.watchdog_timer = self.create_timer(0.05, self._on_watchdog_timer)
 
             self._log_info(
-                f"UniversalOnlineRaceNode HAZIR | Mod: {self.mode.upper()} | "
+                f"UniversalOnlineRaceNode HAZIR | Mod: {self.mode.upper()} | Faz: {self.race_phase} | "
+                f"NS: {self.autodrive_ns} | use_sim_time={self.use_sim_time} | "
                 f"Model: {self.brain.detector.model_path} ({self.brain.detector.active_provider})"
             )
+
+        def _configure_sim_time_param(self, use_sim_time: bool) -> bool:
+            """Declare or read ROS 2 `use_sim_time` parameter when running under rclpy."""
+            try:
+                if hasattr(self, "has_parameter") and hasattr(self, "declare_parameter"):
+                    if not self.has_parameter("use_sim_time"):
+                        self.declare_parameter("use_sim_time", bool(use_sim_time))
+                    if hasattr(self, "get_parameter"):
+                        param = self.get_parameter("use_sim_time")
+                        if hasattr(param, "value"):
+                            return bool(param.value)
+            except Exception:
+                pass
+            return bool(use_sim_time)
 
         @property
         def rival_tracker(self) -> LidarRivalTracker:
@@ -547,31 +638,35 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                     logger.info(text)
 
         def _init_autodrive_interfaces(
-            self, LaserScan, Image, Imu, Point, Float32, qos_sensor
+            self, LaserScan, Image, Imu, Point, Float32, Int32, qos_sensor
         ):
-            # Abonelikler (AutoDRIVE RoboRacer Resmi Konuları)
+            ns_prefix = f"/autodrive/{self.autodrive_ns}"
+            # Abonelikler (AutoDRIVE RoboRacer Resmi Konuları - roboracer_1 veya f1tenth_1)
             self.sub_lidar = self.create_subscription(
-                LaserScan, "/autodrive/roboracer_1/lidar", self._on_lidar_scan, qos_sensor
+                LaserScan, f"{ns_prefix}/lidar", self._on_lidar_scan, qos_sensor
             )
             self.sub_cam = self.create_subscription(
-                Image, "/autodrive/roboracer_1/front_camera", self._on_camera_image, qos_sensor
+                Image, f"{ns_prefix}/front_camera", self._on_camera_image, qos_sensor
             )
             self.sub_imu = self.create_subscription(
-                Imu, "/autodrive/roboracer_1/imu", self._on_autodrive_imu, qos_sensor
+                Imu, f"{ns_prefix}/imu", self._on_autodrive_imu, qos_sensor
             )
             self.sub_ips = self.create_subscription(
-                Point, "/autodrive/roboracer_1/ips", self._on_autodrive_ips, 10
+                Point, f"{ns_prefix}/ips", self._on_autodrive_ips, 10
             )
             self.sub_speed = self.create_subscription(
-                Float32, "/autodrive/roboracer_1/speed", self._on_autodrive_speed, 10
+                Float32, f"{ns_prefix}/speed", self._on_autodrive_speed, 10
+            )
+            self.sub_collision_count = self.create_subscription(
+                Int32, f"{ns_prefix}/collision_count", self._on_autodrive_collision_count, 10
             )
 
             # Yayıncılar
             self.pub_steer = self.create_publisher(
-                Float32, "/autodrive/roboracer_1/steering_command", 10
+                Float32, f"{ns_prefix}/steering_command", 10
             )
             self.pub_throttle = self.create_publisher(
-                Float32, "/autodrive/roboracer_1/throttle_command", 10
+                Float32, f"{ns_prefix}/throttle_command", 10
             )
 
         def _init_f1tenth_interfaces(
@@ -642,6 +737,15 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
 
         def _on_autodrive_speed(self, msg):
             self.current_speed_mps = float(msg.data)
+
+        def _on_autodrive_collision_count(self, msg):
+            prev_count = int(self.collision_count)
+            new_count = int(getattr(msg, "data", 0))
+            self.collision_count = new_count
+            if new_count > prev_count:
+                self._log_warning(
+                    f"[AutoDRIVE {self.autodrive_ns}] Carpisma sayaci artti: {prev_count} -> {new_count}"
+                )
 
         def _on_ego_odom(self, msg):
             vx = float(msg.twist.twist.linear.x)
@@ -740,7 +844,16 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
     return UniversalOnlineRaceNode
 
 
-def run_local_ros2_emulation_loop(mode: str, model_path: str, max_speed: float, max_steps: Optional[int] = None, cls_model_path: Optional[str] = None) -> None:
+def run_local_ros2_emulation_loop(
+    mode: str,
+    model_path: str,
+    max_speed: float,
+    max_steps: Optional[int] = None,
+    cls_model_path: Optional[str] = None,
+    race_phase: str = "qualification",
+    autodrive_ns: str = "roboracer_1",
+    use_sim_time: bool = False,
+) -> None:
     """
     Docker dışında (yerel makinede rclpy kurulu değilken) çalıştırıldığında AutoDRIVE veya F1TENTH
     ROS 2 konularını yerel 3B Kamera + 2B LiDAR + Ackermann Fizik Motoru ile gerçek zamanlı emüle eder.
@@ -749,10 +862,14 @@ def run_local_ros2_emulation_loop(mode: str, model_path: str, max_speed: float, 
     from track_and_physics import AckermannVehicle, RaceTrack, LiDAR2D, Obstacle
     from camera_3d_renderer import Camera3DRenderer
 
+    _ = use_sim_time
+    phase = normalize_race_phase(race_phase)
+    ns = normalize_autodrive_ns(autodrive_ns)
     cfg = load_config()
     asset_dir = resolve_path("assets")
     build_all_assets(asset_dir)
     brain = CoreRacingBrain(model_path=model_path, cls_model_path=cls_model_path, v_max_mps=max_speed, cfg=cfg)
+    apply_race_phase_profile(brain, phase, max_speed=max_speed)
     handler = OnlineRaceHandler(mode=mode, brain=brain)
     track = RaceTrack(cfg=cfg)
     vehicle = AckermannVehicle(x=3.5, y=2.2, heading=0.0, cfg=cfg)
@@ -836,7 +953,7 @@ def run_local_ros2_emulation_loop(mode: str, model_path: str, max_speed: float, 
             if now - last_log_ts >= 1.0:
                 last_log_ts = now
                 topic_info = (
-                    f"/autodrive/roboracer_1/{{steering={ctrl.steering_norm:+.2f}, throttle={ctrl.throttle_norm:+.2f}}}"
+                    f"/autodrive/{ns}/{{steering={ctrl.steering_norm:+.2f}, throttle={ctrl.throttle_norm:+.2f}}}"
                     if mode == "autodrive"
                     else f"/drive {{steer={ctrl.steering_rad:+.3f} rad, speed={ctrl.target_speed_mps:.2f} m/s}}"
                 )
@@ -863,12 +980,25 @@ def run_local_ros2_emulation_loop(mode: str, model_path: str, max_speed: float, 
     finally:
         brain.close()
         viewer.close()
-def run_standalone_selftest(mode: str, model_path: str, max_speed: float, cls_model_path: Optional[str] = None) -> None:
+def run_standalone_selftest(
+    mode: str,
+    model_path: str,
+    max_speed: float,
+    cls_model_path: Optional[str] = None,
+    race_phase: str = "qualification",
+    autodrive_ns: str = "roboracer_1",
+    use_sim_time: bool = False,
+) -> None:
     """
     ROS 2 Humble kurulu olmayan geliştirme makinelerinde düğümün görüntü çözücüsünü (saf NumPy)
     ve AutoDRIVE / F1TENTH kontrol döngüsünü uçtan uca doğrular.
     """
-    print(f"[ROS2-Node Self-Test] Mod: {mode.upper()} başlatılıyor...")
+    phase = normalize_race_phase(race_phase)
+    ns = normalize_autodrive_ns(autodrive_ns)
+    print(
+        f"[ROS2-Node Self-Test] Mod: {mode.upper()} | Faz: {phase} | "
+        f"NS: {ns} | use_sim_time={bool(use_sim_time)} başlatılıyor..."
+    )
     brain = CoreRacingBrain(
         model_path=model_path,
         cls_model_path=cls_model_path,
@@ -876,6 +1006,7 @@ def run_standalone_selftest(mode: str, model_path: str, max_speed: float, cls_mo
         async_inference=False,
         cfg=load_config(),
     )
+    apply_race_phase_profile(brain, phase, max_speed=max_speed)
 
     try:
         class DummyRosImage:
@@ -898,13 +1029,20 @@ def run_standalone_selftest(mode: str, model_path: str, max_speed: float, cls_mo
             opponent_rel_xy=(1.8, 0.15) if mode == "f1tenth" else None,
         )
         print(
-            f"[ROS2-Node Self-Test BASARILI] Mod={mode.upper()} | "
+            f"[ROS2-Node Self-Test BASARILI] Mod={mode.upper()} | Faz={phase} | NS={ns} | "
             f"Steer={ctrl.steering_rad:+.3f} rad (Norm={ctrl.steering_norm:+.2f}) | "
             f"Speed={ctrl.target_speed_mps:.2f} m/s | Throttle={ctrl.throttle_norm:+.2f} | "
             f"TTC={ctrl.ttc_sec:.2f}s | Durum='{ctrl.status_text}'"
         )
     finally:
         brain.close()
+
+
+def _parse_bool_env(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return bool(default)
+    return raw in ("1", "true", "yes", "on")
 
 
 def main():
@@ -939,14 +1077,43 @@ def main():
         help="Maksimum hedef hız (m/s)",
     )
     parser.add_argument(
+        "--race-phase",
+        type=str,
+        default=os.environ.get("RACE_PHASE", "qualification"),
+        choices=list(VALID_RACE_PHASES),
+        help="AutoDRIVE yarışma fazı: 'qualification' veya 'time_attack'",
+    )
+    parser.add_argument(
+        "--autodrive-ns",
+        type=str,
+        default=os.environ.get("AUTODRIVE_NS", "roboracer_1"),
+        help="AutoDRIVE araç ad alanı (ör. 'roboracer_1' veya 'f1tenth_1')",
+    )
+    parser.add_argument(
+        "--use-sim-time",
+        action="store_true",
+        default=_parse_bool_env("USE_SIM_TIME", False),
+        help="ROS 2 simülasyon saatini (use_sim_time) etkinleştirir",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="ROS 2 ortamı olmadan tek adımlık doğrulama testi çalıştır",
     )
     args, ros_args = parser.parse_known_args()
+    race_phase = normalize_race_phase(args.race_phase)
+    autodrive_ns = normalize_autodrive_ns(args.autodrive_ns)
 
     if args.self_test:
-        run_standalone_selftest(args.mode, args.model, args.max_speed, args.classifier)
+        run_standalone_selftest(
+            args.mode,
+            args.model,
+            args.max_speed,
+            args.classifier,
+            race_phase=race_phase,
+            autodrive_ns=autodrive_ns,
+            use_sim_time=bool(args.use_sim_time),
+        )
         return
 
     try:
@@ -958,12 +1125,28 @@ def main():
             f"[Bilgi] 'rclpy' (ROS 2 Humble) Docker dışında yüklü değil; "
             f"'{args.mode.upper()}' canlı yerel simülasyon köprüsü başlatılıyor..."
         )
-        run_local_ros2_emulation_loop(args.mode, args.model, args.max_speed, cls_model_path=args.classifier)
+        run_local_ros2_emulation_loop(
+            args.mode,
+            args.model,
+            args.max_speed,
+            cls_model_path=args.classifier,
+            race_phase=race_phase,
+            autodrive_ns=autodrive_ns,
+            use_sim_time=bool(args.use_sim_time),
+        )
         return
 
     rclpy.init(args=ros_args)
     NodeCls = create_ros2_node_class(Node, qos_profile_sensor_data)
-    node = NodeCls(mode=args.mode, model_path=args.model, max_speed=args.max_speed, cls_model_path=args.classifier)
+    node = NodeCls(
+        mode=args.mode,
+        model_path=args.model,
+        max_speed=args.max_speed,
+        cls_model_path=args.classifier,
+        race_phase=race_phase,
+        autodrive_ns=autodrive_ns,
+        use_sim_time=bool(args.use_sim_time),
+    )
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

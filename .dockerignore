@@ -12,8 +12,19 @@ dataset/images/
 dataset/labels/
 dataset/*.zip
 
-# Geçici / büyük ikili dosyalar
+# Sanal ortamlar ve derleme çıktıları
+.venv/
+venv/
+.venv_f1tenth/
+eval_outputs/
+.opencode/
+.launcher_state.json
+
+# Geçici / büyük ikili simülatör dosyaları
 DonkeySimLinux/
+DonkeySimWin/
+AutoDRIVESimWin/
+f1tenth_gym_maps/
 *.zip
 *.log
 web/*.bak

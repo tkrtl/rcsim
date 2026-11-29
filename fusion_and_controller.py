@@ -2663,9 +2663,10 @@ class SensorFusionAndController:
                             target_speed, steer, min_dist_m, obs_angle_deg, sector_mask):
         """
         C-Struct Biçiminde 16-Baytlık Binary Paket Üretir:
-        <HBhhHhHB + <H (CRC16)
+        <BBBhhHhHB (telde ilk iki bayt 0xAA 0x55 senkron başlığı) + <H (CRC16)
         """
-        header = 0xAA55
+        header_hi = 0xAA
+        header_lo = 0x55
         mode_flags = 0
         if is_autonomous:
             mode_flags |= (1 << 0)
@@ -2686,8 +2687,9 @@ class SensorFusionAndController:
         self.seq_id = (self.seq_id + 1) & 0xFF
 
         payload = struct.pack(
-            "<HBhhHhHB",
-            header,
+            "<BBBhhHhHB",
+            header_hi,
+            header_lo,
             mode_flags,
             target_speed_mms,
             steering_mrad,

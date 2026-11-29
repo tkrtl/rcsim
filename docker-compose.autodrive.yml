@@ -4,7 +4,13 @@ services:
     container_name: autodrive_roboracer_sim
     network_mode: host
     ipc: host
-    gpus: all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     environment:
       - DISPLAY=${DISPLAY:-:0}
     volumes:
@@ -14,17 +20,26 @@ services:
   autodrive_devkit:
     build:
       context: .
-      dockerfile: Dockerfile
-    image: tr_autonomous/universal_racing_stack:latest
+      dockerfile: Dockerfile.autodrive
+    image: tr_autonomous/autodrive_roboracer_devkit:latest
     container_name: autodrive_direct_agent
     depends_on:
       - autodrive_sim
     network_mode: host
     ipc: host
-    gpus: all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     environment:
       - AUTODRIVE_HOST=127.0.0.1
       - AUTODRIVE_PORT=4567
+      - RACE_PHASE=${RACE_PHASE:-qualification}
+      - AUTODRIVE_NS=${AUTODRIVE_NS:-roboracer_1}
+      - USE_SIM_TIME=${USE_SIM_TIME:-false}
       - RC_SIM_CONFIG=/home/autodrive_devkit/config.yaml
       - YOLO_MODEL_PATH=/home/autodrive_devkit/models/best_detector.onnx
       - YOLO_CLS_MODEL_PATH=/home/autodrive_devkit/models/best_sign_cls.onnx

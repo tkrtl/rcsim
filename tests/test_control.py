@@ -145,3 +145,59 @@ def test_parking_does_not_double_trigger_while_parked():
     assert controller.is_parked is False
     assert controller.parking_search_active is False
     assert controller.parking_cooldown > 0.0
+
+
+def test_core_brain_passable_width_no_tan_singularity_at_180_deg_and_above():
+    import math
+    from core_racing_brain import CoreRacingBrain
+
+    brain = CoreRacingBrain(async_inference=False)
+    try:
+        for span_rad in (math.pi, math.radians(180.0), math.radians(210.0), math.radians(270.0)):
+            n = 181
+            fov_angles = np.linspace(-0.5 * span_rad, 0.5 * span_rad, n, dtype=np.float32)
+            fov_ranges = np.full(n, 4.5, dtype=np.float32)
+            masked_ranges = fov_ranges.copy()
+
+            _, passable_width_m, is_blockade = brain._select_gap_steering(
+                fov_angles=fov_angles,
+                fov_ranges=fov_ranges,
+                masked_ranges=masked_ranges,
+                fov_limit=0.5 * span_rad,
+                r_min=4.5,
+                min_idx=0,
+                d_front_center=1.2,
+                d_left=4.5,
+                d_right=4.5,
+                corridor_bias=0.0,
+                overtake_active=False,
+                overtake_angle=0.0,
+            )
+
+            assert math.isfinite(passable_width_m)
+            assert 0.0 < passable_width_m <= 12.0
+            assert is_blockade is False
+
+        # Gercek darbogaz (< 0.78m ve yakin on engel < 2.0m) hala blockade tetiklemeli
+        narrow_angles = np.linspace(-math.radians(90.0), math.radians(90.0), 181, dtype=np.float32)
+        narrow_ranges = np.full(181, 0.8, dtype=np.float32)
+        open_center = np.abs(narrow_angles) <= math.radians(10.0)
+        narrow_ranges[open_center] = 1.8
+        _, narrow_w, narrow_blockade = brain._select_gap_steering(
+            fov_angles=narrow_angles,
+            fov_ranges=narrow_ranges,
+            masked_ranges=narrow_ranges.copy(),
+            fov_limit=math.radians(90.0),
+            r_min=0.8,
+            min_idx=0,
+            d_front_center=1.6,
+            d_left=0.8,
+            d_right=0.8,
+            corridor_bias=0.0,
+            overtake_active=False,
+            overtake_angle=0.0,
+        )
+        assert 0.0 < narrow_w < 0.78
+        assert narrow_blockade is True
+    finally:
+        brain.close()

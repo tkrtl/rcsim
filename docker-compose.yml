@@ -1,5 +1,3 @@
-version: "3.8"
-
 services:
   # ============================================================================
   # MOD 1: AutoDRIVE RoboRacer Sim Racing League (ICRA / IROS Resmi Sanal Yarışı)
@@ -13,8 +11,18 @@ services:
     container_name: autodrive_roboracer_agent
     network_mode: host
     ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     environment:
       - RACE_MODE=autodrive
+      - RACE_PHASE=${RACE_PHASE:-qualification}
+      - AUTODRIVE_NS=${AUTODRIVE_NS:-roboracer_1}
+      - USE_SIM_TIME=${USE_SIM_TIME:-false}
       - ROS_DOMAIN_ID=0
       - YOLO_MODEL_PATH=/home/autodrive_devkit/models/best_detector.onnx
       - YOLO_CLS_MODEL_PATH=/home/autodrive_devkit/models/best_sign_cls.onnx
@@ -34,8 +42,16 @@ services:
     container_name: f1tenth_gym_agent
     network_mode: host
     ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     environment:
       - RACE_MODE=f1tenth
+      - USE_SIM_TIME=${USE_SIM_TIME:-false}
       - ROS_DOMAIN_ID=0
       - YOLO_MODEL_PATH=/home/autodrive_devkit/models/best_detector.onnx
       - YOLO_CLS_MODEL_PATH=/home/autodrive_devkit/models/best_sign_cls.onnx
@@ -54,6 +70,13 @@ services:
     image: tr_autonomous/universal_racing_stack:latest
     container_name: donkeycar_online_agent
     network_mode: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     environment:
       - RACE_MODE=donkeycar
       - DONKEY_SIM_HOST=${DONKEY_SIM_HOST:-127.0.0.1}

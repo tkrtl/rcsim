@@ -37,19 +37,36 @@ export PYTHONUNBUFFERED=1
 
 # 4. Yarışma Modu ve Parametreler
 RACE_MODE="${RACE_MODE:-autodrive}"
+RACE_PHASE="${RACE_PHASE:-qualification}"
+AUTODRIVE_NS="${AUTODRIVE_NS:-roboracer_1}"
+USE_SIM_TIME="${USE_SIM_TIME:-false}"
 YOLO_MODEL_PATH="${YOLO_MODEL_PATH:-models/best_detector.onnx}"
 YOLO_CLS_MODEL_PATH="${YOLO_CLS_MODEL_PATH:-models/best_sign_cls.onnx}"
 MAX_SPEED_MPS="${MAX_SPEED_MPS:-6.5}"
 DONKEY_SIM_HOST="${DONKEY_SIM_HOST:-127.0.0.1}"
 DONKEY_SIM_PORT="${DONKEY_SIM_PORT:-9091}"
 DONKEY_RACER_NAME="${DONKEY_RACER_NAME:-TR_Autonomous_YOLO11n}"
+EXTRA_ARGS=()
+SELF_TEST_FLAG=""
 
-# Komut satırından --mode argümanı verildiyse yakala
+# Komut satırından parametreleri yakala
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --mode)
             RACE_MODE="$2"
             shift 2
+            ;;
+        --race-phase)
+            RACE_PHASE="$2"
+            shift 2
+            ;;
+        --autodrive-ns)
+            AUTODRIVE_NS="$2"
+            shift 2
+            ;;
+        --use-sim-time)
+            USE_SIM_TIME="true"
+            shift 1
             ;;
         --model)
             YOLO_MODEL_PATH="$2"
@@ -86,6 +103,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+SIM_TIME_FLAG=""
+if [ "${USE_SIM_TIME}" = "true" ] || [ "${USE_SIM_TIME}" = "1" ]; then
+    SIM_TIME_FLAG="--use-sim-time"
+fi
+
 # Python Yorumlayıcı Seçimi (Yerel GPU ai_env varsa öncelik ver, yoksa konteyner python3)
 if [ -x "/home/taha/ai_env/bin/python" ]; then
     PYTHON_BIN="/home/taha/ai_env/bin/python"
@@ -97,6 +119,9 @@ echo "======================================================================"
 echo " UNIVERSAL ONLINE AUTONOMOUS RACING SUBMISSION STACK"
 echo "----------------------------------------------------------------------"
 echo " Aktif Yarışma Modu : ${RACE_MODE}"
+echo " Yarışma Fazı       : ${RACE_PHASE}"
+echo " AutoDRIVE NS       : ${AUTODRIVE_NS}"
+echo " use_sim_time       : ${USE_SIM_TIME}"
 echo " 1. Kademe Dedektör : ${YOLO_MODEL_PATH}"
 echo " 2. Kademe Siniflandirici: ${YOLO_CLS_MODEL_PATH}"
 echo " Maksimum Hedef Hız : ${MAX_SPEED_MPS} m/s"
@@ -115,6 +140,9 @@ if [ "${RACE_MODE}" = "donkey" ] || [ "${RACE_MODE}" = "donkeycar" ]; then
 else
     exec "${PYTHON_BIN}" "${SCRIPT_DIR}/ros2_online_race_node.py" \
         --mode "${RACE_MODE}" \
+        --race-phase "${RACE_PHASE}" \
+        --autodrive-ns "${AUTODRIVE_NS}" \
+        ${SIM_TIME_FLAG} \
         --model "${YOLO_MODEL_PATH}" \
         --classifier "${YOLO_CLS_MODEL_PATH}" \
         --max-speed "${MAX_SPEED_MPS}" \

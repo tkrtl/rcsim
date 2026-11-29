@@ -510,6 +510,7 @@ class CoreRacingBrain:
         if async_inference is None:
             async_inference = bool(perc_cfg.get("async_inference", True))
         self._stale_after_sec: float = float(perc_cfg.get("stale_after_ms", 650)) / 1000.0
+        self._stale_decay_sec: float = max(0.0, float(perc_cfg.get("stale_decay_sec", 1.5)))
         self._async_worker = AsyncInferenceWorker(
             infer_fn=self._infer_frame,
             enabled=bool(async_inference),
@@ -519,6 +520,8 @@ class CoreRacingBrain:
         self._async_primed = False
         self._last_async_seq: int = 0
         self._last_tracked_detections: Optional[List[VisualDetection]] = None
+        self._last_fresh_tracked_detections: Optional[List[VisualDetection]] = None
+        self._stale_started_ts: Optional[float] = None
 
         # Yumuşatma ve Durum Değişkenleri
         self.prev_steer_rad: float = 0.0
@@ -581,6 +584,8 @@ class CoreRacingBrain:
         self._overtake_hold_until = 0.0
         self._prev_base_steer_rad = self.prev_steer_rad
         self._slip_delta_lpf = 0.0
+        self._stale_started_ts = None
+        self._last_fresh_tracked_detections = None
 
     def _infer_frame(self, frame_bgr: np.ndarray) -> List[VisualDetection]:
         """Asenkron iş parçacığının çağırdığı saf çıkarım fonksiyonu."""
@@ -882,20 +887,44 @@ class CoreRacingBrain:
         if camera_frame_bgr is not None:
             if self._async_worker.enabled:
                 self._async_worker.submit(camera_frame_bgr)
-                latest, _age_sec, seq = self._async_worker.latest_with_seq(max_age_sec=self._stale_after_sec)
+                latest, age_sec, seq = self._async_worker.latest_with_seq(max_age_sec=self._stale_after_sec)
                 if latest is None and not self._async_primed:
                     self._async_worker.wait_latest(0.35)
                     self._async_primed = True
-                    latest, _age_sec, seq = self._async_worker.latest_with_seq(max_age_sec=self._stale_after_sec)
+                    latest, age_sec, seq = self._async_worker.latest_with_seq(max_age_sec=self._stale_after_sec)
                 if latest is not None:
+                    self._stale_started_ts = None
                     if seq != self._last_async_seq:
                         self._last_async_seq = seq
                         detections_fresh = True
                         detections = [replace(d) for d in latest]
                 elif self._async_primed:
-                    # Cikarim bayatladi: guvenlik icin eski tabela/isik tespitlerini temizle
-                    self.detection_tracker.reset()
-                    self._last_tracked_detections = []
+                    # Cikarim bayatladiginda sert sifirlama yerine 1.5s boyunca guveni kademeli azalt
+                    if age_sec is not None:
+                        stale_elapsed = max(0.0, float(age_sec) - self._stale_after_sec)
+                    else:
+                        if self._stale_started_ts is None:
+                            self._stale_started_ts = time.monotonic()
+                        stale_elapsed = max(0.0, time.monotonic() - self._stale_started_ts)
+
+                    if (
+                        self._stale_decay_sec > 0.0
+                        and stale_elapsed < self._stale_decay_sec
+                        and self._last_fresh_tracked_detections
+                    ):
+                        decay = max(0.0, 1.0 - (stale_elapsed / max(1e-6, self._stale_decay_sec)))
+                        decayed = [
+                            replace(d, conf=round(d.conf * decay, 4))
+                            for d in self._last_fresh_tracked_detections
+                            if (d.conf * decay) >= 0.15
+                        ]
+                        self._last_tracked_detections = decayed
+                        detections = [replace(d) for d in decayed]
+                    else:
+                        self.detection_tracker.reset()
+                        self._last_tracked_detections = []
+                        self._last_fresh_tracked_detections = []
+                        self._stale_started_ts = None
             else:
                 detections = self.detector.infer(camera_frame_bgr)
                 detections_fresh = True
@@ -1250,7 +1279,8 @@ class CoreRacingBrain:
         gap_angles = fov_angles[best_start : best_end + 1]
         gap_depth = float(np.median(gap_slice))
         gap_span = abs(float(fov_angles[best_end] - fov_angles[best_start]))
-        passable_width_m = 2.0 * gap_depth * math.tan(gap_span / 2.0)
+        half_span = min(gap_span / 2.0, math.radians(75.0))
+        passable_width_m = min(12.0, 2.0 * gap_depth * math.sin(half_span))
 
         # Darbogaz ve Ezilme Reddi: 0.78m altindaki gecitlere dalma
         if passable_width_m < 0.78 and d_front_center < 2.0:
@@ -1638,6 +1668,7 @@ class CoreRacingBrain:
                 self._last_tracked_detections = self._apply_temporal_tracking(
                     detections, camera_frame_bgr
                 )
+                self._last_fresh_tracked_detections = [replace(d) for d in self._last_tracked_detections]
                 detections = [replace(d) for d in self._last_tracked_detections]
             elif self._last_tracked_detections:
                 detections = [replace(d) for d in self._last_tracked_detections]
@@ -1867,7 +1898,12 @@ class CoreRacingBrain:
         ridge_v = np.minimum(img_f - fl_u, img_f - fl_d)
         return np.maximum(ridge_h, ridge_v)
 
-    def _extract_donkey_lane_vision(self, frame_bgr: np.ndarray, speed: float) -> Tuple[float, float, float]:
+    def _extract_donkey_lane_vision(
+        self,
+        frame_bgr: np.ndarray,
+        speed: float,
+        bev_res: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[float, float, float]:
         """
         Simetrik sırt filtresi + iğne deliği perspektif kalibrasyonlu ve ufuk odaklı boyalı şerit takipçisi.
         OpenCVHUD görselleştirmesi için `last_bev_info` alanını da günceller.
@@ -1877,7 +1913,8 @@ class CoreRacingBrain:
             self.last_bev_info = None
             return 0.0, 0.0, 0.0
 
-        bev_res = self.bev_tracker.process_frame(frame_bgr, max_steer_rad=self.max_steer_rad)
+        if bev_res is None:
+            bev_res = self.bev_tracker.process_frame(frame_bgr, max_steer_rad=self.max_steer_rad)
         self.last_bev_info = bev_res
 
         h, w = frame_bgr.shape[:2]
@@ -2124,9 +2161,8 @@ class CoreRacingBrain:
         self.last_step_ts = wall_now
         now = self._clock
 
-        raw_detections = (
-            self.detector.infer(frame_bgr) if (frame_bgr is not None and frame_bgr.size > 0) else []
-        )
+        valid_frame = frame_bgr if (frame_bgr is not None and frame_bgr.size > 0) else None
+        raw_detections, detections_fresh, bev_res = self._run_camera_perception_and_bev(valid_frame)
 
         has_lidar = (lidar_ranges is not None and len(lidar_ranges) >= 18)
         l_arr = None
@@ -2140,20 +2176,31 @@ class CoreRacingBrain:
             half_fov = math.radians(90.0) if n_rays <= 100 else math.radians(135.0)
             l_angles = np.linspace(-half_fov, half_fov, n_rays, dtype=np.float32)
 
-        if frame_bgr is None or frame_bgr.size == 0:
+        if valid_frame is None:
             self.last_bev_info = None
-            detections = raw_detections
-        elif raw_detections:
+            detections = []
+        elif detections_fresh or self._last_tracked_detections is None:
+            if raw_detections:
+                if has_lidar:
+                    self._fuse_detections_with_lidar(raw_detections, l_arr, l_angles)
+                tracked = self._apply_temporal_tracking(raw_detections, frame_bgr)
+                detections = tracked if tracked else [d for d in raw_detections if d.conf >= 0.45]
+            else:
+                if self.detection_tracker.enabled:
+                    self._apply_temporal_tracking([], frame_bgr)
+                detections = []
+            self._last_tracked_detections = [replace(d) for d in detections]
+            self._last_fresh_tracked_detections = [replace(d) for d in detections]
+        elif self._last_tracked_detections:
+            detections = [replace(d) for d in self._last_tracked_detections]
             if has_lidar:
-                self._fuse_detections_with_lidar(raw_detections, l_arr, l_angles)
-            tracked = self._apply_temporal_tracking(raw_detections, frame_bgr)
-            detections = tracked if tracked else [d for d in raw_detections if d.conf >= 0.45]
+                self._fuse_detections_with_lidar(detections, l_arr, l_angles)
         else:
-            if self.detection_tracker.enabled:
-                self._apply_temporal_tracking([], frame_bgr)
             detections = []
 
-        vis_steer, vis_turn_sev, vis_conf = self._extract_donkey_lane_vision(frame_bgr, current_speed)
+        vis_steer, vis_turn_sev, vis_conf = self._extract_donkey_lane_vision(
+            frame_bgr, current_speed, bev_res=bev_res
+        )
         stop_sign_hold, ped_or_red_stop, speed_mult, sign_rule_str = self._evaluate_semantic_rules(
             now=now,
             detections=detections,

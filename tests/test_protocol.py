@@ -22,12 +22,14 @@ def test_esp32_packet_layout_and_crc():
     )
 
     assert len(packet) == 16
-    header, flags, speed_mms, steer_mrad, dist_mm, angle_ddeg, sector, seq = struct.unpack(
-        "<HBhhHhHB", packet[:14]
+    assert packet[:2] == b"\xaa\x55"
+    assert hex_str.startswith("AA 55 ")
+    h0, h1, flags, speed_mms, steer_mrad, dist_mm, angle_ddeg, sector, seq = struct.unpack(
+        "<BBBhhHhHB", packet[:14]
     )
     crc_received = struct.unpack("<H", packet[14:])[0]
 
-    assert header == 0xAA55
+    assert (h0, h1) == (0xAA, 0x55)
     assert flags == 0b1011
     assert speed_mms == 3250
     assert steer_mrad == int(math.radians(12.0) * 1000)

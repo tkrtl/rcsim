@@ -42,10 +42,21 @@ fi
 export PYTHONPATH="${PROJECT_ROOT}:${ONLINE_COMP_DIR}:${PYTHONPATH:-}"
 export PYTHONUNBUFFERED=1
 
+RACE_PHASE="${RACE_PHASE:-qualification}"
+AUTODRIVE_NS="${AUTODRIVE_NS:-roboracer_1}"
+USE_SIM_TIME="${USE_SIM_TIME:-false}"
+SIM_TIME_FLAG=""
+if [ "${USE_SIM_TIME}" = "true" ] || [ "${USE_SIM_TIME}" = "1" ]; then
+    SIM_TIME_FLAG="--use-sim-time"
+fi
+
 echo "=============================================================================="
 echo " [AutoDRIVE Devkit Entrypoint] Starting Autonomous RoboRacer Driver"
 echo " Project Root : ${PROJECT_ROOT}"
 echo " Python Bin   : ${PYTHON_BIN}"
+echo " Race Phase   : ${RACE_PHASE}"
+echo " AutoDRIVE NS : ${AUTODRIVE_NS}"
+echo " use_sim_time : ${USE_SIM_TIME}"
 echo " Detector     : ${PROJECT_ROOT}/models/best_detector.onnx"
 echo " Sign Cls     : ${PROJECT_ROOT}/models/best_sign_cls.onnx"
 echo "=============================================================================="
@@ -63,4 +74,7 @@ fi
 exec "${PYTHON_BIN}" "${ONLINE_COMP_DIR}/autodrive_roboracer_node.py" \
     --detector "${PROJECT_ROOT}/models/best_detector.onnx" \
     --classifier "${PROJECT_ROOT}/models/best_sign_cls.onnx" \
+    --race-phase "${RACE_PHASE}" \
+    --autodrive-ns "${AUTODRIVE_NS}" \
+    ${SIM_TIME_FLAG} \
     "$@"
