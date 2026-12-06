@@ -133,6 +133,28 @@ def main() -> int:
         help="OpenCV HUD: YOLO boxes, BEV lanes, LiDAR corridor, state machine, FPS",
     )
     parser.add_argument(
+        "--no-viewer",
+        action="store_true",
+        help="Disable Pygame spectator window",
+    )
+    parser.add_argument(
+        "--steering-sign",
+        choices=("auto", "unity", "ackermann"),
+        default="auto",
+        help="Steering/CTE sign convention (auto, unity, ackermann)",
+    )
+    parser.add_argument(
+        "--no-auto-launch",
+        action="store_true",
+        help="Do not auto-launch local DonkeySim or embedded server when port 9091 is closed",
+    )
+    parser.add_argument(
+        "--record-telemetry",
+        type=str,
+        default=None,
+        help="Optional JSONL telemetry output path",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="Run end-to-end TCP 9091 JSON protocol self-test and exit",
@@ -156,9 +178,12 @@ def main() -> int:
         max_speed=args.max_speed,
         scene_name=args.scene,
         show_hud=args.show_hud,
+        steering_sign=args.steering_sign,
+        no_viewer=args.no_viewer,
+        record_telemetry_path=args.record_telemetry,
     )
     try:
-        client.connect(auto_start_local_sim=True)
+        client.connect(auto_start_local_sim=(not args.no_auto_launch))
         client.run_loop(max_packets=args.max_packets)
     finally:
         client.close()

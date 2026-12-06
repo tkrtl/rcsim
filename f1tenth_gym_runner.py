@@ -8,6 +8,7 @@ Pure-Pursuit AI rakiplerle kafa kafaya (head-to-head) geçiş senaryoları sunar
 """
 
 import argparse
+import inspect
 import json
 import math
 import shutil
@@ -34,6 +35,19 @@ except ImportError:  # pragma: no cover - f1tenth_gym opsiyonel dış kurulum
     gym = None
 
 
+def _supports_kwarg(fn: Any, kwarg_name: str) -> bool:
+    if fn is None:
+        return False
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.name == kwarg_name or param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+    return False
+
+
 def compute_pure_pursuit_control(
     pose_x: float,
     pose_y: float,
@@ -47,6 +61,7 @@ def compute_pure_pursuit_control(
     s_max: float = 0.4189,
     max_speed: float = 4.6,
     scan: Optional[np.ndarray] = None,
+    lateral_offset_m: float = 0.0,
 ) -> Tuple[float, float]:
     """AI rakip araçlar için pist merkez/yarış çizgisi üzerinde Pure-Pursuit kontrolü üretir."""
     n = len(xs)
@@ -67,8 +82,22 @@ def compute_pure_pursuit_control(
                 target_idx = cand
                 break
 
-    gx = float(xs[target_idx]) - pose_x
-    gy = float(ys[target_idx]) - pose_y
+    tx_pt = float(xs[target_idx])
+    ty_pt = float(ys[target_idx])
+    if abs(float(lateral_offset_m)) > 1e-4:
+        prev_i = (target_idx - 1) % n
+        next_i = (target_idx + 1) % n
+        seg_dx = float(xs[next_i] - xs[prev_i])
+        seg_dy = float(ys[next_i] - ys[prev_i])
+        seg_len = math.hypot(seg_dx, seg_dy)
+        if seg_len > 1e-6:
+            nx = -seg_dy / seg_len
+            ny = seg_dx / seg_len
+            tx_pt += nx * float(lateral_offset_m)
+            ty_pt += ny * float(lateral_offset_m)
+
+    gx = tx_pt - pose_x
+    gy = ty_pt - pose_y
     cos_t = math.cos(pose_theta)
     sin_t = math.sin(pose_theta)
     local_x = cos_t * gx + sin_t * gy
@@ -90,6 +119,56 @@ def compute_pure_pursuit_control(
     return steer, target_spd
 
 
+def _all_rivals_rel_xy(
+    ego_x: float,
+    ego_y: float,
+    ego_theta: float,
+    poses_x: np.ndarray,
+    poses_y: np.ndarray,
+    ego_idx: int = 0,
+) -> List[Tuple[float, float]]:
+    """Return all rival `(rel_x, rel_y)` coordinates in ego frame, sorted nearest-first."""
+    if len(poses_x) <= 1:
+        return []
+    cos_t = math.cos(ego_theta)
+    sin_t = math.sin(ego_theta)
+    rivals: List[Tuple[float, float, float]] = []
+    for idx in range(len(poses_x)):
+        if idx == ego_idx:
+            continue
+        dx = float(poses_x[idx]) - ego_x
+        dy = float(poses_y[idx]) - ego_y
+        dist = math.hypot(dx, dy)
+        rel_x = cos_t * dx + sin_t * dy
+        rel_y = -sin_t * dx + cos_t * dy
+        rivals.append((dist, rel_x, rel_y))
+    rivals.sort(key=lambda item: item[0])
+    return [(rx, ry) for _d, rx, ry in rivals]
+
+
+def _mask_rivals_in_scan(
+    scan: np.ndarray,
+    scan_angles: np.ndarray,
+    rivals_rel: List[Tuple[float, float]],
+    half_width_m: float = 0.42,
+    max_dist_m: float = 8.0,
+) -> np.ndarray:
+    """Mask LiDAR sectors occupied by any known/detected rival across the full 270 deg FOV."""
+    if not rivals_rel or len(scan) == 0 or len(scan) != len(scan_angles):
+        return scan
+    masked: Optional[np.ndarray] = None
+    for rx, ry in rivals_rel:
+        opp_dist = math.hypot(float(rx), float(ry))
+        if 0.15 < opp_dist < float(max_dist_m):
+            if masked is None:
+                masked = scan.copy()
+            opp_ang = math.atan2(float(ry), float(rx))
+            ang_diff = np.abs(((scan_angles - opp_ang + math.pi) % (2.0 * math.pi)) - math.pi)
+            rival_sec = ang_diff < math.atan2(float(half_width_m), max(0.25, opp_dist))
+            masked[rival_sec] = np.nan
+    return masked if masked is not None else scan
+
+
 def _nearest_rival_rel_xy(
     ego_x: float,
     ego_y: float,
@@ -98,24 +177,8 @@ def _nearest_rival_rel_xy(
     poses_y: np.ndarray,
     ego_idx: int = 0,
 ) -> Optional[Tuple[float, float]]:
-    if len(poses_x) <= 1:
-        return None
-    best_dist = float("inf")
-    best_rel: Optional[Tuple[float, float]] = None
-    cos_t = math.cos(ego_theta)
-    sin_t = math.sin(ego_theta)
-    for idx in range(len(poses_x)):
-        if idx == ego_idx:
-            continue
-        dx = float(poses_x[idx]) - ego_x
-        dy = float(poses_y[idx]) - ego_y
-        dist = math.hypot(dx, dy)
-        if dist < best_dist:
-            best_dist = dist
-            rel_x = cos_t * dx + sin_t * dy
-            rel_y = -sin_t * dx + cos_t * dy
-            best_rel = (rel_x, rel_y)
-    return best_rel
+    rivals = _all_rivals_rel_xy(ego_x, ego_y, ego_theta, poses_x, poses_y, ego_idx=ego_idx)
+    return rivals[0] if rivals else None
 
 
 def _ensure_f1tenth_map_compat(map_name: str) -> None:
@@ -164,14 +227,14 @@ def _resample_closed_loop(pts: np.ndarray, n_points: int) -> np.ndarray:
     return np.column_stack([x_new, y_new])
 
 
-def _extract_closed_centerline_from_trajectory(
+def _extract_closed_centerline_and_widths(
     trajectory_xy: np.ndarray,
     grid_mapper: OccupancyGridMapper,
     max_points: int = 260,
-) -> Tuple[np.ndarray, float]:
+) -> Tuple[np.ndarray, float, np.ndarray, np.ndarray]:
     """
-    Build a smooth closed centerline and conservative half-width estimate from
-    Lap 1's recorded trajectory and the mapped occupancy grid walls.
+    Build a smooth closed centerline, conservative half-width, and per-waypoint
+    left/right half-width arrays from Lap 1's trajectory and occupancy grid walls.
     """
     raw = np.asarray(trajectory_xy, dtype=np.float64)
     if raw.ndim != 2 or raw.shape[0] < 4 or raw.shape[1] != 2:
@@ -192,6 +255,8 @@ def _extract_closed_centerline_from_trajectory(
     d_probe = np.arange(0.15, 3.5, step, dtype=np.float64)
     centered = pts.copy()
     half_widths: List[float] = []
+    raw_left = np.full(len(pts), np.nan, dtype=np.float64)
+    raw_right = np.full(len(pts), np.nan, dtype=np.float64)
 
     for i in range(len(pts)):
         px, py = float(pts[i, 0]), float(pts[i, 1])
@@ -214,45 +279,47 @@ def _extract_closed_centerline_from_trajectory(
             if 0.80 <= total_w <= 6.0:
                 shift = float(np.clip(0.5 * (dl - dr), -0.85, 0.85))
                 centered[i] = pts[i] + shift * normals[i]
-                half_widths.append(0.5 * total_w)
+                half_w_i = 0.5 * total_w
+                half_widths.append(half_w_i)
+                raw_left[i] = max(0.55, dl - shift)
+                raw_right[i] = max(0.55, dr + shift)
 
     cx = _cyclic_smooth(centered[:, 0], passes=4)
     cy = _cyclic_smooth(centered[:, 1], passes=4)
     centerline = _resample_closed_loop(np.column_stack([cx, cy]), n_points)
     half_width_m = float(np.percentile(half_widths, 15)) if len(half_widths) >= 12 else 1.10
     half_width_m = float(np.clip(half_width_m, 0.80, 2.50))
+
+    left_hw = np.where(np.isfinite(raw_left), raw_left, half_width_m)
+    right_hw = np.where(np.isfinite(raw_right), raw_right, half_width_m)
+    left_hw = np.clip(_cyclic_smooth(left_hw, passes=2), 0.65, 2.80)
+    right_hw = np.clip(_cyclic_smooth(right_hw, passes=2), 0.65, 2.80)
+    return centerline, half_width_m, left_hw, right_hw
+
+
+def _extract_closed_centerline_from_trajectory(
+    trajectory_xy: np.ndarray,
+    grid_mapper: OccupancyGridMapper,
+    max_points: int = 260,
+) -> Tuple[np.ndarray, float]:
+    """
+    Build a smooth closed centerline and conservative half-width estimate from
+    Lap 1's recorded trajectory and the mapped occupancy grid walls.
+    """
+    centerline, half_width_m, _, _ = _extract_closed_centerline_and_widths(
+        trajectory_xy, grid_mapper, max_points=max_points
+    )
     return centerline, half_width_m
 
 
 def _create_slam_mapper(unwrapped: Any, ego_x: float, ego_y: float) -> OccupancyGridMapper:
-    """Create an OccupancyGridMapper sized to cover the active track arena."""
-    track = getattr(unwrapped, "track", None)
-    spec = getattr(track, "spec", None) if track is not None else None
-    occ_map = getattr(track, "occupancy_map", None) if track is not None else None
-    if (
-        spec is not None
-        and occ_map is not None
-        and hasattr(occ_map, "shape")
-        and len(occ_map.shape) == 2
-        and isinstance(getattr(spec, "resolution", None), (int, float, np.floating, np.integer))
-    ):
-        res_map = float(spec.resolution)
-        origin = getattr(spec, "origin", (ego_x - 80.0, ego_y - 80.0))
-        ox, oy = float(origin[0]), float(origin[1])
-        width_m = max(40.0, float(occ_map.shape[1]) * res_map + 10.0)
-        height_m = max(40.0, float(occ_map.shape[0]) * res_map + 10.0)
-        grid_res = max(0.10, min(0.20, round(math.sqrt((width_m * height_m) / 900_000.0), 2)))
-        return OccupancyGridMapper(
-            resolution_m=grid_res,
-            width_m=width_m,
-            height_m=height_m,
-            origin_xy=(ox - 5.0, oy - 5.0),
-        )
+    """Create a sensor-only OccupancyGridMapper without peeking at ground-truth track maps."""
+    _ = unwrapped
     return OccupancyGridMapper(
         resolution_m=0.15,
         width_m=160.0,
         height_m=160.0,
-        origin_xy=(ego_x - 80.0, ego_y - 80.0),
+        origin_xy=(float(ego_x) - 80.0, float(ego_y) - 80.0),
     )
 
 
@@ -266,8 +333,9 @@ def _compute_raceline_pure_pursuit(
     lookahead_m: float,
     s_min: float,
     s_max: float,
+    lateral_offset_m: float = 0.0,
 ) -> Tuple[float, float, int]:
-    """Compute Pure-Pursuit steering and lookahead speed along an optimized closed raceline."""
+    """Compute Pure-Pursuit steering and distance-based lookahead speed along a closed raceline."""
     n = len(raceline)
     if n < 2:
         return 0.0, 2.0, 0
@@ -277,20 +345,44 @@ def _compute_raceline_pure_pursuit(
     d2 = dx * dx + dy * dy
     closest_idx = int(np.argmin(d2))
 
+    # Distance-based lookahead along cumulative closed-loop arc length
+    gx = float(raceline[closest_idx, 0])
+    gy = float(raceline[closest_idx, 1])
     target_idx = closest_idx
-    if math.sqrt(float(d2[closest_idx])) <= lookahead_m:
-        for offset in range(1, n):
-            cand = (closest_idx + offset) % n
-            if math.hypot(float(raceline[cand, 0] - pose_x), float(raceline[cand, 1] - pose_y)) >= lookahead_m:
-                target_idx = cand
-                break
+    accum_s = 0.0
+    for offset in range(n):
+        i0 = (closest_idx + offset) % n
+        i1 = (closest_idx + offset + 1) % n
+        seg_dx = float(raceline[i1, 0] - raceline[i0, 0])
+        seg_dy = float(raceline[i1, 1] - raceline[i0, 1])
+        seg_len = math.hypot(seg_dx, seg_dy)
+        if accum_s + seg_len >= lookahead_m and seg_len > 1e-6:
+            frac = max(0.0, min(1.0, (lookahead_m - accum_s) / seg_len))
+            gx = float(raceline[i0, 0]) + frac * seg_dx
+            gy = float(raceline[i0, 1]) + frac * seg_dy
+            target_idx = i1
+            break
+        accum_s += seg_len
+        gx = float(raceline[i1, 0])
+        gy = float(raceline[i1, 1])
+        target_idx = i1
 
-    gx = float(raceline[target_idx, 0]) - float(pose_x)
-    gy = float(raceline[target_idx, 1]) - float(pose_y)
+    if abs(float(lateral_offset_m)) > 1e-4:
+        p_prev = (target_idx - 1) % n
+        p_next = (target_idx + 1) % n
+        t_dx = float(raceline[p_next, 0] - raceline[p_prev, 0])
+        t_dy = float(raceline[p_next, 1] - raceline[p_prev, 1])
+        t_len = math.hypot(t_dx, t_dy)
+        if t_len > 1e-6:
+            gx += (-t_dy / t_len) * float(lateral_offset_m)
+            gy += (t_dx / t_len) * float(lateral_offset_m)
+
+    rel_gx = gx - float(pose_x)
+    rel_gy = gy - float(pose_y)
     cos_t = math.cos(pose_theta)
     sin_t = math.sin(pose_theta)
-    local_x = cos_t * gx + sin_t * gy
-    local_y = -sin_t * gx + cos_t * gy
+    local_x = cos_t * rel_gx + sin_t * rel_gy
+    local_y = -sin_t * rel_gx + cos_t * rel_gy
     dist2 = max(1e-4, local_x * local_x + local_y * local_y)
     curvature = (2.0 * local_y) / dist2
     steer = float(np.clip(math.atan(wheelbase * curvature), s_min, s_max))
@@ -366,7 +458,10 @@ def run_f1tenth_race(
         async_inference=False,
         cfg=cfg,
     )
-    lidar_rival_tracker = None if oracle_rival else LidarRivalTracker()
+    lidar_rival_tracker = None if oracle_rival else LidarRivalTracker(max_fov_deg=135.0)
+    supports_multi_rival = _supports_kwarg(brain.compute_lidar_camera_control, "opponents_rel_xy")
+    supports_pf_ignore = _supports_kwarg(ParticleFilterLocalizer.update, "ignore_sectors")
+    supports_asym_opt = _supports_kwarg(optimize_raceline_and_speed, "left_half_widths")
     scan_angles: Optional[np.ndarray] = None
 
     track = getattr(unwrapped, "track", None)
@@ -397,6 +492,8 @@ def run_f1tenth_race(
     last_traj_xy: Optional[Tuple[float, float]] = None
     phase2_active = False
     slam_opt_info: Optional[Dict[str, Any]] = None
+    phase2_half_width_m = 1.15
+    prev_steer_cmd = 0.0
     if slam_racing:
         grid_mapper = _create_slam_mapper(unwrapped, float(obs["poses_x"][0]), float(obs["poses_y"][0]))
 
@@ -432,7 +529,7 @@ def run_f1tenth_race(
                 )
 
             if oracle_rival:
-                opp_rel = _nearest_rival_rel_xy(
+                rivals_rel = _all_rivals_rel_xy(
                     ego_x,
                     ego_y,
                     ego_theta,
@@ -440,6 +537,7 @@ def run_f1tenth_race(
                     poses_y,
                     ego_idx=0,
                 )
+                opp_rel = rivals_rel[0] if rivals_rel else None
             else:
                 opp_rel = lidar_rival_tracker.update(
                     ego_scan,
@@ -448,6 +546,18 @@ def run_f1tenth_race(
                     yaw_rate_rad_s=ego_yaw_rate,
                     dt=timestep,
                 )
+                if hasattr(lidar_rival_tracker, "get_confirmed_rivals"):
+                    rivals_rel = [
+                        (float(r[0]), float(r[1])) for r in lidar_rival_tracker.get_confirmed_rivals()
+                    ]
+                else:
+                    rivals_rel = [
+                        (float(t.x[0]), float(t.x[1]))
+                        for t in getattr(lidar_rival_tracker, "_tracks", [])
+                        if t.hits >= lidar_rival_tracker.min_hits
+                    ]
+                if opp_rel is not None and not rivals_rel:
+                    rivals_rel = [opp_rel]
 
             if slam_racing and not phase2_active and grid_mapper is not None:
                 if (
@@ -455,21 +565,28 @@ def run_f1tenth_race(
                     or math.hypot(ego_x - last_map_pose[0], ego_y - last_map_pose[1]) >= 0.18
                     or abs(((ego_theta - last_map_pose[2] + math.pi) % (2.0 * math.pi)) - math.pi) >= 0.08
                 ):
-                    map_scan = ego_scan
-                    if opp_rel is not None and opp_rel[0] > -0.25:
-                        opp_dist = math.hypot(opp_rel[0], opp_rel[1])
-                        if 0.2 < opp_dist < 6.0:
-                            opp_ang = math.atan2(opp_rel[1], opp_rel[0])
-                            map_scan = ego_scan.copy()
-                            rival_sec = np.abs(scan_angles - opp_ang) < math.atan2(0.40, opp_dist)
-                            map_scan[rival_sec] = np.nan
+                    map_range_m = min(15.0, scan_max_range)
+                    if hasattr(grid_mapper, "ensure_bounds"):
+                        grid_mapper.ensure_bounds(
+                            ego_x - map_range_m - 2.0,
+                            ego_y - map_range_m - 2.0,
+                            ego_x + map_range_m + 2.0,
+                            ego_y + map_range_m + 2.0,
+                        )
+                    map_scan = _mask_rivals_in_scan(
+                        ego_scan,
+                        scan_angles,
+                        rivals_rel,
+                        half_width_m=0.42,
+                        max_dist_m=8.0,
+                    )
                     grid_mapper.update_scan(
                         ego_x,
                         ego_y,
                         ego_theta,
                         map_scan,
                         scan_angles,
-                        max_range_m=min(15.0, scan_max_range),
+                        max_range_m=map_range_m,
                     )
                     last_map_pose = (ego_x, ego_y, ego_theta)
 
@@ -477,15 +594,18 @@ def run_f1tenth_race(
                     slam_traj_xy.append((ego_x, ego_y))
                     last_traj_xy = (ego_x, ego_y)
 
-            ctrl = brain.compute_lidar_camera_control(
-                ranges=ego_scan,
-                angle_min=-0.5 * scan_fov_rad,
-                angle_max=0.5 * scan_fov_rad,
-                current_speed_mps=ego_speed,
-                camera_frame_bgr=None,
-                opponent_rel_xy=opp_rel,
-                dt=timestep,
-            )
+            brain_kwargs: Dict[str, Any] = {
+                "ranges": ego_scan,
+                "angle_min": -0.5 * scan_fov_rad,
+                "angle_max": 0.5 * scan_fov_rad,
+                "current_speed_mps": ego_speed,
+                "camera_frame_bgr": None,
+                "opponent_rel_xy": opp_rel,
+                "dt": timestep,
+            }
+            if supports_multi_rival:
+                brain_kwargs["opponents_rel_xy"] = rivals_rel
+            ctrl = brain.compute_lidar_camera_control(**brain_kwargs)
 
             steer_cmd = float(np.clip(ctrl.steering_rad, s_min, s_max))
             speed_cmd = float(np.clip(ctrl.target_speed_mps, max(-1.5, v_min), min(max_speed, v_max_env)))
@@ -507,17 +627,40 @@ def run_f1tenth_race(
                     pos_noise_theta=0.008,
                 )
                 if (steps % 2) == 0:
-                    localizer.update(
-                        ego_scan,
-                        scan_angles,
-                        max_range_m=min(15.0, scan_max_range),
-                        subsample=18,
+                    pf_scan = _mask_rivals_in_scan(
+                        ego_scan, scan_angles, rivals_rel, half_width_m=0.42, max_dist_m=8.0
                     )
+                    if supports_pf_ignore and rivals_rel:
+                        ignore_mask = np.isnan(pf_scan) & ~np.isnan(ego_scan)
+                        localizer.update(
+                            ego_scan,
+                            scan_angles,
+                            max_range_m=min(15.0, scan_max_range),
+                            subsample=18,
+                            ignore_sectors=ignore_mask,
+                        )
+                    else:
+                        localizer.update(
+                            pf_scan,
+                            scan_angles,
+                            max_range_m=min(15.0, scan_max_range),
+                            subsample=18,
+                        )
                 loc_x, loc_y, loc_theta = localizer.estimate_pose()
-                if math.hypot(loc_x - ego_x, loc_y - ego_y) > 2.5:
-                    localizer.initialize_around(ego_x, ego_y, ego_theta, std_xy=0.25, std_theta=0.08)
-                    loc_x, loc_y, loc_theta = localizer.estimate_pose()
                 loc_pose = (loc_x, loc_y, loc_theta)
+
+                rival_lat_offset = 0.0
+                close_rival = False
+                max_lat_avoid = max(0.0, phase2_half_width_m - 0.42)
+                for rx, ry in rivals_rel:
+                    dist_r = math.hypot(rx, ry)
+                    if rx > -0.40 and dist_r < 1.85:
+                        close_rival = True
+                        break
+                    if 0.0 < rx < 5.0 and abs(ry) < 1.2:
+                        shift_mag = min(0.55, max_lat_avoid)
+                        rival_lat_offset = -shift_mag if ry >= 0.0 else shift_mag
+                        break
 
                 lookahead_m = float(np.clip(0.95 + 0.18 * ego_speed, 0.95, 2.20))
                 rl_steer, rl_speed, _ = _compute_raceline_pure_pursuit(
@@ -530,18 +673,14 @@ def run_f1tenth_race(
                     lookahead_m=lookahead_m,
                     s_min=s_min,
                     s_max=s_max,
+                    lateral_offset_m=rival_lat_offset,
                 )
 
-                rival_close = (
-                    opp_rel is not None
-                    and opp_rel[0] > -0.40
-                    and math.hypot(opp_rel[0], opp_rel[1]) < 4.2
-                )
                 min_any = float(np.min(ego_scan))
                 if (
                     ctrl.emergency_brake
                     or ctrl.in_recovery
-                    or rival_close
+                    or close_rival
                     or ctrl.min_front_dist_m < 0.85
                     or min_any < 0.42
                 ):
@@ -550,16 +689,27 @@ def run_f1tenth_race(
                     w_wall = float(np.clip((min_any - 0.42) / 0.28, 0.0, 1.0))
                     w_corr = float(np.clip((ctrl.min_front_dist_m - 0.85) / 0.50, 0.0, 1.0))
                     w_rl = 0.85 * w_wall * w_corr
-                    steer_cmd = float(np.clip(w_rl * rl_steer + (1.0 - w_rl) * ctrl.steering_rad, s_min, s_max))
+                    raw_steer = float(np.clip(w_rl * rl_steer + (1.0 - w_rl) * ctrl.steering_rad, s_min, s_max))
+                    max_delta = 3.2 * timestep
+                    steer_cmd = float(
+                        np.clip(
+                            prev_steer_cmd + np.clip(raw_steer - prev_steer_cmd, -max_delta, max_delta),
+                            s_min,
+                            s_max,
+                        )
+                    )
 
                     corr_mask = (scan_angles >= steer_cmd - 0.20) & (scan_angles <= steer_cmd + 0.20)
                     d_corr = float(np.percentile(ego_scan[corr_mask], 15)) if np.any(corr_mask) else min_any
                     v_safe = math.sqrt(2.0 * 4.2 * max(0.15, d_corr - 0.45))
                     blended_spd = min(rl_speed, v_safe, float(max_speed), float(v_max_env))
+                    if abs(rival_lat_offset) > 0.05:
+                        blended_spd = min(blended_spd, float(max_speed) * 0.85)
                     if min_any < 0.55 or ctrl.min_front_dist_m < 1.10:
                         blended_spd = min(blended_spd, float(ctrl.target_speed_mps))
                     speed_cmd = float(np.clip(blended_spd, max(-1.5, v_min), min(max_speed, v_max_env)))
                     status_str = f"SLAM-P2 AMCL+RACELINE (v={speed_cmd:.2f})"
+            prev_steer_cmd = steer_cmd
 
             actions = np.zeros((num_agents, 2), dtype=np.float32)
             actions[0, 0] = steer_cmd
@@ -590,6 +740,9 @@ def run_f1tenth_race(
 
             for r_idx in range(1, num_agents):
                 r_scan = np.asarray(scans[r_idx], dtype=np.float32)
+                r_lat_off = 0.0 if num_agents <= 2 else (0.35 if (r_idx % 2) == 1 else -0.35)
+                r_lookahead = 1.05 + 0.15 * ((r_idx - 1) % 3)
+                r_max_spd = min(4.8, max_speed * (0.68 + 0.06 * ((r_idx - 1) % 3)))
                 r_steer, r_spd = compute_pure_pursuit_control(
                     pose_x=float(poses_x[r_idx]),
                     pose_y=float(poses_y[r_idx]),
@@ -598,10 +751,12 @@ def run_f1tenth_race(
                     ys=rival_ys,
                     vxs=rival_vxs,
                     wheelbase=wheelbase,
+                    lookahead_m=r_lookahead,
                     s_min=s_min,
                     s_max=s_max,
-                    max_speed=min(4.8, max_speed * 0.72),
+                    max_speed=r_max_spd,
                     scan=r_scan,
+                    lateral_offset_m=r_lat_off,
                 )
                 actions[r_idx, 0] = r_steer
                 actions[r_idx, 1] = r_spd
@@ -636,20 +791,24 @@ def run_f1tenth_race(
 
                 if slam_racing and ego_laps >= 1 and not phase2_active and ego_laps < int(target_laps):
                     if grid_mapper is not None and len(slam_traj_xy) >= 4:
-                        centerline, half_width_m = _extract_closed_centerline_from_trajectory(
+                        centerline, half_width_m, left_hw, right_hw = _extract_closed_centerline_and_widths(
                             np.asarray(slam_traj_xy, dtype=np.float64),
                             grid_mapper,
                         )
-                        opt_res = optimize_raceline_and_speed(
-                            centerline,
-                            half_width_m=half_width_m,
-                            margin_m=0.38,
-                            mu_lat=0.85,
-                            a_brake=5.0,
-                            a_accel=4.5,
-                            v_max=min(float(max_speed), v_max_env),
-                            iters=25,
-                        )
+                        phase2_half_width_m = half_width_m
+                        opt_kwargs: Dict[str, Any] = {
+                            "half_width_m": half_width_m,
+                            "margin_m": 0.38,
+                            "mu_lat": 0.85,
+                            "a_brake": 5.0,
+                            "a_accel": 4.5,
+                            "v_max": min(float(max_speed), v_max_env),
+                            "iters": 25,
+                        }
+                        if supports_asym_opt:
+                            opt_kwargs["left_half_widths"] = left_hw
+                            opt_kwargs["right_half_widths"] = right_hw
+                        opt_res = optimize_raceline_and_speed(centerline, **opt_kwargs)
                         opt_raceline = opt_res["raceline"]
                         opt_speeds = opt_res["speeds"]
                         localizer = ParticleFilterLocalizer(grid_mapper, num_particles=150, seed=int(seed))

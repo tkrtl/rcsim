@@ -28,6 +28,8 @@ services:
       - YOLO_CLS_MODEL_PATH=/home/autodrive_devkit/models/best_sign_cls.onnx
       - RC_SIM_CONFIG=/home/autodrive_devkit/config.yaml
       - MAX_SPEED_MPS=6.5
+    init: true
+    stop_grace_period: 5s
     restart: unless-stopped
 
   # ============================================================================
@@ -57,6 +59,8 @@ services:
       - YOLO_CLS_MODEL_PATH=/home/autodrive_devkit/models/best_sign_cls.onnx
       - RC_SIM_CONFIG=/home/autodrive_devkit/config.yaml
       - MAX_SPEED_MPS=7.5
+    init: true
+    stop_grace_period: 5s
     restart: unless-stopped
 
   # ============================================================================
@@ -85,4 +89,6 @@ services:
       - YOLO_MODEL_PATH=/home/autodrive_devkit/models/best_detector.onnx
       - YOLO_CLS_MODEL_PATH=/home/autodrive_devkit/models/best_sign_cls.onnx
       - RC_SIM_CONFIG=/home/autodrive_devkit/config.yaml
+    init: true
+    stop_grace_period: 5s
     restart: unless-stopped

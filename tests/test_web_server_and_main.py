@@ -1,0 +1,372 @@
+import base64
+import http.client
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+import zipfile
+from io import BytesIO
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+import run_web
+from core_racing_brain import ControlOutput, VisualDetection
+from sim_hud import OpenCVHUD
+from telemetry_recorder import load_telemetry_log
+
+
+def _make_jpeg_bytes(width=64, height=64, color=(40, 120, 200)) -> bytes:
+    img = np.full((height, width, 3), color, dtype=np.uint8)
+    ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+    assert ok
+    return buf.tobytes()
+
+
+@pytest.fixture
+def web_server(tmp_path, monkeypatch):
+    dataset_dir = tmp_path / "dataset"
+    monkeypatch.setattr(run_web, "DATASET_DIR", str(dataset_dir))
+    monkeypatch.setattr(run_web, "DATASET_COUNT", None)
+    monkeypatch.setattr(run_web, "DATASET_COUNT_DIR", None)
+
+    class _FakeEngine:
+        active_provider = "CUDAExecutionProvider"
+        device_label = "RTX 4060"
+        last_infer_ms = 3.2
+
+        def detect(self, frame_bgr, ground_truth_boxes=None):
+            assert frame_bgr is not None and frame_bgr.size > 0
+            if ground_truth_boxes:
+                return [(10, 12, 50, 60, 0.91, 4)]
+            return [(20, 22, 54, 58, 0.88, 2)]
+
+    monkeypatch.setattr(run_web, "YOLO_ENGINE", _FakeEngine())
+    monkeypatch.setattr(run_web, "get_gpu_telemetry", lambda: {"gpu_name": "TestGPU", "vram_used_mb": 100, "vram_total_mb": 8188, "gpu_util_pct": 12, "temp_c": 45})
+
+    server = run_web.ThreadedHTTPServer(("127.0.0.1", 0), run_web.CustomHTTPRequestHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield port, dataset_dir
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_run_web_http11_and_lazy_gpu_cache():
+    assert run_web.CustomHTTPRequestHandler.protocol_version == "HTTP/1.1"
+    assert run_web.MAX_BODY_BYTES == 4 * 1024 * 1024
+    assert hasattr(run_web, "GPU_CACHE_LOCK")
+
+
+def test_run_web_binary_jpeg_and_json_gpu_infer(web_server):
+    port, _ = web_server
+    jpg = _make_jpeg_bytes()
+
+    # Binary image/jpeg upload with X-Pure-Onnx header
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request(
+            "POST",
+            "/api/gpu_yolo_infer",
+            body=jpg,
+            headers={
+                "Content-Type": "image/jpeg",
+                "Content-Length": str(len(jpg)),
+                "X-Pure-Onnx": "true",
+            },
+        )
+        resp = conn.getresponse()
+        assert resp.status == 200
+        assert resp.version == 11
+        payload = json.loads(resp.read().decode("utf-8"))
+        assert payload["ok"] is True
+        assert payload["pure_onnx"] is True
+        assert len(payload["detections"]) == 1
+        assert payload["detections"][0]["cls"] == 2
+
+        # JSON base64 fallback on same HTTP/1.1 keep-alive connection
+        b64 = base64.b64encode(jpg).decode("ascii")
+        jbody = json.dumps({
+            "image": f"data:image/jpeg;base64,{b64}",
+            "pure_onnx": False,
+            "gt_boxes": [{"x1": 10, "y1": 12, "x2": 50, "y2": 60, "cls": 4, "id": 1, "dist": 2.0}],
+        }).encode("utf-8")
+        conn.request(
+            "POST",
+            "/api/gpu_yolo_infer",
+            body=jbody,
+            headers={"Content-Type": "application/json", "Content-Length": str(len(jbody))},
+        )
+        resp2 = conn.getresponse()
+        assert resp2.status == 200
+        payload2 = json.loads(resp2.read().decode("utf-8"))
+        assert payload2["ok"] is True
+        assert payload2["pure_onnx"] is False
+        assert payload2["detections"][0]["cls"] == 4
+    finally:
+        conn.close()
+
+
+def test_run_web_nonblocking_yolo_lock_returns_skipped(web_server):
+    port, _ = web_server
+    jpg = _make_jpeg_bytes()
+
+    assert run_web.YOLO_LOCK.acquire(blocking=False)
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                "/api/gpu_yolo_infer",
+                body=jpg,
+                headers={"Content-Type": "image/jpeg", "Content-Length": str(len(jpg))},
+            )
+            resp = conn.getresponse()
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data["ok"] is True
+            assert data["skipped"] is True
+            assert data["detections"] == []
+        finally:
+            conn.close()
+    finally:
+        run_web.YOLO_LOCK.release()
+
+
+def test_run_web_body_limits_and_bad_content_length(web_server):
+    port, _ = web_server
+
+    # 413 on Content-Length > MAX_BODY_BYTES
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.putrequest("POST", "/api/gpu_yolo_infer")
+        conn.putheader("Content-Type", "image/jpeg")
+        conn.putheader("Content-Length", str(run_web.MAX_BODY_BYTES + 1))
+        conn.endheaders()
+        resp = conn.getresponse()
+        assert resp.status == 413
+    finally:
+        conn.close()
+
+    # 400 on negative / non-numeric Content-Length
+    for bad_len in ("-5", "not-a-number"):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.putrequest("POST", "/api/gpu_yolo_infer")
+            conn.putheader("Content-Type", "image/jpeg")
+            conn.putheader("Content-Length", bad_len)
+            conn.endheaders()
+            resp = conn.getresponse()
+            assert resp.status == 400
+        finally:
+            conn.close()
+
+
+def test_run_web_csrf_jpeg_validation_and_dataset_zip_streaming(web_server):
+    port, dataset_dir = web_server
+    jpg = _make_jpeg_bytes()
+    b64_ok = base64.b64encode(jpg).decode("ascii")
+    b64_bad = base64.b64encode(b"not-a-jpeg").decode("ascii")
+
+    # 1. Cross-site Origin blocked with 403 on state-mutating endpoints
+    for endpoint in ("/api/save_yolo_frame", "/api/clear_dataset"):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            body = json.dumps({"image": b64_ok, "boxes": []}).encode("utf-8")
+            conn.request(
+                "POST",
+                endpoint,
+                body=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "Content-Length": str(len(body)),
+                    "Origin": "https://evil.example",
+                },
+            )
+            resp = conn.getresponse()
+            assert resp.status == 403
+        finally:
+            conn.close()
+
+    # 2. Invalid JPEG rejected with 400
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        body_bad = json.dumps({"image": b64_bad, "boxes": []}).encode("utf-8")
+        conn.request(
+            "POST",
+            "/api/save_yolo_frame",
+            body=body_bad,
+            headers={
+                "Content-Type": "application/json",
+                "Content-Length": str(len(body_bad)),
+                "Origin": f"http://127.0.0.1:{port}",
+            },
+        )
+        resp = conn.getresponse()
+        assert resp.status == 400
+    finally:
+        conn.close()
+
+    # 3. Valid save + stats + streamed ZIP download + clear
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        body_ok = json.dumps({"image": b64_ok, "boxes": [{"cls": 4, "x_center": 0.5, "y_center": 0.5, "width": 0.2, "height": 0.3}]}).encode("utf-8")
+        conn.request(
+            "POST",
+            "/api/save_yolo_frame",
+            body=body_ok,
+            headers={
+                "Content-Type": "application/json",
+                "Content-Length": str(len(body_ok)),
+                "Origin": f"http://localhost:{port}",
+            },
+        )
+        resp = conn.getresponse()
+        assert resp.status == 200
+        saved = json.loads(resp.read().decode("utf-8"))
+        assert saved["ok"] is True
+        assert saved["count"] == 1
+
+        conn.request("GET", "/api/download_dataset")
+        zresp = conn.getresponse()
+        assert zresp.status == 200
+        zbytes = zresp.read()
+        with zipfile.ZipFile(BytesIO(zbytes), "r") as zf:
+            names = zf.namelist()
+            assert any(n.endswith(".jpg") for n in names)
+            assert any(n.endswith(".txt") for n in names)
+
+        conn.request(
+            "POST",
+            "/api/clear_dataset",
+            body=b"{}",
+            headers={"Content-Type": "application/json", "Content-Length": "2", "Origin": f"http://127.0.0.1:{port}"},
+        )
+        cresp = conn.getresponse()
+        assert cresp.status == 200
+        assert json.loads(cresp.read().decode("utf-8"))["count"] == 0
+    finally:
+        conn.close()
+
+
+def test_run_web_path_traversal_and_directory_listing_403(web_server):
+    port, _ = web_server
+    for bad_path in (
+        "/web/",
+        "/models/",
+        "/web/../run_web.py",
+        "/web/%2e%2e/config.yaml",
+        "/config.yaml",
+        "/run_web.py",
+        "/web/..\\run_web.py",
+    ):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", bad_path)
+            resp = conn.getresponse()
+            # /web/ serves index.html (200), /models/ triggers list_directory -> 403, traversal/blocked -> 403
+            if bad_path == "/web/":
+                assert resp.status == 200
+            else:
+                assert resp.status == 403, f"Expected 403 for {bad_path}, got {resp.status}"
+        finally:
+            conn.close()
+
+    assert run_web._is_safe_allowed_static_path("/web/index.html") is True
+    assert run_web._is_safe_allowed_static_path("/web/../main.py") is False
+    assert run_web._is_safe_allowed_static_path("/web/..\\main.py") is False
+
+
+def test_main_record_telemetry_and_white_line_active_obstacles(tmp_path, monkeypatch):
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+    import main as main_mod
+    from track_and_physics import Obstacle
+
+    telemetry_path = tmp_path / "run_telemetry.jsonl"
+    monkeypatch.setattr(main_mod, "build_all_assets", lambda *_a, **_kw: None)
+
+    app = main_mod.SimulatorApp(
+        profile="bfmc_smart_city",
+        realism_mode="ideal",
+        pure_onnx=True,
+        smoke_steps=3,
+        record_telemetry_path=str(telemetry_path),
+    )
+    app.white_line_mode = True
+    # Place a cone right on the vehicle to verify active_obstacles filters cls_id == 2
+    app.obstacles.append(Obstacle(9999, 2, x=app.vehicle.x + 0.1, y=app.vehicle.y))
+
+    seen_obstacle_classes = []
+    orig_update = app.vehicle.update
+
+    def spy_update(dt, track, obstacles=None):
+        seen_obstacle_classes.append([o.cls_id for o in (obstacles or [])])
+        return orig_update(dt, track, obstacles=obstacles)
+
+    monkeypatch.setattr(app.vehicle, "update", spy_update)
+
+    rc = app.run()
+    assert rc == 0
+    assert len(seen_obstacle_classes) == 3
+    for cls_list in seen_obstacle_classes:
+        assert 2 not in cls_list, "Cones (cls_id=2) must be excluded in white_line_mode"
+
+    assert telemetry_path.is_file()
+    records = load_telemetry_log(telemetry_path)
+    assert len(records) == 3
+    assert app._telemetry_recorder._closed is True
+
+    # Replay telemetry via CLI main()
+    rc_replay = main_mod.main([
+        "--profile", "bfmc_smart_city",
+        "--realism", "ideal",
+        "--smoke-steps", "2",
+        "--replay-telemetry", str(telemetry_path),
+    ])
+    assert rc_replay == 0
+
+
+def test_sim_hud_vectorized_compose_and_responsive_scaling():
+    hud_std = OpenCVHUD(enabled=False, width=1280, height=720)
+    hud_wide = OpenCVHUD(enabled=False, width=1600, height=900)
+
+    frame = np.full((240, 320, 3), 50, dtype=np.uint8)
+    lidar = np.full(270, 5.5, dtype=np.float32)
+    lidar[120:150] = 1.1
+    det = VisualDetection(
+        x1=40, y1=50, x2=110, y2=140,
+        conf=0.92, cls_id=4, cls_name="sign_stop",
+        theta_min=-0.1, theta_max=0.1, theta_center=0.0, est_dist_m=1.1,
+    )
+    ctrl = ControlOutput(
+        steering_rad=0.12,
+        steering_norm=0.25,
+        target_speed_mps=3.4,
+        throttle_norm=0.6,
+        brake_norm=0.0,
+        emergency_brake=False,
+        in_recovery=False,
+        ttc_sec=2.1,
+        min_front_dist_m=1.1,
+        status_text="OK",
+        detections=[det],
+    )
+
+    out_std = hud_std.compose_frame(frame, ctrl, "test", 2.8, 4.1, fps=58.0, lidar_ranges=lidar, cte_m=0.04)
+    out_wide = hud_wide.compose_frame(frame, ctrl, "test", 2.8, 4.1, fps=58.0, lidar_ranges=lidar, cte_m=0.04)
+
+    assert out_std.shape == (720, 1280, 3)
+    assert out_std.dtype == np.uint8
+    assert out_wide.shape == (900, 1600, 3)
+    assert out_wide.dtype == np.uint8
+    assert (270, 270.0) in hud_std._lidar_trig_cache
+    assert len(hud_std._sparkline_history) == 1

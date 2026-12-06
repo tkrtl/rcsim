@@ -33,11 +33,14 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from ros2_online_race_node import (
+    VALID_RACE_PHASES,
     create_ros2_node_class,
     decode_ros2_image_to_bgr,
+    normalize_race_phase,
     quaternion_to_yaw,
     run_local_ros2_emulation_loop,
     run_standalone_selftest,
+    spin_ros2_node,
 )
 
 try:
@@ -100,6 +103,25 @@ def main() -> int:
         help="Maximum target speed (m/s)",
     )
     parser.add_argument(
+        "--race-phase",
+        type=str,
+        default=os.environ.get("RACE_PHASE", "qualification"),
+        choices=list(VALID_RACE_PHASES),
+        help="Competition phase: 'qualification' or 'time_attack'",
+    )
+    parser.add_argument(
+        "--use-sim-time",
+        action="store_true",
+        default=os.environ.get("USE_SIM_TIME", "").strip().lower() in ("1", "true", "yes", "on"),
+        help="Enable ROS 2 simulation time (use_sim_time)",
+    )
+    parser.add_argument(
+        "--record-telemetry",
+        type=str,
+        default=None,
+        help="Optional JSONL telemetry output path",
+    )
+    parser.add_argument(
         "--max-steps",
         type=int,
         default=None,
@@ -113,11 +135,19 @@ def main() -> int:
     args, ros_args = parser.parse_known_args()
     args.model = _resolve_cli_path(args.model, initial_cwd)
     args.classifier = _resolve_cli_path(args.classifier, initial_cwd)
+    race_phase = normalize_race_phase(args.race_phase)
 
     os.chdir(PROJECT_ROOT)
 
     if args.self_test:
-        run_standalone_selftest("f1tenth", args.model, args.max_speed, args.classifier)
+        run_standalone_selftest(
+            "f1tenth",
+            args.model,
+            args.max_speed,
+            args.classifier,
+            race_phase=race_phase,
+            use_sim_time=bool(args.use_sim_time),
+        )
         return 0
 
     try:
@@ -130,15 +160,30 @@ def main() -> int:
             "starting live local F1TENTH simulation bridge..."
         )
         run_local_ros2_emulation_loop(
-            "f1tenth", args.model, args.max_speed, max_steps=args.max_steps, cls_model_path=args.classifier
+            "f1tenth",
+            args.model,
+            args.max_speed,
+            max_steps=args.max_steps,
+            cls_model_path=args.classifier,
+            race_phase=race_phase,
+            use_sim_time=bool(args.use_sim_time),
+            record_telemetry_path=args.record_telemetry,
         )
         return 0
 
     rclpy.init(args=ros_args)
     NodeCls = create_ros2_node_class(Node, qos_profile_sensor_data)
-    node = NodeCls(mode="f1tenth", model_path=args.model, max_speed=args.max_speed, cls_model_path=args.classifier)
+    node = NodeCls(
+        mode="f1tenth",
+        model_path=args.model,
+        max_speed=args.max_speed,
+        cls_model_path=args.classifier,
+        race_phase=race_phase,
+        use_sim_time=bool(args.use_sim_time),
+        record_telemetry_path=args.record_telemetry,
+    )
     try:
-        rclpy.spin(node)
+        spin_ros2_node(node, rclpy)
     except KeyboardInterrupt:
         pass
     finally:

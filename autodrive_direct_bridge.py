@@ -35,6 +35,15 @@ import numpy as np
 
 from config import BASE_DIR, configure_windows_console_utf8, has_gui_display, load_config
 from core_racing_brain import ControlOutput, CoreRacingBrain
+from ros2_online_race_node import (
+    DeadmanSafetyWatchdog,
+    SCAN_WATCHDOG_TIMEOUT_SEC,
+    VALID_RACE_PHASES,
+    apply_race_phase_profile,
+    is_valid_lidar_scan,
+    make_safe_stop_control,
+    normalize_race_phase,
+)
 from sim_hud import OpenCVHUD
 from telemetry_recorder import TelemetryRecorder
 
@@ -243,6 +252,37 @@ def parse_imu_yaw_rate(data: Any) -> Optional[float]:
     return None
 
 
+def parse_imu_lat_accel(data: Any) -> Optional[float]:
+    """IMU / doğrusal ivme paketlerinden Y-ekseni (lat_accel, m/s^2) bilgisini çözer; yoksa None döner."""
+    if data is None:
+        return None
+    if isinstance(data, dict):
+        for nested_key in ("linear_acceleration", "imu", "data", "value"):
+            if nested_key in data and data[nested_key] is not None:
+                parsed = parse_imu_lat_accel(data[nested_key])
+                if parsed is not None:
+                    return parsed
+        for scalar_key in ("lat_accel_mps2", "ay", "y"):
+            if scalar_key in data and data[scalar_key] is not None:
+                val = _safe_float_token(data[scalar_key], float("nan"))
+                if math.isfinite(val):
+                    return float(val)
+        return None
+    if isinstance(data, str):
+        text = data.strip().replace(",", ".")
+        if not text:
+            return None
+        arr = np.fromstring(text, dtype=np.float32, sep=" ")
+        if arr.size >= 2 and math.isfinite(float(arr[1])):
+            return float(arr[1])
+        return None
+    if isinstance(data, (list, tuple, np.ndarray)):
+        arr = _parse_float_vector(data, min_len=0)
+        if arr.size >= 2 and math.isfinite(float(arr[1])):
+            return float(arr[1])
+    return None
+
+
 def _quaternion_to_yaw(quat: Any) -> float:
     """Kuaterniyon [qx, qy, qz, qw] bileşenlerinden düzlemsel Z-ekseni yaw açısını (radyan) döndürür."""
     try:
@@ -326,7 +366,11 @@ def _close_bridge_telemetry(bridge_obj: Any) -> None:
             pass
 
 
-def parse_autodrive_bridge_packet(data: Dict[str, Any], max_range: float = 10.0) -> Dict[str, Any]:
+def parse_autodrive_bridge_packet(
+    data: Dict[str, Any],
+    max_range: float = 10.0,
+    decode_sensors: bool = True,
+) -> Dict[str, Any]:
     """Resmi AutoDRIVE RoboRacer 2026-IROS `'Bridge'` Socket.IO telemetri sözlüğünü çözer."""
     if not isinstance(data, dict):
         return {
@@ -336,7 +380,9 @@ def parse_autodrive_bridge_packet(data: Dict[str, Any], max_range: float = 10.0)
             "position": [0.0, 0.0, 0.0],
             "quaternion": [0.0, 0.0, 0.0, 1.0],
             "angular_velocity": [0.0, 0.0, 0.0],
+            "linear_acceleration": [0.0, 0.0, 0.0],
             "yaw_rate_rad_s": None,
+            "lat_accel_mps2": 0.0,
             "throttle": 0.0,
             "steering": 0.0,
             "lidar_scan_rate": 40.0,
@@ -347,14 +393,20 @@ def parse_autodrive_bridge_packet(data: Dict[str, Any], max_range: float = 10.0)
             "collisions": 0,
         }
 
-    frame = decode_base64_image(data["V1 Front Camera Image"]) if data.get("V1 Front Camera Image") else None
+    frame = (
+        decode_base64_image(data["V1 Front Camera Image"])
+        if decode_sensors and data.get("V1 Front Camera Image")
+        else None
+    )
     ranges = (
         decode_autodrive_gzip_lidar(data["V1 LIDAR Range Array"], max_range=max_range)
-        if data.get("V1 LIDAR Range Array") is not None
+        if decode_sensors and data.get("V1 LIDAR Range Array") is not None
         else None
     )
     lin_vel = _parse_float_vector(data.get("V1 Linear Velocity"), min_len=3)
     speed_mps = float(math.hypot(float(lin_vel[0]), float(lin_vel[1])))
+    lin_acc = _parse_float_vector(data.get("V1 Linear Acceleration"), min_len=3)
+    lat_accel_mps2 = float(lin_acc[1]) if math.isfinite(float(lin_acc[1])) else 0.0
     pos = _parse_float_vector(data.get("V1 Position"), min_len=3)
     quat = _parse_float_vector(data.get("V1 Orientation Quaternion"), min_len=4)
     raw_ang_vel = data.get("V1 Angular Velocity")
@@ -374,7 +426,9 @@ def parse_autodrive_bridge_packet(data: Dict[str, Any], max_range: float = 10.0)
         "position": [float(pos[0]), float(pos[1]), float(pos[2])],
         "quaternion": [float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3])],
         "angular_velocity": [float(ang_vel[0]), float(ang_vel[1]), float(ang_vel[2])],
+        "linear_acceleration": [float(lin_acc[0]), float(lin_acc[1]), float(lin_acc[2])],
         "yaw_rate_rad_s": yaw_rate_rad_s,
+        "lat_accel_mps2": lat_accel_mps2,
         "throttle": _safe_float_token(data.get("V1 Throttle"), 0.0),
         "steering": _safe_float_token(data.get("V1 Steering"), 0.0),
         "lidar_scan_rate": _safe_float_token(data.get("V1 LIDAR Scan Rate"), 40.0),
@@ -489,11 +543,13 @@ class AutoDriveUnityBridgeServer:
         no_graphics: bool = False,
         variant: str = "practice",
         record_telemetry_path: Optional[str] = None,
+        race_phase: str = "qualification",
     ):
         self.cfg = cfg or load_config()
         self.host = host
         self.port = int(port)
         self.compute_hz = max(10.0, float(compute_hz))
+        self.race_phase = normalize_race_phase(race_phase)
         self.lidar_fov_deg = float(
             self.cfg.get("lidar", {}).get("fov_deg", 270.0)
             if lidar_fov_deg is None
@@ -509,13 +565,18 @@ class AutoDriveUnityBridgeServer:
             model_path=model_path,
             cls_model_path=cls_model_path,
             v_max_mps=max_speed,
+            max_lidar_range_m=self.max_range_m,
             cfg=self.cfg,
         )
+        apply_race_phase_profile(self.brain, self.race_phase, max_speed=max_speed)
+        self.watchdog = DeadmanSafetyWatchdog(timeout_sec=SCAN_WATCHDOG_TIMEOUT_SEC)
+        self._last_lidar_ts: Optional[float] = None
         self.hud = OpenCVHUD(
             enabled=bool(show_hud),
             window_name="AutoDRIVE RoboRacer 2026-IROS (Port 4567) - YOLO11 / BEV / LiDAR HUD",
         )
         self._telemetry_lock = threading.Lock()
+        self._state_lock = threading.Lock()
         self._telemetry_t0: Optional[float] = None
         self.telemetry_recorder: Optional[TelemetryRecorder] = (
             TelemetryRecorder(record_telemetry_path) if record_telemetry_path else None
@@ -523,7 +584,9 @@ class AutoDriveUnityBridgeServer:
 
         self._server_sock: Optional[socket.socket] = None
         self._accept_thread: Optional[threading.Thread] = None
+        self._watchdog_thread: Optional[threading.Thread] = None
         self._client_threads: List[threading.Thread] = []
+        self._active_clients: List[Tuple[socket.socket, threading.Lock]] = []
         self._unity_proc: Optional[subprocess.Popen] = None
         self.running = False
         self._stop_event = threading.Event()
@@ -689,61 +752,111 @@ class AutoDriveUnityBridgeServer:
                 return (frag_opcode if frag_opcode is not None else 0x1), full_payload
 
     def _process_bridge_event(self, payload: Dict[str, Any]) -> Dict[str, str]:
-        tel = parse_autodrive_bridge_packet(payload, max_range=self.max_range_m)
+        now = time.monotonic()
+        with self._state_lock:
+            rate_limited = (
+                self.last_payload is not None
+                and self._last_compute_ts > 0.0
+                and (now - self._last_compute_ts) < (1.0 / max(10.0, self.compute_hz))
+            )
+            cached_payload = dict(self.last_payload) if (rate_limited and self.last_payload is not None) else None
+
+        if rate_limited and cached_payload is not None:
+            tel = parse_autodrive_bridge_packet(payload, max_range=self.max_range_m, decode_sensors=False)
+            speed = float(tel["speed_mps"])
+            pos = tel["position"]
+            with self._state_lock:
+                self.last_telemetry = tel
+                self.total_frames += 1
+                self._fps_frames += 1
+                self.max_speed_seen = max(self.max_speed_seen, speed)
+                self.positions_seen.append((float(pos[0]), float(pos[1])))
+                if len(self.positions_seen) > 2000:
+                    self.positions_seen = self.positions_seen[-1000:]
+                if self.max_frames_limit is not None and self.total_frames >= self.max_frames_limit:
+                    self.running = False
+                    self._stop_event.set()
+            return cached_payload
+
+        tel = parse_autodrive_bridge_packet(payload, max_range=self.max_range_m, decode_sensors=True)
         frame = tel["frame"]
         ranges = tel["ranges"]
         speed = float(tel["speed_mps"])
-        now = time.monotonic()
+        angle_min = -math.radians(self.lidar_fov_deg) / 2.0
+        angle_max = math.radians(self.lidar_fov_deg) / 2.0
 
-        if (
-            self.last_payload is not None
-            and self._last_compute_ts > 0.0
-            and (now - self._last_compute_ts) < (1.0 / max(10.0, self.compute_hz))
-        ):
-            self.last_telemetry = tel
-            self.total_frames += 1
-            self._fps_frames += 1
-            self.max_speed_seen = max(self.max_speed_seen, speed)
+        if not is_valid_lidar_scan(ranges, angle_min=angle_min, angle_max=angle_max):
+            self.watchdog.check(now=now)
+            safe_ctrl = make_safe_stop_control("WATCHDOG SAFE STOP (INVALID/MISSING LIDAR)")
+            cmd_dict = build_unity_bridge_command(safe_ctrl, current_speed_mps=speed, reset=False)
             pos = tel["position"]
-            self.positions_seen.append((float(pos[0]), float(pos[1])))
-            if len(self.positions_seen) > 2000:
-                self.positions_seen = self.positions_seen[-1000:]
-            if self.max_frames_limit is not None and self.total_frames >= self.max_frames_limit:
-                self.running = False
-                self._stop_event.set()
-            return dict(self.last_payload)
+            with self._state_lock:
+                self.last_telemetry = tel
+                self.last_ctrl = safe_ctrl
+                self.last_payload = cmd_dict
+                self.last_send_ts = now
+                self.total_frames += 1
+                self._fps_frames += 1
+                self.max_speed_seen = max(self.max_speed_seen, speed)
+                self.positions_seen.append((float(pos[0]), float(pos[1])))
+                if len(self.positions_seen) > 2000:
+                    self.positions_seen = self.positions_seen[-1000:]
+                if self.max_frames_limit is not None and self.total_frames >= self.max_frames_limit:
+                    self.running = False
+                    self._stop_event.set()
+            return cmd_dict
 
-        if ranges is None:
-            ranges = np.full(1080, self.max_range_m, dtype=np.float32)
-
-        dt_eff = (now - self._last_compute_ts) if self._last_compute_ts > 0.0 else (1.0 / max(10.0, self.compute_hz))
-        dt_eff = max(0.005, min(0.15, dt_eff))
-        self._last_compute_ts = now
+        self.watchdog.record_valid_scan(now=now)
+        with self._state_lock:
+            self._last_lidar_ts = now
+            dt_eff = (now - self._last_compute_ts) if self._last_compute_ts > 0.0 else (1.0 / max(10.0, self.compute_hz))
+            dt_eff = max(0.005, min(0.15, dt_eff))
+            self._last_compute_ts = now
 
         yaw_rate_rad_s = tel.get("yaw_rate_rad_s")
+        lat_accel_mps2 = float(tel.get("lat_accel_mps2", 0.0) or 0.0)
         ctrl = self.brain.compute_lidar_camera_control(
             ranges=ranges,
-            angle_min=-math.radians(self.lidar_fov_deg) / 2.0,
-            angle_max=math.radians(self.lidar_fov_deg) / 2.0,
+            angle_min=angle_min,
+            angle_max=angle_max,
             current_speed_mps=speed,
             camera_frame_bgr=frame,
             dt=dt_eff,
             yaw_rate_rad_s=yaw_rate_rad_s,
         )
+        if abs(lat_accel_mps2) > 6.5 and not ctrl.in_recovery and not ctrl.emergency_brake:
+            ctrl.throttle_norm *= 0.80
+            ctrl.target_speed_mps *= 0.85
         cmd_dict = build_unity_bridge_command(ctrl, current_speed_mps=speed, reset=False)
 
         now = time.monotonic()
-        self.last_telemetry = tel
-        self.last_ctrl = ctrl
-        self.last_payload = cmd_dict
-        self.last_send_ts = now
-        self.total_frames += 1
-        self._fps_frames += 1
-        self.max_speed_seen = max(self.max_speed_seen, speed)
         pos = tel["position"]
-        self.positions_seen.append((float(pos[0]), float(pos[1])))
-        if len(self.positions_seen) > 2000:
-            self.positions_seen = self.positions_seen[-1000:]
+        should_log = False
+        fps_snapshot = 0.0
+        with self._state_lock:
+            self.last_telemetry = tel
+            self.last_ctrl = ctrl
+            self.last_payload = cmd_dict
+            self.last_send_ts = now
+            self.total_frames += 1
+            self._fps_frames += 1
+            self.max_speed_seen = max(self.max_speed_seen, speed)
+            self.positions_seen.append((float(pos[0]), float(pos[1])))
+            if len(self.positions_seen) > 2000:
+                self.positions_seen = self.positions_seen[-1000:]
+            elapsed = max(1e-6, now - self._fps_ts)
+            if elapsed >= 1.0:
+                self._fps = self._fps_frames / elapsed
+                self._fps_frames = 0
+                self._fps_ts = now
+            fps_snapshot = self._fps
+            if now - self._last_log_ts >= 1.0:
+                self._last_log_ts = now
+                should_log = True
+            if self.max_frames_limit is not None and self.total_frames >= self.max_frames_limit:
+                self.running = False
+                self._stop_event.set()
+
         _record_bridge_telemetry(
             self,
             now_monotonic=now,
@@ -754,6 +867,7 @@ class AutoDriveUnityBridgeServer:
             ctrl=ctrl,
             extra={
                 "yaw_rate_rad_s": yaw_rate_rad_s,
+                "lat_accel_mps2": lat_accel_mps2,
                 "throttle_norm": float(ctrl.throttle_norm),
                 "brake_norm": float(ctrl.brake_norm),
                 "lap_count": int(tel.get("lap_count", 0)),
@@ -761,16 +875,9 @@ class AutoDriveUnityBridgeServer:
             },
         )
 
-        elapsed = max(1e-6, now - self._fps_ts)
-        if elapsed >= 1.0:
-            self._fps = self._fps_frames / elapsed
-            self._fps_frames = 0
-            self._fps_ts = now
-
-        if now - self._last_log_ts >= 1.0:
-            self._last_log_ts = now
+        if should_log:
             print(
-                f"[AutoDRIVE-Bridge] {self._fps:.1f} Hz | Hiz: {speed:.2f} m/s | "
+                f"[AutoDRIVE-Bridge] {fps_snapshot:.1f} Hz | Hiz: {speed:.2f} m/s | "
                 f"Steer: {ctrl.steering_norm:+.3f} | Throttle: {cmd_dict['V1 Throttle']} | "
                 f"MinOn: {ctrl.min_front_dist_m:.2f}m | Tur: {tel['lap_count']} ({tel['lap_time']:.1f}s) | "
                 f"Carpisma: {tel['collisions']} | GPU: {self.brain.detector.last_infer_ms:.1f}ms | {ctrl.status_text}"
@@ -780,15 +887,43 @@ class AutoDriveUnityBridgeServer:
             with self._ui_lock:
                 self._pending_hud_sample = (frame, ctrl, speed, ranges)
 
-        if self.max_frames_limit is not None and self.total_frames >= self.max_frames_limit:
-            self.running = False
-            self._stop_event.set()
-
         return cmd_dict
+
+    def _watchdog_loop(self) -> None:
+        """20 Hz background watchdog emitting WebSocket safe-stop when LiDAR times out."""
+        while self.running and not self._stop_event.is_set():
+            time.sleep(0.05)
+            if not self.running or self._stop_event.is_set():
+                break
+            with self._state_lock:
+                clients = list(self._active_clients)
+                last_speed = float(self.last_telemetry["speed_mps"]) if isinstance(self.last_telemetry, dict) else 0.0
+            if not clients:
+                continue
+            now = time.monotonic()
+            was_tripped = self.watchdog.watchdog_tripped
+            if self.watchdog.check(now=now):
+                safe_ctrl = make_safe_stop_control()
+                cmd = build_unity_bridge_command(safe_ctrl, current_speed_mps=last_speed, reset=False)
+                with self._state_lock:
+                    self.last_ctrl = safe_ctrl
+                    self.last_payload = cmd
+                    self.last_send_ts = now
+                if not was_tripped:
+                    print("[AutoDRIVE-Bridge] WATCHDOG: LiDAR zaman asimi (>0.30s) -> Guvenli durus komutu gonderiliyor.")
+                out_pkt = ("42" + json.dumps(["Bridge", cmd], separators=(",", ":"))).encode("utf-8")
+                for c_sock, c_lock in clients:
+                    try:
+                        self._send_ws_frame(c_sock, c_lock, 0x1, out_pkt)
+                    except OSError:
+                        pass
 
     def _handle_client(self, conn: socket.socket, addr: Any) -> None:
         send_lock = threading.Lock()
-        self.connected_clients += 1
+        client_entry = (conn, send_lock)
+        registered = False
+        with self._state_lock:
+            self.connected_clients += 1
         try:
             req = self._recv_http_request(conn)
             if req is None:
@@ -865,6 +1000,11 @@ class AutoDriveUnityBridgeServer:
             if eio_ver <= 3:
                 self._send_ws_frame(conn, send_lock, 0x1, b"40")
 
+            self.watchdog.reset(now=time.monotonic())
+            with self._state_lock:
+                self._active_clients.append(client_entry)
+                registered = True
+
             while self.running and not self._stop_event.is_set():
                 msg = self._read_ws_message(conn, send_lock)
                 if msg is None:
@@ -910,6 +1050,11 @@ class AutoDriveUnityBridgeServer:
         except OSError:
             pass
         finally:
+            if registered:
+                with self._state_lock:
+                    self._active_clients = [c for c in self._active_clients if c[0] is not conn]
+            with self._state_lock:
+                self.connected_clients = max(0, self.connected_clients - 1)
             try:
                 conn.close()
             except OSError:
@@ -919,6 +1064,7 @@ class AutoDriveUnityBridgeServer:
         self.max_frames_limit = int(max_frames) if max_frames is not None else None
         self._stop_event.clear()
         self.running = True
+        self.watchdog.reset(now=time.monotonic())
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind((self.host, self.port))
@@ -936,12 +1082,17 @@ class AutoDriveUnityBridgeServer:
                 except OSError:
                     break
                 conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
                 th = threading.Thread(target=self._handle_client, args=(conn, addr), daemon=True)
-                self._client_threads.append(th)
+                with self._state_lock:
+                    self._client_threads = [t for t in self._client_threads if t.is_alive()]
+                    self._client_threads.append(th)
                 th.start()
 
         self._accept_thread = threading.Thread(target=_accept_loop, daemon=True)
         self._accept_thread.start()
+        self._watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
+        self._watchdog_thread.start()
         print(f"[AutoDRIVE-Bridge] WebSocket Sunucusu dinlemede -> ws://{self.host}:{self.port}/socket.io/")
 
         if self.launch_sim:
@@ -1034,6 +1185,13 @@ class AutoDriveUnityBridgeServer:
             self._server_sock = None
         if self._accept_thread is not None and self._accept_thread.is_alive():
             self._accept_thread.join(timeout=1.5)
+        if self._watchdog_thread is not None and self._watchdog_thread.is_alive():
+            self._watchdog_thread.join(timeout=1.0)
+        with self._state_lock:
+            threads = [t for t in self._client_threads if t.is_alive()]
+            self._client_threads = []
+        for th in threads:
+            th.join(timeout=0.5)
         self.hud.close()
         _close_bridge_telemetry(self)
         if getattr(self, "brain", None) is not None:
@@ -1068,11 +1226,13 @@ class AutoDriveDirectBridge:
         lidar_fov_deg: Optional[float] = None,
         cfg: Optional[Dict[str, Any]] = None,
         record_telemetry_path: Optional[str] = None,
+        race_phase: str = "qualification",
     ):
         self.cfg = cfg or load_config()
         self.host = host
         self.port = int(port)
         self.compute_hz = max(1.0, float(compute_hz))
+        self.race_phase = normalize_race_phase(race_phase)
         self.lidar_fov_deg = float(
             self.cfg.get("lidar", {}).get("fov_deg", 270.0)
             if lidar_fov_deg is None
@@ -1083,13 +1243,17 @@ class AutoDriveDirectBridge:
             model_path=model_path,
             cls_model_path=cls_model_path,
             v_max_mps=max_speed,
+            max_lidar_range_m=self.max_range_m,
             cfg=self.cfg,
         )
+        apply_race_phase_profile(self.brain, self.race_phase, max_speed=max_speed)
+        self.watchdog = DeadmanSafetyWatchdog(timeout_sec=SCAN_WATCHDOG_TIMEOUT_SEC)
         self.hud = OpenCVHUD(
             enabled=bool(show_hud),
             window_name="AutoDRIVE RoboRacer 4567 - 14 Sinif YOLO / BEV / LiDAR HUD",
         )
         self._telemetry_lock = threading.Lock()
+        self._send_lock = threading.Lock()
         self._telemetry_t0: Optional[float] = None
         self.telemetry_recorder: Optional[TelemetryRecorder] = (
             TelemetryRecorder(record_telemetry_path) if record_telemetry_path else None
@@ -1102,6 +1266,8 @@ class AutoDriveDirectBridge:
         self._speed = 0.0
         self._ips = {"x": 0.0, "y": 0.0, "yaw": 0.0}
         self._yaw_rate_rad_s: Optional[float] = None
+        self._lat_accel_mps2: float = 0.0
+        self._last_lidar_ts: Optional[float] = None
         self._sensor_seq = 0
         self._last_processed_seq = 0
         self._lidar_warned = False
@@ -1116,7 +1282,9 @@ class AutoDriveDirectBridge:
 
     def _on_connect(self):
         print(f"[AutoDRIVE] Socket.IO bağlantısı kuruldu -> {self.host}:{self.port}")
-        self.running = True
+        with self._lock:
+            self.running = True
+            self.watchdog.reset(now=time.monotonic())
 
     def _on_disconnect(self):
         print("[AutoDRIVE] Socket.IO bağlantısı kapandı; yeniden bağlanma bekleniyor.")
@@ -1126,9 +1294,12 @@ class AutoDriveDirectBridge:
             self._speed = 0.0
             self._ips = {"x": 0.0, "y": 0.0, "yaw": 0.0}
             self._yaw_rate_rad_s = None
+            self._lat_accel_mps2 = 0.0
+            self._last_lidar_ts = None
             self._sensor_seq = 0
             self._last_processed_seq = 0
             self._lidar_warned = False
+            self.watchdog.reset(now=time.monotonic())
 
     def _on_camera(self, data):
         frame = decode_base64_image(data)
@@ -1140,12 +1311,17 @@ class AutoDriveDirectBridge:
 
     def _on_lidar(self, data):
         ranges = parse_lidar_ranges(data, self.max_range_m)
-        if ranges is None:
+        angle_min = -math.radians(self.lidar_fov_deg) / 2.0
+        angle_max = math.radians(self.lidar_fov_deg) / 2.0
+        if ranges is None or not is_valid_lidar_scan(ranges, angle_min=angle_min, angle_max=angle_max):
             return
+        now = time.monotonic()
         with self._lock:
             self._ranges = ranges
+            self._last_lidar_ts = now
             self._sensor_seq += 1
             self._lidar_warned = False
+            self.watchdog.record_valid_scan(now=now)
 
     def _on_speed(self, data):
         with self._lock:
@@ -1157,51 +1333,88 @@ class AutoDriveDirectBridge:
 
     def _on_imu(self, data):
         yaw_rate = parse_imu_yaw_rate(data)
-        if yaw_rate is not None:
+        lat_accel = parse_imu_lat_accel(data)
+        if yaw_rate is not None or lat_accel is not None:
             with self._lock:
-                self._yaw_rate_rad_s = yaw_rate
+                if yaw_rate is not None:
+                    self._yaw_rate_rad_s = yaw_rate
+                if lat_accel is not None:
+                    self._lat_accel_mps2 = lat_accel
 
     def _process_latest(self):
         now = time.monotonic()
         if now - self._last_compute_ts < (1.0 / self.compute_hz):
             return
+        angle_min = -math.radians(self.lidar_fov_deg) / 2.0
+        angle_max = math.radians(self.lidar_fov_deg) / 2.0
         with self._lock:
             seq = self._sensor_seq
-            if seq == self._last_processed_seq:
-                return
             frame = self._frame
             ranges = self._ranges
             speed = self._speed
             ips = dict(self._ips)
             yaw_rate_rad_s = self._yaw_rate_rad_s
-        if frame is None and ranges is None:
-            return
-        lidar_missing = ranges is None
-        if lidar_missing:
-            ranges = np.full(1080, self.max_range_m, dtype=np.float32)
-            if not self._lidar_warned:
-                print("[AutoDRIVE] Uyarı: LiDAR verisi henüz gelmedi; temkinli düşük hız modu aktif.")
-                self._lidar_warned = True
+            lat_accel_mps2 = self._lat_accel_mps2
+            last_lidar_ts = self._last_lidar_ts
+            watchdog_tripped = self.watchdog.check(now=now)
 
+        lidar_invalid = ranges is None or not is_valid_lidar_scan(ranges, angle_min=angle_min, angle_max=angle_max)
+        if watchdog_tripped or (last_lidar_ts is not None and (now - last_lidar_ts) > self.watchdog.timeout_sec):
+            safe_ctrl = make_safe_stop_control("WATCHDOG SAFE STOP (LIDAR TIMEOUT)")
+            payload = build_command_payload(safe_ctrl)
+            self._send_commands(payload)
+            with self._lock:
+                self._last_compute_ts = now
+                self.last_ctrl = safe_ctrl
+                self.last_payload = payload
+            return
+
+        if seq == self._last_processed_seq:
+            return
+
+        if lidar_invalid:
+            if not self._lidar_warned:
+                print("[AutoDRIVE] Uyarı: Geçerli LiDAR verisi yok; sahte açık tarama yerine güvenli duruş uygulanıyor.")
+                self._lidar_warned = True
+            safe_ctrl = make_safe_stop_control("INVALID/MISSING LIDAR -> SAFE STOP")
+            payload = build_command_payload(safe_ctrl)
+            self._send_commands(payload)
+            with self._lock:
+                self._last_processed_seq = seq
+                self._last_compute_ts = now
+                self.last_ctrl = safe_ctrl
+                self.last_payload = payload
+            return
+
+        dt_eff = (now - self._last_compute_ts) if self._last_compute_ts > 0.0 else (1.0 / max(10.0, self.compute_hz))
+        dt_eff = max(0.005, min(0.15, dt_eff))
         self._last_processed_seq = seq
         self._last_compute_ts = now
         ctrl = self.brain.compute_lidar_camera_control(
             ranges=ranges,
-            angle_min=-math.radians(self.lidar_fov_deg) / 2.0,
-            angle_max=math.radians(self.lidar_fov_deg) / 2.0,
+            angle_min=angle_min,
+            angle_max=angle_max,
             current_speed_mps=speed,
             camera_frame_bgr=frame,
+            dt=dt_eff,
             yaw_rate_rad_s=yaw_rate_rad_s,
         )
-        if lidar_missing:
-            ctrl.throttle_norm = min(float(ctrl.throttle_norm), 0.25)
-            ctrl.target_speed_mps = min(float(ctrl.target_speed_mps), 1.5)
+        if abs(lat_accel_mps2) > 6.5 and not ctrl.in_recovery and not ctrl.emergency_brake:
+            ctrl.throttle_norm *= 0.80
+            ctrl.target_speed_mps *= 0.85
         payload = build_command_payload(ctrl)
         self._send_commands(payload)
-        self.last_ctrl = ctrl
-        self.last_payload = payload
-        self._frames += 1
-        self.total_frames += 1
+        with self._lock:
+            self.last_ctrl = ctrl
+            self.last_payload = payload
+            self._frames += 1
+            self.total_frames += 1
+            elapsed = max(1e-6, now - self._fps_ts)
+            if elapsed >= 1.0:
+                self._fps = self._frames / elapsed
+                self._frames = 0
+                self._fps_ts = now
+            fps_snapshot = self._fps
         _record_bridge_telemetry(
             self,
             now_monotonic=now,
@@ -1212,16 +1425,11 @@ class AutoDriveDirectBridge:
             ctrl=ctrl,
             extra={
                 "yaw_rate_rad_s": yaw_rate_rad_s,
+                "lat_accel_mps2": lat_accel_mps2,
                 "throttle_norm": float(ctrl.throttle_norm),
                 "brake_norm": float(ctrl.brake_norm),
             },
         )
-
-        elapsed = max(1e-6, now - self._fps_ts)
-        if elapsed >= 1.0:
-            self._fps = self._frames / elapsed
-            self._frames = 0
-            self._fps_ts = now
 
         if self.hud.enabled:
             if not self.hud.render(
@@ -1230,7 +1438,7 @@ class AutoDriveDirectBridge:
                 mode_name="AUTODRIVE SOCKET.IO 4567",
                 speed_mps=speed,
                 infer_ms=self.brain.detector.last_infer_ms,
-                fps=self._fps,
+                fps=fps_snapshot,
                 lidar_ranges=ranges,
                 bev_info=self.brain.last_bev_info,
                 lidar_fov_deg=self.lidar_fov_deg,
@@ -1238,15 +1446,16 @@ class AutoDriveDirectBridge:
                 self.stop()
 
     def _send_commands(self, payload: Dict[str, str]):
-        if self.sio is None or not getattr(self.sio, "connected", False):
-            return
-        try:
-            self.sio.emit("control_command", payload)
-            self.sio.emit("steering_command", payload[STEER_TOPIC])
-            self.sio.emit("throttle_command", payload[THROTTLE_TOPIC])
-            self.last_send_ts = time.monotonic()
-        except Exception as exc:
-            print(f"[AutoDRIVE] Komut gönderilemedi: {exc}")
+        with self._send_lock:
+            if self.sio is None or not getattr(self.sio, "connected", False):
+                return
+            try:
+                self.sio.emit("control_command", payload)
+                self.sio.emit("steering_command", payload[STEER_TOPIC])
+                self.sio.emit("throttle_command", payload[THROTTLE_TOPIC])
+                self.last_send_ts = time.monotonic()
+            except Exception as exc:
+                print(f"[AutoDRIVE] Komut gönderilemedi: {exc}")
 
     def connect(self, timeout_sec: float = 10.0, transports=None):
         if socketio is None:
@@ -1327,7 +1536,15 @@ def build_arg_parser(cfg: Optional[Dict[str, Any]] = None) -> argparse.ArgumentP
     parser.add_argument(
         "--classifier", default=cfg["models"]["classifier"], help="models/best_sign_cls.onnx"
     )
-    parser.add_argument("--max-speed", type=float, default=None)
+    max_speed_env = os.environ.get("MAX_SPEED_MPS")
+    max_speed_default = float(max_speed_env) if max_speed_env else None
+    parser.add_argument("--max-speed", type=float, default=max_speed_default)
+    parser.add_argument(
+        "--race-phase",
+        choices=list(VALID_RACE_PHASES),
+        default=os.environ.get("RACE_PHASE", "qualification"),
+        help="AutoDRIVE yarışma fazı: 'qualification' veya 'time_attack'",
+    )
     parser.add_argument("--compute-hz", type=float, default=30.0)
     parser.add_argument("--lidar-fov", type=float, default=None)
     parser.add_argument(
@@ -1344,6 +1561,7 @@ def main():
     cfg = load_config()
     parser = build_arg_parser(cfg)
     args = parser.parse_args()
+    race_phase = normalize_race_phase(args.race_phase)
 
     if args.mode == "server":
         server = AutoDriveUnityBridgeServer(
@@ -1360,8 +1578,9 @@ def main():
             no_graphics=args.no_graphics,
             variant=args.variant,
             record_telemetry_path=args.record_telemetry,
+            race_phase=race_phase,
         )
-        print(f"[AutoDRIVE-Bridge] {args.host}:{args.port} üzerinden Unity bağlantısı bekleniyor...")
+        print(f"[AutoDRIVE-Bridge] {args.host}:{args.port} üzerinden Unity bağlantısı bekleniyor (Faz: {race_phase})...")
         try:
             server.run(max_frames=args.max_frames)
         finally:
@@ -1378,6 +1597,7 @@ def main():
         compute_hz=args.compute_hz,
         lidar_fov_deg=args.lidar_fov,
         record_telemetry_path=args.record_telemetry,
+        race_phase=race_phase,
     )
     print(f"[AutoDRIVE] {args.host}:{args.port} bekleniyor...")
     try:

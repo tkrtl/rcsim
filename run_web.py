@@ -20,11 +20,14 @@ if (
 
 import argparse
 import base64
+import binascii
 import http.server
-import io
 import json
+import logging
 import posixpath
+import signal
 import socketserver
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -37,17 +40,24 @@ import numpy as np
 from config import configure_windows_console_utf8, load_config
 from fusion_and_controller import YOLOInferenceEngine, get_gpu_telemetry
 
+LOGGER = logging.getLogger(__name__)
 CFG = load_config()
 PORT = int(CFG.get("server", {}).get("web_port", 8080))
 DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 DATASET_DIR = os.path.join(DIRECTORY, "dataset")
+MAX_BODY_BYTES = 4 * 1024 * 1024
+LOCAL_CSRF_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 # Global GPU YOLO11n Motoru (Başlangıçta RTX 4060 CUDA üzerine yüklenir)
 YOLO_ENGINE = None
 YOLO_LOCK = threading.Lock()
-GPU_CACHE = {"ts": 0.0, "data": get_gpu_telemetry()}
+GPU_CACHE_LOCK = threading.Lock()
+GPU_CACHE = {"ts": 0.0, "data": None}
 FRAME_COUNTER_LOCK = threading.Lock()
 FRAME_COUNTER = 0
+DATASET_COUNT_LOCK = threading.Lock()
+DATASET_COUNT = None
+DATASET_COUNT_DIR = None
 
 CANONICAL_14_CLASSES = (
     "path: ./dataset\n"
@@ -174,11 +184,50 @@ def get_competition_profiles_payload():
 
 
 def get_cached_gpu_telemetry():
-    now = time.time()
-    if now - GPU_CACHE["ts"] > 1.0:
-        GPU_CACHE["data"] = get_gpu_telemetry()
-        GPU_CACHE["ts"] = now
-    return GPU_CACHE["data"]
+    now = time.monotonic()
+    with GPU_CACHE_LOCK:
+        if GPU_CACHE["data"] is not None and (now - GPU_CACHE["ts"]) <= 1.0:
+            return dict(GPU_CACHE["data"])
+    data = get_gpu_telemetry()
+    with GPU_CACHE_LOCK:
+        GPU_CACHE["data"] = data
+        GPU_CACHE["ts"] = time.monotonic()
+        return dict(data)
+
+
+def _get_dataset_count() -> int:
+    global DATASET_COUNT, DATASET_COUNT_DIR
+    with DATASET_COUNT_LOCK:
+        if DATASET_COUNT is None or DATASET_COUNT_DIR != DATASET_DIR:
+            img_dir = os.path.join(DATASET_DIR, "images", "train")
+            if os.path.isdir(img_dir):
+                DATASET_COUNT = sum(1 for f in os.listdir(img_dir) if f.endswith(".jpg"))
+            else:
+                DATASET_COUNT = 0
+            DATASET_COUNT_DIR = DATASET_DIR
+        return DATASET_COUNT
+
+
+def _increment_dataset_count() -> int:
+    global DATASET_COUNT, DATASET_COUNT_DIR
+    with DATASET_COUNT_LOCK:
+        if DATASET_COUNT is None or DATASET_COUNT_DIR != DATASET_DIR:
+            img_dir = os.path.join(DATASET_DIR, "images", "train")
+            if os.path.isdir(img_dir):
+                DATASET_COUNT = sum(1 for f in os.listdir(img_dir) if f.endswith(".jpg"))
+            else:
+                DATASET_COUNT = 0
+            DATASET_COUNT_DIR = DATASET_DIR
+        else:
+            DATASET_COUNT += 1
+        return DATASET_COUNT
+
+
+def _reset_dataset_count() -> None:
+    global DATASET_COUNT, DATASET_COUNT_DIR
+    with DATASET_COUNT_LOCK:
+        DATASET_COUNT = 0
+        DATASET_COUNT_DIR = DATASET_DIR
 
 
 def ensure_dataset_structure():
@@ -195,7 +244,7 @@ def _is_safe_allowed_static_path(request_path: str) -> bool:
     raw_path = urllib.parse.urlsplit(request_path).path
     decoded = urllib.parse.unquote(raw_path)
 
-    if "\\" in raw_path or "\\" in decoded:
+    if "\\" in raw_path or "\\" in decoded or "\x00" in decoded:
         return False
     if ".." in raw_path.split("/") or ".." in decoded.split("/"):
         return False
@@ -219,14 +268,67 @@ def _is_safe_allowed_static_path(request_path: str) -> bool:
     if last_low.endswith(BLOCKED_EXTENSIONS):
         return False
 
-    if norm_path == "/web":
+    if not (norm_path == "/web" or norm_path.startswith(ALLOWED_STATIC_PREFIXES)):
+        return False
+
+    base_real = os.path.realpath(DIRECTORY)
+    target_real = os.path.realpath(os.path.join(base_real, *segments))
+    allowed_roots = [os.path.realpath(os.path.join(base_real, p.strip("/"))) for p in ALLOWED_STATIC_PREFIXES]
+    try:
+        if os.path.commonpath([base_real, target_real]) != base_real:
+            return False
+        if not any(os.path.commonpath([root, target_real]) == root for root in allowed_roots):
+            return False
+    except ValueError:
+        return False
+    return True
+
+
+def _extract_hostname(url_or_host: str, is_host_header: bool = False) -> str:
+    val = (url_or_host or "").strip()
+    if not val:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(f"http://{val}" if is_host_header else val)
+        return (parsed.hostname or "").strip().lower()
+    except ValueError:
+        return ""
+
+
+def _parse_bool_flag(raw_val, default: bool = True) -> bool:
+    if raw_val is None:
+        return default
+    if isinstance(raw_val, bool):
+        return raw_val
+    low = str(raw_val).strip().lower()
+    if low in ("1", "true", "yes", "on"):
         return True
-    return norm_path.startswith(ALLOWED_STATIC_PREFIXES)
+    if low in ("0", "false", "no", "off"):
+        return False
+    return default
 
 
 class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=DIRECTORY, **kwargs)
+
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+    def finish(self):
+        try:
+            super().finish()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def list_directory(self, path):
+        self.send_error(403, "Directory listing forbidden")
+        return None
 
     def log_message(self, format, *args):
         # Yüksek frekanslı GPU çıkarım isteklerinde terminali kirletmemek için filtrele
@@ -234,110 +336,220 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             return
         super().log_message(format, *args)
 
+    def _is_local_csrf_valid(self) -> bool:
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch_site == "cross-site":
+            return False
+
+        host_hdr = self.headers.get("Host")
+        if host_hdr is not None:
+            host_name = _extract_hostname(host_hdr, is_host_header=True)
+            if host_name not in LOCAL_CSRF_HOSTS:
+                return False
+
+        origin_hdr = self.headers.get("Origin")
+        if origin_hdr is not None:
+            if origin_hdr.strip().lower() == "null":
+                return False
+            origin_host = _extract_hostname(origin_hdr, is_host_header=False)
+            if origin_host not in LOCAL_CSRF_HOSTS:
+                return False
+
+        referer_hdr = self.headers.get("Referer")
+        if origin_hdr is None and referer_hdr is not None:
+            ref_host = _extract_hostname(referer_hdr, is_host_header=False)
+            if ref_host not in LOCAL_CSRF_HOSTS:
+                return False
+
+        return True
+
+    def _read_request_body(self):
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            return b"", None, None
+        try:
+            length = int(raw_len.strip())
+        except (TypeError, ValueError):
+            return None, 400, "Invalid Content-Length"
+        if length < 0:
+            return None, 400, "Negative Content-Length"
+        if length > MAX_BODY_BYTES:
+            self.close_connection = True
+            return None, 413, f"Payload too large (max {MAX_BODY_BYTES} bytes)"
+        if length == 0:
+            return b"", None, None
+        chunks = []
+        remaining = length
+        while remaining > 0:
+            chunk = self.rfile.read(remaining)
+            if not chunk:
+                return None, 400, "Incomplete request body"
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks), None, None
+
     def do_GET(self):
-        req_path = urllib.parse.urlsplit(self.path).path
+        try:
+            req_path = urllib.parse.urlsplit(self.path).path
 
-        if req_path in ("/", ""):
-            self.send_response(302)
-            self.send_header("Location", "/web/")
-            self.end_headers()
-            return
+            if req_path in ("/", ""):
+                self.send_response(302)
+                self.send_header("Location", "/web/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
 
-        if req_path == "/api/gpu_status":
-            gpu_info = get_cached_gpu_telemetry()
-            self._send_json({
-                "ok": True,
-                "provider": getattr(YOLO_ENGINE, "active_provider", "CPUExecutionProvider"),
-                "device": getattr(YOLO_ENGINE, "device_label", "CPU"),
-                "infer_ms": getattr(YOLO_ENGINE, "last_infer_ms", 0.0),
-                "gpu": gpu_info,
-            })
-            return
+            if req_path == "/api/gpu_status":
+                gpu_info = get_cached_gpu_telemetry()
+                self._send_json({
+                    "ok": True,
+                    "provider": getattr(YOLO_ENGINE, "active_provider", "CPUExecutionProvider"),
+                    "device": getattr(YOLO_ENGINE, "device_label", "CPU"),
+                    "infer_ms": getattr(YOLO_ENGINE, "last_infer_ms", 0.0),
+                    "gpu": gpu_info,
+                })
+                return
 
-        if req_path == "/api/competition_profiles":
-            self._send_json(get_competition_profiles_payload())
-            return
+            if req_path == "/api/competition_profiles":
+                self._send_json(get_competition_profiles_payload())
+                return
 
-        if req_path == "/api/dataset_stats":
-            ensure_dataset_structure()
-            img_dir = os.path.join(DATASET_DIR, "images", "train")
-            count = len([f for f in os.listdir(img_dir) if f.endswith(".jpg")])
-            self._send_json({"ok": True, "count": count, "path": DATASET_DIR})
-            return
+            if req_path == "/api/dataset_stats":
+                ensure_dataset_structure()
+                count = _get_dataset_count()
+                self._send_json({"ok": True, "count": count, "path": DATASET_DIR})
+                return
 
-        if req_path == "/api/download_dataset":
-            ensure_dataset_structure()
-            mem_zip = io.BytesIO()
-            with zipfile.ZipFile(mem_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-                for root, _, files in os.walk(DATASET_DIR):
-                    for file in files:
-                        full_p = os.path.join(root, file)
-                        rel_p = os.path.relpath(full_p, DIRECTORY)
-                        zf.write(full_p, rel_p)
-            data = mem_zip.getvalue()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/zip")
-            self.send_header("Content-Disposition", 'attachment; filename="yolo11_rc_dataset.zip"')
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-            return
+            if req_path == "/api/download_dataset":
+                ensure_dataset_structure()
+                with tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024) as spool:
+                    with zipfile.ZipFile(spool, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                        for root, _, files in os.walk(DATASET_DIR):
+                            for file in files:
+                                full_p = os.path.join(root, file)
+                                rel_p = os.path.relpath(full_p, DIRECTORY)
+                                zf.write(full_p, rel_p)
+                    spool.seek(0, os.SEEK_END)
+                    total_size = spool.tell()
+                    spool.seek(0)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Disposition", 'attachment; filename="yolo11_rc_dataset.zip"')
+                    self.send_header("Content-Length", str(total_size))
+                    self.end_headers()
+                    while True:
+                        chunk = spool.read(65536)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                return
 
-        if req_path.startswith("/api/"):
-            self._send_json({"ok": False, "error": "API endpoint not found"}, status=404)
-            return
+            if req_path.startswith("/api/"):
+                self._send_json({"ok": False, "error": "API endpoint not found"}, status=404)
+                return
 
-        if not _is_safe_allowed_static_path(self.path):
-            self.send_error(403, "Forbidden")
-            return
+            if not _is_safe_allowed_static_path(self.path):
+                self.send_error(403, "Forbidden")
+                return
 
-        super().do_GET()
+            super().do_GET()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        except Exception:
+            LOGGER.exception("Unhandled error in GET %s", self.path)
+            self._send_json({"ok": False, "error": "Internal server error"}, status=500)
 
     def do_POST(self):
-        req_path = urllib.parse.urlsplit(self.path).path
+        try:
+            parsed_url = urllib.parse.urlsplit(self.path)
+            req_path = parsed_url.path
 
-        if req_path == "/api/gpu_yolo_infer":
-            try:
-                length = int(self.headers.get("Content-Length", 0))
-                raw = self.rfile.read(length)
-                payload = json.loads(raw.decode("utf-8"))
-
-                img_b64 = payload.get("image", "")
-                if "," in img_b64:
-                    img_b64 = img_b64.split(",", 1)[1]
-                img_bytes = base64.b64decode(img_b64)
-                np_arr = np.frombuffer(img_bytes, dtype=np.uint8)
-                frame_bgr = cv2.imdecode(np_arr, cv2.IMREAD_COLOR) if np_arr.size > 0 else None
-                if frame_bgr is None:
-                    self._send_json({"ok": False, "error": "Invalid image payload"}, status=400)
+            if req_path == "/api/gpu_yolo_infer":
+                raw, err_status, err_msg = self._read_request_body()
+                if err_status is not None:
+                    self._send_json({"ok": False, "error": err_msg}, status=err_status)
                     return
 
-                gt_raw = payload.get("gt_boxes", [])
-                if not isinstance(gt_raw, list):
-                    gt_raw = []
+                ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                qs = urllib.parse.parse_qs(parsed_url.query)
                 gt_boxes = []
-                for g in gt_raw:
-                    if not isinstance(g, dict):
-                        continue
+
+                if ctype == "image/jpeg":
+                    np_arr = np.frombuffer(raw, dtype=np.uint8)
+                    frame_bgr = cv2.imdecode(np_arr, cv2.IMREAD_COLOR) if np_arr.size > 0 else None
+                    if frame_bgr is None:
+                        self._send_json({"ok": False, "error": "Invalid JPEG image payload"}, status=400)
+                        return
+                    x_pure = self.headers.get("X-Pure-Onnx")
+                    q_pure = qs.get("pure_onnx", [None])[0]
+                    pure_onnx = _parse_bool_flag(x_pure if x_pure is not None else q_pure, default=True)
+                    gt_arg = None
+                else:
                     try:
-                        gt_boxes.append((
-                            int(round(float(g.get("x1", 0)))),
-                            int(round(float(g.get("y1", 0)))),
-                            int(round(float(g.get("x2", 0)))),
-                            int(round(float(g.get("y2", 0)))),
-                            int(g.get("cls", 0)),
-                            int(g.get("id", 0)),
-                            float(g.get("dist", 5.0)),
-                        ))
-                    except (TypeError, ValueError):
-                        continue
+                        payload = json.loads(raw.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        self._send_json({"ok": False, "error": "Invalid JSON payload"}, status=400)
+                        return
+                    if not isinstance(payload, dict):
+                        self._send_json({"ok": False, "error": "JSON payload must be an object"}, status=400)
+                        return
 
-                pure_onnx_raw = payload.get("pure_onnx", None)
-                pure_onnx = (len(gt_boxes) == 0) if pure_onnx_raw is None else bool(pure_onnx_raw)
-                gt_arg = None if (pure_onnx or not gt_boxes) else gt_boxes
+                    img_b64 = payload.get("image", "")
+                    if not isinstance(img_b64, str) or not img_b64:
+                        self._send_json({"ok": False, "error": "Invalid image payload"}, status=400)
+                        return
+                    if "," in img_b64:
+                        img_b64 = img_b64.split(",", 1)[1]
+                    try:
+                        img_bytes = base64.b64decode(img_b64, validate=True)
+                    except (binascii.Error, ValueError):
+                        self._send_json({"ok": False, "error": "Invalid base64 image payload"}, status=400)
+                        return
+                    np_arr = np.frombuffer(img_bytes, dtype=np.uint8)
+                    frame_bgr = cv2.imdecode(np_arr, cv2.IMREAD_COLOR) if np_arr.size > 0 else None
+                    if frame_bgr is None:
+                        self._send_json({"ok": False, "error": "Invalid image payload"}, status=400)
+                        return
 
-                with YOLO_LOCK:
+                    gt_raw = payload.get("gt_boxes", [])
+                    if not isinstance(gt_raw, list):
+                        gt_raw = []
+                    for g in gt_raw:
+                        if not isinstance(g, dict):
+                            continue
+                        try:
+                            gt_boxes.append((
+                                int(round(float(g.get("x1", 0)))),
+                                int(round(float(g.get("y1", 0)))),
+                                int(round(float(g.get("x2", 0)))),
+                                int(round(float(g.get("y2", 0)))),
+                                int(g.get("cls", 0)),
+                                int(g.get("id", 0)),
+                                float(g.get("dist", 5.0)),
+                            ))
+                        except (TypeError, ValueError):
+                            continue
+
+                    pure_onnx_raw = payload.get("pure_onnx", None)
+                    pure_onnx = (len(gt_boxes) == 0) if pure_onnx_raw is None else bool(pure_onnx_raw)
+                    gt_arg = None if (pure_onnx or not gt_boxes) else gt_boxes
+
+                if not YOLO_LOCK.acquire(blocking=False):
+                    self._send_json({
+                        "ok": True,
+                        "skipped": True,
+                        "provider": getattr(YOLO_ENGINE, "active_provider", "CPUExecutionProvider"),
+                        "device": getattr(YOLO_ENGINE, "device_label", "CPU"),
+                        "infer_ms": getattr(YOLO_ENGINE, "last_infer_ms", 0.0),
+                        "pure_onnx": pure_onnx,
+                        "detections": [],
+                    })
+                    return
+
+                try:
                     dets = YOLO_ENGINE.detect(frame_bgr, ground_truth_boxes=gt_arg) if YOLO_ENGINE else []
+                finally:
+                    YOLO_LOCK.release()
 
                 gpu_info = get_cached_gpu_telemetry()
                 self._send_json({
@@ -359,24 +571,49 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         for d in dets
                     ],
                 })
-            except Exception as e:
-                self._send_json({"ok": False, "error": str(e)}, status=500)
-            return
+                return
 
-        if req_path == "/api/save_yolo_frame":
-            try:
+            if req_path == "/api/save_yolo_frame":
+                if not self._is_local_csrf_valid():
+                    self._send_json({"ok": False, "error": "Forbidden cross-origin request"}, status=403)
+                    return
+
                 global FRAME_COUNTER
-                ensure_dataset_structure()
-                length = int(self.headers.get("Content-Length", 0))
-                raw = self.rfile.read(length)
-                payload = json.loads(raw.decode("utf-8"))
+                raw, err_status, err_msg = self._read_request_body()
+                if err_status is not None:
+                    self._send_json({"ok": False, "error": err_msg}, status=err_status)
+                    return
+
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    self._send_json({"ok": False, "error": "Invalid JSON payload"}, status=400)
+                    return
+                if not isinstance(payload, dict):
+                    self._send_json({"ok": False, "error": "JSON payload must be an object"}, status=400)
+                    return
 
                 img_b64 = payload.get("image_base64") or payload.get("image") or ""
+                if not isinstance(img_b64, str) or not img_b64:
+                    self._send_json({"ok": False, "error": "Invalid image payload"}, status=400)
+                    return
                 if "," in img_b64:
                     img_b64 = img_b64.split(",", 1)[1]
-                img_bytes = base64.b64decode(img_b64)
-                yolo_lines = list(payload.get("yolo_lines", []))
-                if not yolo_lines and "boxes" in payload:
+                try:
+                    img_bytes = base64.b64decode(img_b64, validate=True)
+                except (binascii.Error, ValueError):
+                    self._send_json({"ok": False, "error": "Invalid base64 image payload"}, status=400)
+                    return
+
+                np_arr = np.frombuffer(img_bytes, dtype=np.uint8)
+                decoded = cv2.imdecode(np_arr, cv2.IMREAD_COLOR) if np_arr.size > 0 else None
+                if decoded is None:
+                    self._send_json({"ok": False, "error": "Invalid JPEG image payload"}, status=400)
+                    return
+
+                ensure_dataset_structure()
+                yolo_lines = list(payload.get("yolo_lines", [])) if isinstance(payload.get("yolo_lines"), list) else []
+                if not yolo_lines and isinstance(payload.get("boxes"), list):
                     for b in payload.get("boxes", []):
                         if not isinstance(b, dict):
                             continue
@@ -399,36 +636,47 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 with open(img_path, "wb") as f_img:
                     f_img.write(img_bytes)
                 with open(lbl_path, "w", encoding="utf-8") as f_lbl:
-                    f_lbl.write("\n".join(yolo_lines) + ("\n" if yolo_lines else ""))
+                    f_lbl.write("\n".join(str(line) for line in yolo_lines) + ("\n" if yolo_lines else ""))
 
-                img_dir = os.path.join(DATASET_DIR, "images", "train")
-                count = len([f for f in os.listdir(img_dir) if f.endswith(".jpg")])
+                count = _increment_dataset_count()
                 self._send_json({"ok": True, "count": count, "total_frames": count, "saved": stamp})
-            except Exception as e:
-                self._send_json({"ok": False, "error": str(e)}, status=500)
-            return
+                return
 
-        if req_path == "/api/clear_dataset":
-            try:
+            if req_path == "/api/clear_dataset":
+                if not self._is_local_csrf_valid():
+                    self._send_json({"ok": False, "error": "Forbidden cross-origin request"}, status=403)
+                    return
+                _, err_status, err_msg = self._read_request_body()
+                if err_status is not None:
+                    self._send_json({"ok": False, "error": err_msg}, status=err_status)
+                    return
                 ensure_dataset_structure()
-                for sub in [("images", "train"), ("labels", "train")]:
-                    d = os.path.join(DATASET_DIR, *sub)
-                    for f in os.listdir(d):
-                        os.remove(os.path.join(d, f))
+                with DATASET_COUNT_LOCK:
+                    for sub in [("images", "train"), ("labels", "train")]:
+                        d = os.path.join(DATASET_DIR, *sub)
+                        for f in os.listdir(d):
+                            os.remove(os.path.join(d, f))
+                _reset_dataset_count()
                 self._send_json({"ok": True, "count": 0})
-            except Exception as e:
-                self._send_json({"ok": False, "error": str(e)}, status=500)
-            return
+                return
 
-        self.send_error(404, "Endpoint not found")
+            self.send_error(404, "Endpoint not found")
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        except Exception:
+            LOGGER.exception("Unhandled error in POST %s", self.path)
+            self._send_json({"ok": False, "error": "Internal server error"}, status=500)
 
     def _send_json(self, obj, status=200):
         body = json.dumps(obj).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
 
 
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
@@ -451,48 +699,66 @@ def main(argv=None) -> int:
     model_path = os.path.join(DIRECTORY, CFG["models"]["detector"])
     cls_model_path = os.path.join(DIRECTORY, CFG["models"]["classifier"])
     YOLO_ENGINE = YOLOInferenceEngine(model_path=model_path, cls_model_path=cls_model_path, cfg=CFG)
-    gpu_info = get_gpu_telemetry()
+    gpu_info = get_cached_gpu_telemetry()
 
     start_port = int(args.port)
     handler = CustomHTTPRequestHandler
 
     # Port meşgulse alternatif bir port bul (127.0.0.1 güvenli bağlamı)
+    httpd = None
+    bound_port = None
     for p in range(start_port, start_port + 20):
         try:
-            with ThreadedHTTPServer(("127.0.0.1", p), handler) as httpd:
-                url = f"http://127.0.0.1:{p}/web/"
-                print("=" * 68)
-                print(" [WEB] 1:10 OTONOM RC ÜÇ BOYUTLU THREE.JS + RTX GPU TEST ORTAMI")
-                print("=" * 68)
-                print(f" [+] Yerel Sunucu Aktif          : {url}")
-                print(f" [+] Aktif YOLO11n Çıkarım Cihazı: {YOLO_ENGINE.device_label}")
-                print(f" [+] ONNX Runtime Sağlayıcısı    : {YOLO_ENGINE.active_provider} ({YOLO_ENGINE.last_infer_ms} ms)")
-                print(f" [+] GPU VRAM & Sıcaklık         : {gpu_info['vram_used_mb']} / {gpu_info['vram_total_mb']} MiB | {gpu_info['temp_c']}°C")
-                print(" [*] Web Serial API (ESP32 USB)  : AKTİF")
-                print("=" * 68)
-                print(" Çıkmak için CTRL+C tuşlarına basın.\n")
-
-                if not args.no_browser:
-                    try:
-                        webbrowser.open(url)
-                    except Exception:
-                        pass
-
-                try:
-                    httpd.serve_forever()
-                except KeyboardInterrupt:
-                    print("\n[WEB] Sunucu kapatılıyor...")
-                    httpd.shutdown()
-                    httpd.server_close()
-                return 0
+            httpd = ThreadedHTTPServer(("127.0.0.1", p), handler)
+            bound_port = p
+            break
         except OSError:
             continue
 
-    print(
-        f"[WEB] HATA: 127.0.0.1 üzerinde {start_port}..{start_port + 19} aralığındaki hiçbir port açılamadı.",
-        file=sys.stderr,
-    )
-    return 1
+    if httpd is None or bound_port is None:
+        print(
+            f"[WEB] HATA: 127.0.0.1 üzerinde {start_port}..{start_port + 19} aralığındaki hiçbir port açılamadı.",
+            file=sys.stderr,
+        )
+        return 1
+
+    prev_sigterm = None
+    is_main_thread = threading.current_thread() is threading.main_thread()
+    if is_main_thread and hasattr(signal, "SIGTERM"):
+        def _handle_sigterm(_signum, _frame):
+            threading.Thread(target=httpd.shutdown, daemon=True).start()
+        prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+
+    try:
+        url = f"http://127.0.0.1:{bound_port}/web/"
+        print("=" * 68)
+        print(" [WEB] 1:10 OTONOM RC ÜÇ BOYUTLU THREE.JS + RTX GPU TEST ORTAMI")
+        print("=" * 68)
+        print(f" [+] Yerel Sunucu Aktif          : {url}")
+        print(f" [+] Aktif YOLO11n Çıkarım Cihazı: {YOLO_ENGINE.device_label}")
+        print(f" [+] ONNX Runtime Sağlayıcısı    : {YOLO_ENGINE.active_provider} ({YOLO_ENGINE.last_infer_ms} ms)")
+        print(f" [+] GPU VRAM & Sıcaklık         : {gpu_info['vram_used_mb']} / {gpu_info['vram_total_mb']} MiB | {gpu_info['temp_c']}°C")
+        print(" [*] Web Serial API (ESP32 USB)  : AKTİF")
+        print("=" * 68)
+        print(" Çıkmak için CTRL+C tuşlarına basın.\n")
+
+        if not args.no_browser:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                pass
+
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print("\n[WEB] Sunucu kapatılıyor...")
+            httpd.shutdown()
+    finally:
+        if is_main_thread and prev_sigterm is not None and hasattr(signal, "SIGTERM"):
+            signal.signal(signal.SIGTERM, prev_sigterm)
+        httpd.server_close()
+
+    return 0
 
 
 if __name__ == "__main__":

@@ -108,11 +108,17 @@ if [ "${USE_SIM_TIME}" = "true" ] || [ "${USE_SIM_TIME}" = "1" ]; then
     SIM_TIME_FLAG="--use-sim-time"
 fi
 
-# Python Yorumlayıcı Seçimi (Yerel GPU ai_env varsa öncelik ver, yoksa konteyner python3)
-if [ -x "/home/taha/ai_env/bin/python" ]; then
-    PYTHON_BIN="/home/taha/ai_env/bin/python"
+# Python Yorumlayıcı Seçimi (Aktif sanal ortam varsa öncelik ver, yoksa sistem python3)
+if [ -n "${VIRTUAL_ENV:-}" ] && [ -x "${VIRTUAL_ENV}/bin/python" ]; then
+    PYTHON_BIN="${VIRTUAL_ENV}/bin/python"
 else
-    PYTHON_BIN="python3"
+    PYTHON_BIN="$(command -v python3 || echo python3)"
+fi
+
+# NVIDIA pip CUDA 12 kütüphane yollarını dinamik olarak keşfet
+NVIDIA_LIBS="$("${PYTHON_BIN}" -c "import glob, os, site; dirs=[]; [dirs.extend(glob.glob(os.path.join(p, 'nvidia', '*', 'lib'))) for p in (site.getsitepackages() if hasattr(site, 'getsitepackages') else [])]; print(':'.join(d for d in sorted(set(dirs)) if os.path.isdir(d)))" 2>/dev/null || true)"
+if [ -n "${NVIDIA_LIBS}" ]; then
+    export LD_LIBRARY_PATH="${NVIDIA_LIBS}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 fi
 
 echo "======================================================================"
@@ -136,6 +142,7 @@ if [ "${RACE_MODE}" = "donkey" ] || [ "${RACE_MODE}" = "donkeycar" ]; then
         --scene "${DONKEY_SCENE_NAME:-roboracingleague_1}" \
         --model "${YOLO_MODEL_PATH}" \
         --classifier "${YOLO_CLS_MODEL_PATH}" \
+        --max-speed "${MAX_SPEED_MPS}" \
         ${SELF_TEST_FLAG} "${EXTRA_ARGS[@]}"
 else
     exec "${PYTHON_BIN}" "${SCRIPT_DIR}/ros2_online_race_node.py" \

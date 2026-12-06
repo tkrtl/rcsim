@@ -31,7 +31,7 @@ import math
 import time
 import inspect
 import argparse
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import numpy as np
 import cv2
@@ -39,6 +39,7 @@ import cv2
 from config import configure_windows_console_utf8, load_config, resolve_path
 from core_racing_brain import CoreRacingBrain, ControlOutput, LiveRaceSpectatorViewer, VisualDetection, TARGET_CLASSES
 from perception_tracker import LidarRivalTracker
+from telemetry_recorder import TelemetryRecorder
 
 SCAN_WATCHDOG_TIMEOUT_SEC = 0.30
 VALID_RACE_PHASES = ("qualification", "time_attack")
@@ -189,6 +190,53 @@ def is_valid_lidar_scan(
     return True
 
 
+def map_autodrive_throttle(ctrl: ControlOutput, current_speed_mps: float = 0.0) -> float:
+    """Map ControlOutput throttle/brake into signed AutoDRIVE throttle command [-1.0, +1.0]."""
+    throttle = float(np.clip(ctrl.throttle_norm, -1.0, 1.0))
+    brake = float(np.clip(getattr(ctrl, "brake_norm", 0.0), 0.0, 1.0))
+    speed = float(current_speed_mps)
+    emergency = bool(getattr(ctrl, "emergency_brake", False))
+    if throttle <= 0.0 and speed > 0.25 and (emergency or brake > 0.15):
+        return -float(min(0.85, max(brake, 0.35 if emergency else brake)))
+    return throttle
+
+
+def _segments_intersect(
+    p1: Tuple[float, float],
+    p2: Tuple[float, float],
+    q1: Tuple[float, float],
+    q2: Tuple[float, float],
+) -> bool:
+    """Return True if closed 2D line segments p1-p2 and q1-q2 intersect."""
+    def _orient(a: Tuple[float, float], b: Tuple[float, float], c: Tuple[float, float]) -> float:
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    def _on_seg(a: Tuple[float, float], b: Tuple[float, float], c: Tuple[float, float]) -> bool:
+        return (
+            min(a[0], b[0]) - 1e-9 <= c[0] <= max(a[0], b[0]) + 1e-9
+            and min(a[1], b[1]) - 1e-9 <= c[1] <= max(a[1], b[1]) + 1e-9
+        )
+
+    o1 = _orient(p1, p2, q1)
+    o2 = _orient(p1, p2, q2)
+    o3 = _orient(q1, q2, p1)
+    o4 = _orient(q1, q2, p2)
+
+    if ((o1 > 1e-9 and o2 < -1e-9) or (o1 < -1e-9 and o2 > 1e-9)) and (
+        (o3 > 1e-9 and o4 < -1e-9) or (o3 < -1e-9 and o4 > 1e-9)
+    ):
+        return True
+    if abs(o1) <= 1e-9 and _on_seg(p1, p2, q1):
+        return True
+    if abs(o2) <= 1e-9 and _on_seg(p1, p2, q2):
+        return True
+    if abs(o3) <= 1e-9 and _on_seg(q1, q2, p1):
+        return True
+    if abs(o4) <= 1e-9 and _on_seg(q1, q2, p2):
+        return True
+    return False
+
+
 def make_safe_stop_control(
     status_text: str = "WATCHDOG SAFE STOP (LIDAR TIMEOUT)",
 ) -> ControlOutput:
@@ -234,16 +282,27 @@ class DeadmanSafetyWatchdog:
         self,
         timeout_sec: float = SCAN_WATCHDOG_TIMEOUT_SEC,
         now: Optional[float] = None,
+        clock_fn: Optional[Callable[[], float]] = None,
     ):
         self.timeout_sec: float = float(timeout_sec)
-        init_now = time.monotonic() if now is None else float(now)
+        self.clock_fn: Optional[Callable[[], float]] = clock_fn if callable(clock_fn) else None
+        init_now = self._now(now)
         self._created_monotonic: float = init_now
         self._last_scan_monotonic: Optional[float] = None
         self.watchdog_tripped: bool = False
 
+    def _now(self, now: Optional[float] = None) -> float:
+        if now is not None:
+            return float(now)
+        if self.clock_fn is not None:
+            val = float(self.clock_fn())
+            if math.isfinite(val) and val > 0.0:
+                return val
+        return float(time.monotonic())
+
     def elapsed_since_last_scan(self, now: Optional[float] = None) -> float:
         """Son geçerli LiDAR taramasından (veya başlangıçtan) bu yana geçen süreyi (sn) döndürür."""
-        ts = time.monotonic() if now is None else float(now)
+        ts = self._now(now)
         ref = self._last_scan_monotonic if self._last_scan_monotonic is not None else self._created_monotonic
         return max(0.0, ts - ref)
 
@@ -255,7 +314,7 @@ class DeadmanSafetyWatchdog:
 
     def record_valid_scan(self, now: Optional[float] = None) -> bool:
         """Geçerli LiDAR taramasını kaydeder ve önceki kesintiden toparlanmayı döndürür."""
-        ts = time.monotonic() if now is None else float(now)
+        ts = self._now(now)
         was_tripped = self.watchdog_tripped
         self._last_scan_monotonic = ts
         self.watchdog_tripped = False
@@ -263,10 +322,19 @@ class DeadmanSafetyWatchdog:
 
     def reset(self, now: Optional[float] = None) -> None:
         """Watchdog zamanlayıcısını ve bayrağını başlangıç durumuna sıfırlar."""
-        init_now = time.monotonic() if now is None else float(now)
+        init_now = self._now(now)
         self._created_monotonic = init_now
         self._last_scan_monotonic = None
         self.watchdog_tripped = False
+
+    def rebase_clock(self, new_now: float) -> None:
+        """Re-anchor internal timestamps when transitioning from wall clock to sim /clock."""
+        target = float(new_now)
+        if not math.isfinite(target) or target <= 0.0:
+            return
+        self._created_monotonic = target
+        if self._last_scan_monotonic is not None:
+            self._last_scan_monotonic = target
 
 
 class OnlineRaceHandler:
@@ -282,10 +350,14 @@ class OnlineRaceHandler:
         watchdog_timeout_sec: float = SCAN_WATCHDOG_TIMEOUT_SEC,
         rival_tracker: Optional[LidarRivalTracker] = None,
         now: Optional[float] = None,
+        clock_fn: Optional[Callable[[], float]] = None,
     ):
         self.mode: str = str(mode).lower().strip()
         self.brain = brain
-        self.watchdog = DeadmanSafetyWatchdog(timeout_sec=watchdog_timeout_sec, now=now)
+        self.clock_fn: Optional[Callable[[], float]] = clock_fn if callable(clock_fn) else None
+        self.watchdog = DeadmanSafetyWatchdog(
+            timeout_sec=watchdog_timeout_sec, now=now, clock_fn=self.clock_fn
+        )
         self.rival_tracker = rival_tracker if rival_tracker is not None else LidarRivalTracker()
         ctrl_fn = getattr(brain, "compute_lidar_camera_control", None)
         self._supports_yaw_rate: bool = _supports_kwarg(ctrl_fn, "yaw_rate_rad_s")
@@ -300,6 +372,21 @@ class OnlineRaceHandler:
         self._cached_angles: Optional[np.ndarray] = None
         self.last_opponent_rel_xy: Optional[Tuple[float, float]] = None
         self.last_control: ControlOutput = make_safe_stop_control("INITIALIZING")
+
+    def _now(self, now: Optional[float] = None) -> float:
+        if now is not None:
+            return float(now)
+        if self.clock_fn is not None:
+            val = float(self.clock_fn())
+            if math.isfinite(val) and val > 0.0:
+                return val
+        return float(time.monotonic())
+
+    def rebase_clock(self, new_now: float) -> None:
+        """Re-anchor handler and watchdog timestamps to a newly active simulation clock."""
+        self.watchdog.rebase_clock(new_now)
+        if self._last_imu_ts > 0.0:
+            self._last_imu_ts = float(new_now)
 
     @property
     def _last_scan_monotonic(self) -> Optional[float]:
@@ -355,7 +442,7 @@ class OnlineRaceHandler:
             la = float(lat_accel_mps2)
             if math.isfinite(la):
                 self.lat_accel_mps2 = la
-        self._last_imu_ts = time.monotonic() if now is None else float(now)
+        self._last_imu_ts = self._now(now)
 
     def check_watchdog(self, now: Optional[float] = None) -> bool:
         """Watchdog zaman aşımı kontrolünü çalıştırır; aşıldıysa True döndürür."""
@@ -388,7 +475,7 @@ class OnlineRaceHandler:
         Gelen LiDAR taramasını doğrular, watchdog zaman damgasını günceller, gerekirse
         LidarRivalTracker ile rakibi tahmin eder ve beyin kontrol komutunu üretir.
         """
-        ts = time.monotonic() if now is None else float(now)
+        ts = self._now(now)
         if current_speed_mps is not None:
             self.current_speed_mps = float(current_speed_mps)
         cam_bgr = self.latest_camera_bgr if camera_frame_bgr is None else camera_frame_bgr
@@ -445,7 +532,7 @@ class OnlineRaceHandler:
         }
         if self._supports_yaw_rate:
             call_kwargs["yaw_rate_rad_s"] = self.yaw_rate_rad_s
-        if self._supports_dt and dt is not None:
+        if self._supports_dt:
             call_kwargs["dt"] = dt_step
 
         ctrl: ControlOutput = self.brain.compute_lidar_camera_control(**call_kwargs)
@@ -459,6 +546,41 @@ class OnlineRaceHandler:
         return ctrl
 
 
+def _build_streaming_qos(default_qos):
+    """Build BEST_EFFORT depth=1 QoSProfile when rclpy.qos is available; fallback otherwise."""
+    try:
+        from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+
+        return QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+            durability=DurabilityPolicy.VOLATILE,
+        )
+    except Exception:
+        return default_qos
+
+
+def spin_ros2_node(node, rclpy_module) -> None:
+    """Spin a ROS 2 node using MultiThreadedExecutor when available, else rclpy.spin."""
+    try:
+        from rclpy.executors import MultiThreadedExecutor
+
+        executor = MultiThreadedExecutor(num_threads=2)
+        executor.add_node(node)
+        try:
+            executor.spin()
+        finally:
+            try:
+                executor.shutdown()
+            except Exception:
+                pass
+        return
+    except Exception:
+        pass
+    rclpy_module.spin(node)
+
+
 def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
     """rclpy yüklü olduğunda UniversalOnlineRaceNode sınıfını dinamik olarak inşa eder."""
     import std_msgs.msg as std_msgs_msg
@@ -470,6 +592,8 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
     from nav_msgs.msg import Odometry
     from ackermann_msgs.msg import AckermannDriveStamped
 
+    streaming_qos = _build_streaming_qos(qos_profile_sensor)
+
     class UniversalOnlineRaceNode(rclpy_node_base):
         def __init__(
             self,
@@ -480,11 +604,13 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
             race_phase: str = "qualification",
             autodrive_ns: str = "roboracer_1",
             use_sim_time: bool = False,
+            record_telemetry_path: Optional[str] = None,
         ):
             super().__init__("universal_online_race_node")
             self.mode = mode.lower().strip()
             self.race_phase = normalize_race_phase(race_phase)
             self.autodrive_ns = normalize_autodrive_ns(autodrive_ns)
+            self._sim_clock_started: bool = False
             self.use_sim_time = self._configure_sim_time_param(bool(use_sim_time))
             self.cfg = load_config()
             self.brain = CoreRacingBrain(
@@ -493,7 +619,25 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
             apply_race_phase_profile(self.brain, self.race_phase, max_speed=max_speed)
             self._Float32 = Float32
             self._Int32 = Int32
-            self.runtime = OnlineRaceHandler(mode=self.mode, brain=self.brain)
+            self.runtime = OnlineRaceHandler(
+                mode=self.mode, brain=self.brain, clock_fn=self._current_time_sec
+            )
+            self.telemetry_recorder: Optional[TelemetryRecorder] = (
+                TelemetryRecorder(record_telemetry_path) if record_telemetry_path else None
+            )
+            self._telemetry_t0: Optional[float] = None
+            self._last_scan_stamp_sec: Optional[float] = None
+
+            # Callback groups for MultiThreadedExecutor when rclpy.callback_groups is available
+            self._cb_group_control = None
+            self._cb_group_sensor = None
+            try:
+                from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
+
+                self._cb_group_control = MutuallyExclusiveCallbackGroup()
+                self._cb_group_sensor = ReentrantCallbackGroup()
+            except Exception:
+                pass
 
             # Konum, Çarpışma ve Tur Takibi (IPS / Odometry)
             self.ego_x: float = 0.0
@@ -501,6 +645,7 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
             self.ego_yaw: float = 0.0
             self.collision_count: int = 0
             self.start_xy: Optional[Tuple[float, float]] = None
+            self._start_gate_seg: Optional[Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]] = None
             self._prev_ips_xy: Optional[Tuple[float, float]] = None
             self._left_start_zone: bool = False
             self._lap_travel_m: float = 0.0
@@ -513,15 +658,18 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
 
             if self.mode == "autodrive":
                 self._init_autodrive_interfaces(
-                    LaserScan, Image, Imu, Point, Float32, Int32, qos_profile_sensor
+                    LaserScan, Image, Imu, Point, Float32, Int32, streaming_qos
                 )
             else:
                 self._init_f1tenth_interfaces(
-                    LaserScan, Image, Odometry, AckermannDriveStamped, qos_profile_sensor
+                    LaserScan, Image, Odometry, AckermannDriveStamped, streaming_qos
                 )
 
             if hasattr(self, "create_timer"):
-                self.watchdog_timer = self.create_timer(0.05, self._on_watchdog_timer)
+                timer_kwargs = {}
+                if self._cb_group_control is not None and _supports_kwarg(self.create_timer, "callback_group"):
+                    timer_kwargs["callback_group"] = self._cb_group_control
+                self.watchdog_timer = self.create_timer(0.05, self._on_watchdog_timer, **timer_kwargs)
 
             self._log_info(
                 f"UniversalOnlineRaceNode HAZIR | Mod: {self.mode.upper()} | Faz: {self.race_phase} | "
@@ -529,19 +677,54 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                 f"Model: {self.brain.detector.model_path} ({self.brain.detector.active_provider})"
             )
 
+        def _current_time_sec(self) -> float:
+            if getattr(self, "use_sim_time", False) and hasattr(self, "get_clock"):
+                try:
+                    now_obj = self.get_clock().now()
+                    ns = getattr(now_obj, "nanoseconds", None)
+                    if ns is None and hasattr(now_obj, "to_msg"):
+                        msg_t = now_obj.to_msg()
+                        ns = float(getattr(msg_t, "sec", 0) or 0) * 1e9 + float(getattr(msg_t, "nanosec", 0) or 0)
+                    if ns is not None and float(ns) > 0.0:
+                        sim_sec = float(ns) * 1e-9
+                        if not self._sim_clock_started:
+                            self._sim_clock_started = True
+                            if hasattr(self, "runtime"):
+                                self.runtime.rebase_clock(sim_sec)
+                            if getattr(self, "opp_last_seen_ts", 0.0) > 0.0:
+                                self.opp_last_seen_ts = sim_sec
+                        return sim_sec
+                except Exception:
+                    pass
+            return float(time.monotonic())
+
+        def _create_sub(self, msg_type, topic: str, callback, qos, cb_group=None):
+            kwargs = {}
+            if cb_group is not None and _supports_kwarg(self.create_subscription, "callback_group"):
+                kwargs["callback_group"] = cb_group
+            return self.create_subscription(msg_type, topic, callback, qos, **kwargs)
+
         def _configure_sim_time_param(self, use_sim_time: bool) -> bool:
-            """Declare or read ROS 2 `use_sim_time` parameter when running under rclpy."""
+            """Declare or actively override ROS 2 `use_sim_time` parameter when running under rclpy."""
+            want = bool(use_sim_time)
             try:
                 if hasattr(self, "has_parameter") and hasattr(self, "declare_parameter"):
                     if not self.has_parameter("use_sim_time"):
-                        self.declare_parameter("use_sim_time", bool(use_sim_time))
-                    if hasattr(self, "get_parameter"):
-                        param = self.get_parameter("use_sim_time")
-                        if hasattr(param, "value"):
-                            return bool(param.value)
+                        self.declare_parameter("use_sim_time", want)
+                if want and hasattr(self, "set_parameters"):
+                    try:
+                        from rclpy.parameter import Parameter
+
+                        self.set_parameters([Parameter("use_sim_time", Parameter.Type.BOOL, True)])
+                    except ImportError:
+                        pass
+                if hasattr(self, "get_parameter"):
+                    param = self.get_parameter("use_sim_time")
+                    if hasattr(param, "value"):
+                        return bool(param.value)
             except Exception:
                 pass
-            return bool(use_sim_time)
+            return want
 
         @property
         def rival_tracker(self) -> LidarRivalTracker:
@@ -642,23 +825,23 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
         ):
             ns_prefix = f"/autodrive/{self.autodrive_ns}"
             # Abonelikler (AutoDRIVE RoboRacer Resmi Konuları - roboracer_1 veya f1tenth_1)
-            self.sub_lidar = self.create_subscription(
-                LaserScan, f"{ns_prefix}/lidar", self._on_lidar_scan, qos_sensor
+            self.sub_lidar = self._create_sub(
+                LaserScan, f"{ns_prefix}/lidar", self._on_lidar_scan, qos_sensor, self._cb_group_control
             )
-            self.sub_cam = self.create_subscription(
-                Image, f"{ns_prefix}/front_camera", self._on_camera_image, qos_sensor
+            self.sub_cam = self._create_sub(
+                Image, f"{ns_prefix}/front_camera", self._on_camera_image, qos_sensor, self._cb_group_sensor
             )
-            self.sub_imu = self.create_subscription(
-                Imu, f"{ns_prefix}/imu", self._on_autodrive_imu, qos_sensor
+            self.sub_imu = self._create_sub(
+                Imu, f"{ns_prefix}/imu", self._on_autodrive_imu, qos_sensor, self._cb_group_sensor
             )
-            self.sub_ips = self.create_subscription(
-                Point, f"{ns_prefix}/ips", self._on_autodrive_ips, 10
+            self.sub_ips = self._create_sub(
+                Point, f"{ns_prefix}/ips", self._on_autodrive_ips, qos_sensor, self._cb_group_sensor
             )
-            self.sub_speed = self.create_subscription(
-                Float32, f"{ns_prefix}/speed", self._on_autodrive_speed, 10
+            self.sub_speed = self._create_sub(
+                Float32, f"{ns_prefix}/speed", self._on_autodrive_speed, qos_sensor, self._cb_group_sensor
             )
-            self.sub_collision_count = self.create_subscription(
-                Int32, f"{ns_prefix}/collision_count", self._on_autodrive_collision_count, 10
+            self.sub_collision_count = self._create_sub(
+                Int32, f"{ns_prefix}/collision_count", self._on_autodrive_collision_count, 10, self._cb_group_sensor
             )
 
             # Yayıncılar
@@ -673,20 +856,20 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
             self, LaserScan, Image, Odometry, AckermannDriveStamped, qos_sensor
         ):
             # Abonelikler (F1TENTH Gym ROS 2 & Riders.ai Resmi Konuları)
-            self.sub_scan = self.create_subscription(
-                LaserScan, "/scan", self._on_lidar_scan, qos_sensor
+            self.sub_scan = self._create_sub(
+                LaserScan, "/scan", self._on_lidar_scan, qos_sensor, self._cb_group_control
             )
-            self.sub_ego_odom = self.create_subscription(
-                Odometry, "/ego_racecar/odom", self._on_ego_odom, 10
+            self.sub_ego_odom = self._create_sub(
+                Odometry, "/ego_racecar/odom", self._on_ego_odom, qos_sensor, self._cb_group_sensor
             )
-            self.sub_opp_odom1 = self.create_subscription(
-                Odometry, "/opp_racecar/odom", self._on_opp_odom, 10
+            self.sub_opp_odom1 = self._create_sub(
+                Odometry, "/opp_racecar/odom", self._on_opp_odom, qos_sensor, self._cb_group_sensor
             )
-            self.sub_opp_odom2 = self.create_subscription(
-                Odometry, "/opp_odom", self._on_opp_odom, 10
+            self.sub_opp_odom2 = self._create_sub(
+                Odometry, "/opp_odom", self._on_opp_odom, qos_sensor, self._cb_group_sensor
             )
-            self.sub_cam_opt = self.create_subscription(
-                Image, "/camera/color/image_raw", self._on_camera_image, qos_sensor
+            self.sub_cam_opt = self._create_sub(
+                Image, "/camera/color/image_raw", self._on_camera_image, qos_sensor, self._cb_group_sensor
             )
 
             # Yayıncı
@@ -707,33 +890,49 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
         def _on_autodrive_ips(self, msg):
             self.ego_x = float(msg.x)
             self.ego_y = float(msg.y)
-            if self._prev_ips_xy is not None:
-                self._lap_travel_m += math.hypot(
-                    self.ego_x - self._prev_ips_xy[0], self.ego_y - self._prev_ips_xy[1]
-                )
+            prev_xy = self._prev_ips_xy
+            if prev_xy is not None:
+                self._lap_travel_m += math.hypot(self.ego_x - prev_xy[0], self.ego_y - prev_xy[1])
             self._prev_ips_xy = (self.ego_x, self.ego_y)
 
             if self.start_xy is None:
                 self.start_xy = (self.ego_x, self.ego_y)
+                self._start_gate_seg = None
                 self._left_start_zone = False
                 self._lap_travel_m = 0.0
-            else:
-                dist_start = math.hypot(self.ego_x - self.start_xy[0], self.ego_y - self.start_xy[1])
-                if dist_start > 2.5:
-                    self._left_start_zone = True
-                now = time.monotonic()
-                if (
-                    self._left_start_zone
-                    and self._lap_travel_m >= 5.0
-                    and dist_start < 1.2
-                    and (now - self.last_lap_cross_ts) > 12.0
-                    and self.current_speed_mps > 0.5
-                ):
-                    self.lap_count += 1
-                    self.last_lap_cross_ts = now
-                    self._left_start_zone = False
-                    self._lap_travel_m = 0.0
-                    self._log_info(f"[AutoDRIVE IPS] Tur Tamamlandi! Aktif Tur: {self.lap_count}")
+                return
+
+            dx_s = self.ego_x - self.start_xy[0]
+            dy_s = self.ego_y - self.start_xy[1]
+            dist_start = math.hypot(dx_s, dy_s)
+            if self._start_gate_seg is None and dist_start >= 1.0:
+                tx = dx_s / dist_start
+                ty = dy_s / dist_start
+                nx, ny = -ty, tx
+                half_w = 2.5
+                p_a = (self.start_xy[0] - nx * half_w, self.start_xy[1] - ny * half_w)
+                p_b = (self.start_xy[0] + nx * half_w, self.start_xy[1] + ny * half_w)
+                self._start_gate_seg = (p_a, p_b, (tx, ty))
+            if dist_start > 2.5:
+                self._left_start_zone = True
+
+            now = self._current_time_sec()
+            crossed = False
+            if self._left_start_zone and self._lap_travel_m >= 5.0 and prev_xy is not None:
+                if self._start_gate_seg is not None:
+                    p_a, p_b, fwd = self._start_gate_seg
+                    step_dot = (self.ego_x - prev_xy[0]) * fwd[0] + (self.ego_y - prev_xy[1]) * fwd[1]
+                    if step_dot > 0.0 and _segments_intersect(prev_xy, (self.ego_x, self.ego_y), p_a, p_b):
+                        crossed = True
+                if not crossed and dist_start < 1.2:
+                    crossed = True
+
+            if crossed and (now - self.last_lap_cross_ts) > 8.0 and abs(self.current_speed_mps) > 0.5:
+                self.lap_count += 1
+                self.last_lap_cross_ts = now
+                self._left_start_zone = False
+                self._lap_travel_m = 0.0
+                self._log_info(f"[AutoDRIVE IPS] Tur Tamamlandi! Aktif Tur: {self.lap_count}")
 
         def _on_autodrive_speed(self, msg):
             self.current_speed_mps = float(msg.data)
@@ -743,6 +942,11 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
             new_count = int(getattr(msg, "data", 0))
             self.collision_count = new_count
             if new_count > prev_count:
+                if hasattr(self.brain, "reset_launch_grace"):
+                    try:
+                        self.brain.reset_launch_grace(1.2)
+                    except TypeError:
+                        self.brain.reset_launch_grace()
                 self._log_warning(
                     f"[AutoDRIVE {self.autodrive_ns}] Carpisma sayaci artti: {prev_count} -> {new_count}"
                 )
@@ -750,7 +954,8 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
         def _on_ego_odom(self, msg):
             vx = float(msg.twist.twist.linear.x)
             vy = float(msg.twist.twist.linear.y)
-            self.current_speed_mps = math.hypot(vx, vy)
+            spd_mag = math.hypot(vx, vy)
+            self.current_speed_mps = math.copysign(spd_mag, vx) if abs(vx) > 1e-9 else spd_mag
             self.ego_x = float(msg.pose.pose.position.x)
             self.ego_y = float(msg.pose.pose.position.y)
             q = msg.pose.pose.orientation
@@ -763,10 +968,11 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
             ox = float(msg.pose.pose.position.x)
             oy = float(msg.pose.pose.position.y)
             self.opp_world_xy = (ox, oy)
-            self.opp_last_seen_ts = time.monotonic()
+            self.opp_last_seen_ts = self._current_time_sec()
 
         def _compute_opponent_rel_xy(self) -> Optional[Tuple[float, float]]:
-            if self.opp_world_xy is None or (time.monotonic() - self.opp_last_seen_ts) > 1.0:
+            now = self._current_time_sec()
+            if self.opp_world_xy is None or (now - self.opp_last_seen_ts) > 1.0:
                 return None
             dx = self.opp_world_xy[0] - self.ego_x
             dy = self.opp_world_xy[1] - self.ego_y
@@ -781,7 +987,7 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                 steer_msg = self._Float32()
                 steer_msg.data = float(np.clip(ctrl.steering_norm, -1.0, 1.0))
                 throttle_msg = self._Float32()
-                throttle_msg.data = float(np.clip(ctrl.throttle_norm, -1.0, 1.0))
+                throttle_msg.data = float(np.clip(map_autodrive_throttle(ctrl, self.current_speed_mps), -1.0, 1.0))
 
                 self.pub_steer.publish(steer_msg)
                 self.pub_throttle.publish(throttle_msg)
@@ -816,6 +1022,19 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
             angle_min = float(msg.angle_min)
             angle_max = float(msg.angle_max)
 
+            dt_from_stamp: Optional[float] = None
+            header = getattr(msg, "header", None)
+            stamp = getattr(header, "stamp", None) if header is not None else None
+            if stamp is not None:
+                try:
+                    stamp_sec = float(getattr(stamp, "sec", 0) or 0) + float(getattr(stamp, "nanosec", 0) or 0) * 1e-9
+                    if stamp_sec > 0.0:
+                        if self._last_scan_stamp_sec is not None and stamp_sec > self._last_scan_stamp_sec:
+                            dt_from_stamp = max(0.002, min(0.20, stamp_sec - self._last_scan_stamp_sec))
+                        self._last_scan_stamp_sec = stamp_sec
+                except (TypeError, ValueError):
+                    pass
+
             opp_rel = self._compute_opponent_rel_xy() if self.mode in ("f1tenth", "racing") else None
             was_tripped = self.runtime.watchdog_tripped
 
@@ -826,14 +1045,36 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                 current_speed_mps=self.current_speed_mps,
                 camera_frame_bgr=self.latest_camera_bgr,
                 opponent_rel_xy=opp_rel,
+                dt=dt_from_stamp,
             )
 
             if was_tripped and not self.runtime.watchdog_tripped:
                 self._log_info("[WATCHDOG] Taze LiDAR taramasi alindi; otonom surus devam ediyor.")
 
             self._publish_control(ctrl)
+            if self.telemetry_recorder is not None and not getattr(self.telemetry_recorder, "_closed", False):
+                now_t = self._current_time_sec()
+                if self._telemetry_t0 is None:
+                    self._telemetry_t0 = now_t
+                self.telemetry_recorder.record(
+                    t_sec=max(0.0, now_t - self._telemetry_t0),
+                    x=self.ego_x,
+                    y=self.ego_y,
+                    heading_rad=self.ego_yaw,
+                    speed_mps=self.current_speed_mps,
+                    steer_rad=float(ctrl.steering_rad),
+                    target_speed_mps=float(ctrl.target_speed_mps),
+                    min_front_dist_m=float(ctrl.min_front_dist_m),
+                    status=str(ctrl.status_text),
+                    extra={"lap_count": int(self.lap_count), "collisions": int(self.collision_count)},
+                )
 
         def destroy_node(self):
+            if getattr(self, "telemetry_recorder", None) is not None:
+                try:
+                    self.telemetry_recorder.close()
+                except Exception:
+                    pass
             if getattr(self, "brain", None) is not None:
                 try:
                     self.brain.close()
@@ -853,6 +1094,7 @@ def run_local_ros2_emulation_loop(
     race_phase: str = "qualification",
     autodrive_ns: str = "roboracer_1",
     use_sim_time: bool = False,
+    record_telemetry_path: Optional[str] = None,
 ) -> None:
     """
     Docker dışında (yerel makinede rclpy kurulu değilken) çalıştırıldığında AutoDRIVE veya F1TENTH
@@ -885,10 +1127,12 @@ def run_local_ros2_emulation_loop(
     ]
 
     viewer = LiveRaceSpectatorViewer(title=f"ROS 2 {mode.upper()} Online Yaris Canli Yayin Ekrani")
+    recorder = TelemetryRecorder(record_telemetry_path) if record_telemetry_path else None
     print(f"[ROS2-Emülasyon] '{mode.upper()}' canlı yarış döngüsü başlatıldı (Çıkış: Q / ESC / CTRL+C)...")
 
     step = 0
     last_ts = time.monotonic()
+    t0_wall = last_ts
     last_log_ts = last_ts
 
     try:
@@ -950,6 +1194,20 @@ def run_local_ros2_emulation_loop(
             vehicle.update(dt, track)
             step += 1
 
+            if recorder is not None:
+                recorder.record(
+                    t_sec=max(0.0, now - t0_wall),
+                    x=float(vehicle.x),
+                    y=float(vehicle.y),
+                    heading_rad=float(vehicle.heading),
+                    speed_mps=float(vehicle.speed),
+                    steer_rad=float(ctrl.steering_rad),
+                    target_speed_mps=float(ctrl.target_speed_mps),
+                    min_front_dist_m=float(ctrl.min_front_dist_m),
+                    status=str(ctrl.status_text),
+                    extra={"step": step},
+                )
+
             if now - last_log_ts >= 1.0:
                 last_log_ts = now
                 topic_info = (
@@ -978,6 +1236,8 @@ def run_local_ros2_emulation_loop(
     except KeyboardInterrupt:
         print(f"\n[{mode.upper()}] Kullanıcı tarafından durduruldu.")
     finally:
+        if recorder is not None:
+            recorder.close()
         brain.close()
         viewer.close()
 def run_standalone_selftest(
@@ -1096,6 +1356,12 @@ def main():
         help="ROS 2 simülasyon saatini (use_sim_time) etkinleştirir",
     )
     parser.add_argument(
+        "--record-telemetry",
+        type=str,
+        default=None,
+        help="Opsiyonel JSONL telemetri kayıt dosya yolu (.jsonl)",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="ROS 2 ortamı olmadan tek adımlık doğrulama testi çalıştır",
@@ -1133,6 +1399,7 @@ def main():
             race_phase=race_phase,
             autodrive_ns=autodrive_ns,
             use_sim_time=bool(args.use_sim_time),
+            record_telemetry_path=args.record_telemetry,
         )
         return
 
@@ -1146,9 +1413,10 @@ def main():
         race_phase=race_phase,
         autodrive_ns=autodrive_ns,
         use_sim_time=bool(args.use_sim_time),
+        record_telemetry_path=args.record_telemetry,
     )
     try:
-        rclpy.spin(node)
+        spin_ros2_node(node, rclpy)
     except KeyboardInterrupt:
         pass
     finally:

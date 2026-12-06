@@ -1,0 +1,17 @@
+numpy>=1.26.0,<2.0
+scipy>=1.11.0
+pyyaml>=6.0
+opencv-python-headless>=4.8.0
+onnxruntime-gpu>=1.16.0
+pygame-ce>=2.5.0
+python-socketio>=5.11.0
+websocket-client>=1.6.0
+requests>=2.31.0
+pyserial>=3.5
+Pillow>=10.0.0
+nvidia-cuda-runtime-cu12
+nvidia-cublas-cu12
+nvidia-cudnn-cu12
+nvidia-cufft-cu12
+nvidia-curand-cu12
+nvidia-cuda-nvrtc-cu12

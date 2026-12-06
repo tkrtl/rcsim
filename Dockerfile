@@ -22,10 +22,9 @@ ENV YOLO_MODEL_PATH=/home/autodrive_devkit/models/best_detector.onnx
 ENV YOLO_CLS_MODEL_PATH=/home/autodrive_devkit/models/best_sign_cls.onnx
 ENV MAX_SPEED_MPS=6.5
 
-# 1. ROS 2 Humble Mesaj Paketleri ve Sistem Bağımlılıkları (Headless OpenCV - X11/OpenGL şişkinliği yok)
+# 1. ROS 2 Humble Mesaj Paketleri ve Sistem Bağımlılıkları (Headless OpenCV - opencv-python-headless)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-pip \
-    python3-numpy \
     libglib2.0-0 \
     ros-humble-ackermann-msgs \
     ros-humble-sensor-msgs \
@@ -34,30 +33,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-humble-std-msgs \
     && rm -rf /var/lib/apt/lists/*
 
-# 2. Python Yapay Zeka ve Görüntü İşleme Paketleri (opencv-python-headless)
+# 2. Python Yapay Zeka ve Görüntü İşleme Paketleri (opencv-python-headless, pinned numpy<2.0)
+WORKDIR /home/autodrive_devkit
+COPY requirements-docker.txt /home/autodrive_devkit/requirements-docker.txt
 RUN pip3 install --no-cache-dir --upgrade pip && \
-    pip3 install --no-cache-dir \
-    numpy \
-    pyyaml \
-    opencv-python-headless \
-    onnxruntime-gpu \
-    pygame-ce \
-    python-socketio \
-    websocket-client \
-    eventlet \
-    nvidia-cuda-runtime-cu12 \
-    nvidia-cublas-cu12 \
-    nvidia-cudnn-cu12 \
-    nvidia-cufft-cu12 \
-    nvidia-curand-cu12 \
-    nvidia-cuda-nvrtc-cu12
+    pip3 install --no-cache-dir -r /home/autodrive_devkit/requirements-docker.txt && \
+    python3 -c "import glob, os, site; dirs=[]; [dirs.extend(glob.glob(os.path.join(p, 'nvidia', '*', 'lib'))) for p in site.getsitepackages()]; open('/etc/ld.so.conf.d/nvidia-pip.conf', 'w').write('\n'.join(d for d in sorted(set(dirs)) if os.path.isdir(d)) + '\n')" && \
+    ldconfig
 
-# onnxruntime-gpu CUDA 12 kütüphanelerini pip tekerleklerinden yükler
-ENV LD_LIBRARY_PATH=/usr/local/lib/python3.10/dist-packages/nvidia/cublas/lib:/usr/local/lib/python3.10/dist-packages/nvidia/cudnn/lib:/usr/local/lib/python3.10/dist-packages/nvidia/cuda_runtime/lib:/usr/local/lib/python3.10/dist-packages/nvidia/cufft/lib:/usr/local/lib/python3.10/dist-packages/nvidia/curand/lib:/usr/local/lib/python3.10/dist-packages/nvidia/cuda_nvrtc/lib:${LD_LIBRARY_PATH}
+# Guarded LD_LIBRARY_PATH (dynamic NVIDIA wheel paths also discovered via ldconfig & entrypoint)
+ENV LD_LIBRARY_PATH="/usr/local/nvidia/lib:/usr/local/nvidia/lib64${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 
 # 3. Çalışma Alanı ve Yarışma Dosyaları
 # NOT: Hakem kuralları gereği ~/.bashrc içerisine hiçbir başlangıç komutu EKLENMEZ!
-WORKDIR /home/autodrive_devkit
 
 # Tekil yapılandırma ve kanonik modeller
 COPY config.yaml /home/autodrive_devkit/config.yaml
@@ -96,7 +84,14 @@ RUN chmod +x /home/autodrive_devkit/autodrive_devkit.sh \
              /home/autodrive_devkit/online_competitions/docker/autodrive_devkit.sh \
              /home/autodrive_devkit/core_racing_brain.py \
              /home/autodrive_devkit/ros2_online_race_node.py \
-             /home/autodrive_devkit/donkey_online_client.py
+             /home/autodrive_devkit/donkey_online_client.py && \
+    (id -u autodrive >/dev/null 2>&1 || useradd -m -s /bin/bash autodrive) && \
+    chown -R autodrive:autodrive /home/autodrive_devkit
+
+USER autodrive
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD python3 -c "import numpy, cv2, onnxruntime; assert int(numpy.__version__.split('.')[0]) < 2" || exit 1
 
 # 4. Resmi AutoDRIVE / ROS 2 Entrypoint
 ENTRYPOINT ["/home/autodrive_devkit/autodrive_devkit.sh"]

@@ -22,7 +22,7 @@ import socket
 import argparse
 import threading
 import subprocess
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
 
 import numpy as np
 import cv2
@@ -138,6 +138,7 @@ class EmbeddedDonkeySimServer:
 
         with conn:
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             conn.settimeout(1.0)
             try:
                 conn.sendall((json.dumps({"msg_type": "protocol_version", "version": "2"}) + "\n").encode("utf-8"))
@@ -150,6 +151,7 @@ class EmbeddedDonkeySimServer:
             last_throttle_norm = 0.0
             last_brake_norm = 0.0
             obs_hit = False
+            next_tick = time.monotonic()
 
             while self.running:
                 # 1. Kamera Karesi ve LiDAR Verisini Üret
@@ -248,7 +250,13 @@ class EmbeddedDonkeySimServer:
                                     self._obs_collision_cooldown = 0.5
                                     obs_hit = True
                                     break
-                time.sleep(0.005)
+                next_tick += dt
+                now_tick = time.monotonic()
+                sleep_sec = next_tick - now_tick
+                if sleep_sec > 0.0:
+                    time.sleep(min(sleep_sec, dt))
+                elif (now_tick - next_tick) > (4.0 * dt):
+                    next_tick = now_tick
 
         try:
             self.server_sock.close()
@@ -306,6 +314,10 @@ class DonkeyOnlineRaceClient:
             window_name="DonkeyCar TCP 9091 - 14 Sinif YOLO / BEV / LiDAR HUD",
         )
         self.running: bool = False
+        self.auto_reconnect: bool = True
+        self._aborted: bool = False
+        self._auto_start_local_sim: bool = False
+        self._connect_timeout_sec: float = 5.0
         self.frames_processed: int = 0
         self.total_telemetry_packets: int = 0
         self.lap_count: int = 0
@@ -425,11 +437,80 @@ class DonkeyOnlineRaceClient:
         )
         time.sleep(0.08)
 
+    @staticmethod
+    def _configure_socket(sock: socket.socket, timeout_sec: float = 0.25) -> None:
+        """Apply TCP_NODELAY, SO_KEEPALIVE, and responsive socket timeout."""
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        sock.settimeout(float(timeout_sec))
+
+    @staticmethod
+    def _make_safe_stop_control(status_text: str = "SAFE STOP") -> ControlOutput:
+        return ControlOutput(
+            steering_rad=0.0,
+            steering_norm=0.0,
+            target_speed_mps=0.0,
+            throttle_norm=0.0,
+            brake_norm=1.0,
+            ttc_sec=0.0,
+            min_front_dist_m=0.0,
+            emergency_brake=True,
+            in_recovery=False,
+            status_text=status_text,
+            detections=[],
+        )
+
+    def _reset_session_state(self) -> None:
+        self.scene_loaded = False
+        self.scene_requested = False
+        self.in_scene = False
+        self._config_sent = False
+        if hasattr(self, "brain") and hasattr(self.brain, "reset_launch_grace"):
+            self.brain.reset_launch_grace()
+
+    def _attempt_reconnect(self, max_attempts: int = 6, base_delay_sec: float = 0.25) -> bool:
+        """Reconnect to DonkeySim TCP server with exponential backoff and clean session reset."""
+        if not self.running or self._aborted or not getattr(self, "auto_reconnect", True):
+            return False
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+            self.sock = None
+
+        self._reset_session_state()
+        connect_host = "127.0.0.1" if self.host == "0.0.0.0" else self.host
+        delay = max(0.05, float(base_delay_sec))
+        for attempt in range(1, max(1, int(max_attempts)) + 1):
+            if not self.running or self._aborted:
+                return False
+            s = None
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                self._configure_socket(s, timeout_sec=min(2.0, float(getattr(self, "_connect_timeout_sec", 5.0))))
+                s.connect((connect_host, self.port))
+                self._configure_socket(s, timeout_sec=0.25)
+                self.sock = s
+                print(f"[DonkeyClient] Yeniden baglandi (deneme {attempt}) -> {connect_host}:{self.port}")
+                return True
+            except OSError:
+                if s is not None:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+                time.sleep(delay)
+                delay = min(8.0, delay * 2.0)
+        return False
+
     def connect(self, timeout_sec: float = 5.0, auto_start_local_sim: bool = True) -> None:
+        self._connect_timeout_sec = float(timeout_sec)
+        self._auto_start_local_sim = bool(auto_start_local_sim)
+        self._aborted = False
         connect_host = "127.0.0.1" if self.host == "0.0.0.0" else self.host
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self.sock.settimeout(timeout_sec)
+        self._configure_socket(self.sock, timeout_sec=timeout_sec)
         print(f"[DonkeyClient] Yarış sunucusuna bağlanılıyor -> {connect_host}:{self.port} ...")
 
         try:
@@ -465,8 +546,7 @@ class DonkeyOnlineRaceClient:
                         s = None
                         try:
                             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                            s.settimeout(2.0)
+                            self._configure_socket(s, timeout_sec=2.0)
                             s.connect(("127.0.0.1", self.port))
                             self.sock = s
                             connected = True
@@ -491,8 +571,7 @@ class DonkeyOnlineRaceClient:
                     time.sleep(0.25)
 
                     self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                    self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                    self.sock.settimeout(timeout_sec)
+                    self._configure_socket(self.sock, timeout_sec=timeout_sec)
                     self.sock.connect(("127.0.0.1", self.port))
             else:
                 try:
@@ -503,7 +582,7 @@ class DonkeyOnlineRaceClient:
                 raise
 
         self.is_external_unity = (self.embedded_server is None)
-        self.sock.settimeout(2.0)
+        self._configure_socket(self.sock, timeout_sec=0.25)
         self.running = True
         sign_label = "unity" if self._uses_unity_steering_sign() else "ackermann"
         print(
@@ -657,6 +736,7 @@ class DonkeyOnlineRaceClient:
 
         if msg_type == "aborted":
             print("[DonkeyClient] Sunucu yarışı/sahneyi sonlandırdı ('aborted').")
+            self._aborted = True
             self.running = False
             return None
 
@@ -676,14 +756,21 @@ class DonkeyOnlineRaceClient:
             lidar_raw = pkt.get("lidar", None)
             lidar_clean = self._parse_lidar_ranges(lidar_raw)
 
-            # Sadece aşırı pist dışına savrulmada reset at
+            # Sadece aşırı pist dışına savrulmada reset at ve derhal guvenli durus don
             if abs(cte) > 8.0:
                 self.send_json({"msg_type": "reset_car"})
                 if hasattr(self.brain, "reset_launch_grace"):
                     self.brain.reset_launch_grace()
-                time.sleep(0.05)
+                safe_ctrl = self._make_safe_stop_control("RESET CAR (>8m CTE) -> SAFE STOP")
+                self.send_json(self.build_control_packet(0.0, 0.0, 1.0))
+                return safe_ctrl
 
             frame_bgr = self.decode_base64_image(img_b64)
+            if frame_bgr is None and lidar_clean is None:
+                safe_ctrl = self._make_safe_stop_control("CAMERA+LIDAR DECODE FAILURE -> SAFE STOP")
+                self.send_json(self.build_control_packet(0.0, 0.0, 1.0))
+                return safe_ctrl
+
             unity_sign = self._uses_unity_steering_sign()
             cte_for_brain = -cte if unity_sign else cte
             ctrl = self.brain.compute_donkey_control(
@@ -776,17 +863,152 @@ class DonkeyOnlineRaceClient:
 
         return None
 
+    _MAX_RECV_BUFFER_BYTES = 2 * 1024 * 1024
+
+    def _decode_json_fast_or_locale(self, raw_text: str) -> Optional[Dict[str, Any]]:
+        try:
+            obj = json.loads(raw_text)
+            return obj if isinstance(obj, dict) else None
+        except json.JSONDecodeError:
+            fixed = self._replace_float_notation(raw_text)
+            if fixed != raw_text:
+                try:
+                    obj = json.loads(fixed)
+                    return obj if isinstance(obj, dict) else None
+                except json.JSONDecodeError:
+                    pass
+        return None
+
+    def _extract_packets_from_buffer(self, recv_buf: bytearray) -> List[Dict[str, Any]]:
+        """Parse newline- or brace-delimited JSON objects with fast-path json.loads and 2 MB cap."""
+        if len(recv_buf) > self._MAX_RECV_BUFFER_BYTES:
+            del recv_buf[: len(recv_buf) - self._MAX_RECV_BUFFER_BYTES]
+            first_nl = recv_buf.find(b"\n")
+            first_brace = recv_buf.find(b"{")
+            candidates = [idx for idx in (first_nl + 1 if first_nl != -1 else -1, first_brace) if idx >= 0]
+            if candidates:
+                del recv_buf[: min(candidates)]
+            else:
+                recv_buf.clear()
+
+        packets: List[Dict[str, Any]] = []
+        decoder = json.JSONDecoder()
+        text_buf = recv_buf.decode("utf-8", errors="ignore")
+        consumed_chars = 0
+
+        while text_buf:
+            nl_idx = text_buf.find("\n")
+            if nl_idx != -1:
+                line = text_buf[:nl_idx].strip()
+                consumed_chars += nl_idx + 1
+                text_buf = text_buf[nl_idx + 1 :]
+                if not line or line == "{}":
+                    continue
+                pkt = self._decode_json_fast_or_locale(line)
+                if pkt is not None and "msg_type" in pkt:
+                    packets.append(pkt)
+                continue
+
+            if "}" in text_buf:
+                start_brace = text_buf.find("{")
+                if start_brace == -1:
+                    consumed_chars += len(text_buf)
+                    text_buf = ""
+                    break
+                if start_brace > 0:
+                    consumed_chars += start_brace
+                    text_buf = text_buf[start_brace:]
+                try:
+                    pkt, end_idx = decoder.raw_decode(text_buf)
+                    consumed_chars += end_idx
+                    text_buf = text_buf[end_idx:]
+                except json.JSONDecodeError:
+                    fixed_buf = self._replace_float_notation(text_buf)
+                    try:
+                        pkt, end_idx = decoder.raw_decode(fixed_buf)
+                        consumed_chars += len(text_buf) - len(fixed_buf[end_idx:])
+                        text_buf = fixed_buf[end_idx:]
+                    except json.JSONDecodeError:
+                        if len(text_buf) > self._MAX_RECV_BUFFER_BYTES:
+                            consumed_chars += len(text_buf)
+                            text_buf = ""
+                        break
+                if isinstance(pkt, dict) and "msg_type" in pkt:
+                    packets.append(pkt)
+                continue
+            break
+
+        if consumed_chars > 0:
+            if not text_buf:
+                recv_buf.clear()
+            else:
+                tail_bytes = text_buf.encode("utf-8", errors="ignore")
+                recv_buf[:] = tail_bytes[-self._MAX_RECV_BUFFER_BYTES :]
+        return packets
+
+    def _drain_socket_into_buffer(self, recv_buf: bytearray) -> Tuple[bool, bool]:
+        """Read initial chunk (blocking up to socket timeout), then drain queued frames non-blockingly."""
+        if self.sock is None:
+            return False, False
+        try:
+            chunk = self.sock.recv(65536)
+        except socket.timeout:
+            return True, True
+        except (ConnectionResetError, BrokenPipeError, OSError):
+            return False, False
+        if not chunk:
+            return False, False
+        recv_buf.extend(chunk)
+
+        if hasattr(self.sock, "setblocking"):
+            prev_timeout = self.sock.gettimeout() if hasattr(self.sock, "gettimeout") else 0.25
+            try:
+                self.sock.setblocking(False)
+                while len(recv_buf) < self._MAX_RECV_BUFFER_BYTES:
+                    try:
+                        more = self.sock.recv(65536)
+                    except (BlockingIOError, InterruptedError):
+                        break
+                    except socket.timeout:
+                        break
+                    except (ConnectionResetError, BrokenPipeError, OSError):
+                        return False, False
+                    if not more:
+                        return False, False
+                    recv_buf.extend(more)
+            finally:
+                try:
+                    self.sock.settimeout(prev_timeout if prev_timeout is not None else 0.25)
+                except Exception:
+                    pass
+        if len(recv_buf) > self._MAX_RECV_BUFFER_BYTES:
+            del recv_buf[: len(recv_buf) - self._MAX_RECV_BUFFER_BYTES]
+        return True, False
+
     def run_loop(self, max_packets: Optional[int] = None) -> None:
-        buffer = ""
+        recv_buf = bytearray()
         processed = 0
+        last_telemetry_ts = time.monotonic()
+        last_ping_ts = last_telemetry_ts
         try:
             while self.running and self.sock:
-                try:
-                    chunk = self.sock.recv(65536)
-                    if not chunk:
-                        break
-                    buffer += chunk.decode("utf-8", errors="ignore")
-                except socket.timeout:
+                ok, timed_out = self._drain_socket_into_buffer(recv_buf)
+                now = time.monotonic()
+                if not ok:
+                    recv_buf.clear()
+                    if (
+                        self.running
+                        and not self._aborted
+                        and getattr(self, "auto_reconnect", True)
+                        and (max_packets is None or processed < max_packets)
+                        and self._attempt_reconnect()
+                    ):
+                        last_telemetry_ts = time.monotonic()
+                        last_ping_ts = last_telemetry_ts
+                        continue
+                    break
+
+                if timed_out:
                     # Unity DonkeySim ana menüde zaten açıksa ve ilk mesaj kaçırıldıysa sahne listesini yalnızca bir kez iste
                     if (
                         processed == 0
@@ -797,47 +1019,20 @@ class DonkeyOnlineRaceClient:
                     ):
                         self.scene_requested = True
                         self.send_json({"msg_type": "get_scene_names"})
+                    if (now - last_telemetry_ts) > 0.5:
+                        if (now - last_ping_ts) >= 0.5:
+                            self.send_json({"msg_type": "ping"})
+                            last_ping_ts = now
+                        if self.in_scene:
+                            self.send_json(self.build_control_packet(0.0, 0.0, 1.0))
                     continue
-                except (ConnectionResetError, BrokenPipeError, OSError):
-                    break
 
-                decoder = json.JSONDecoder()
-                batch: List[Dict[str, Any]] = []
-                while buffer:
-                    if "\n" in buffer:
-                        line, buffer = buffer.split("\n", 1)
-                        line = line.strip()
-                        if not line or line == "{}":
-                            continue
-                        line = self._replace_float_notation(line)
-                        try:
-                            pkt = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-                    elif "}" in buffer:
-                        start_brace = buffer.find("{")
-                        if start_brace == -1:
-                            buffer = ""
-                            break
-                        if start_brace > 0:
-                            buffer = buffer[start_brace:]
-                        fixed_buf = self._replace_float_notation(buffer)
-                        try:
-                            pkt, end_idx = decoder.raw_decode(fixed_buf)
-                            buffer = fixed_buf[end_idx:]
-                        except json.JSONDecodeError:
-                            if len(buffer) > 2_000_000:
-                                buffer = ""
-                            break
-                    else:
-                        break
-
-                    if not isinstance(pkt, dict) or "msg_type" not in pkt:
-                        continue
-                    batch.append(pkt)
-
+                batch = self._extract_packets_from_buffer(recv_buf)
                 if not batch:
                     continue
+
+                if any(p.get("msg_type") == "telemetry" for p in batch):
+                    last_telemetry_ts = now
 
                 last_tel_idx = max(
                     (i for i, p in enumerate(batch) if p.get("msg_type") == "telemetry"),

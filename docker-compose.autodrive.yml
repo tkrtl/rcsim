@@ -15,6 +15,8 @@ services:
       - DISPLAY=${DISPLAY:-:0}
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    init: true
+    stop_grace_period: 5s
     restart: unless-stopped
 
   autodrive_devkit:
@@ -40,6 +42,7 @@ services:
       - RACE_PHASE=${RACE_PHASE:-qualification}
       - AUTODRIVE_NS=${AUTODRIVE_NS:-roboracer_1}
       - USE_SIM_TIME=${USE_SIM_TIME:-false}
+      - MAX_SPEED_MPS=${MAX_SPEED_MPS:-6.5}
       - RC_SIM_CONFIG=/home/autodrive_devkit/config.yaml
       - YOLO_MODEL_PATH=/home/autodrive_devkit/models/best_detector.onnx
       - YOLO_CLS_MODEL_PATH=/home/autodrive_devkit/models/best_sign_cls.onnx
@@ -50,9 +53,14 @@ services:
       - python3
       - /home/autodrive_devkit/autodrive_direct_bridge.py
     command:
+      - --mode
+      - server
       - --host
-      - 127.0.0.1
+      - 0.0.0.0
       - --port
       - "4567"
-      - --show-hud
+      - --race-phase
+      - ${RACE_PHASE:-qualification}
+    init: true
+    stop_grace_period: 5s
     restart: unless-stopped

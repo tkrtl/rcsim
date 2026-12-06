@@ -6,10 +6,9 @@
     <title>1:10 Otonom RC Araç 3B Three.js Test & Sensör Füzyonu Platformu</title>
     <!-- Tailwind CSS (CDN) -->
     <script src="https://cdn.tailwindcss.com"></script>
-    <!-- Three.js, OrbitControls & ONNX Runtime Web (WebGPU & WebGL Destekli) -->
+    <!-- Three.js & OrbitControls -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.all.min.js"></script>
     <style>
         body { margin: 0; overflow: hidden; background-color: #080a0f; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
         .glass-panel {
@@ -339,7 +338,7 @@
                             </div>
                         </div>
 
-                        <!-- 8. TELEMETRİ HALKA TAMPONU (JSONL) -->
+                        <!-- 8. TELEMETRİ HALKA TAMPONU (JSONL) & TEKRAR OYNATMA -->
                         <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-2">
                             <div class="font-bold text-sky-400 flex justify-between items-center">
                                 <span>8. TELEMETRİ KAYIT TAMPONU (JSONL)</span>
@@ -351,6 +350,18 @@
                             <button id="btn-download-telemetry" class="w-full py-1.5 rounded bg-sky-700 hover:bg-sky-600 text-white font-bold">
                                 📥 Telemetri İndir (.jsonl)
                             </button>
+                            <div class="pt-1.5 border-t border-slate-800 space-y-1.5">
+                                <div class="flex items-center justify-between text-[10px]">
+                                    <span class="text-cyan-300 font-bold">📼 JSONL Tekrar Oynatma (Replay)</span>
+                                    <span id="lbl-replay-status" class="font-mono text-slate-400">Hazır</span>
+                                </div>
+                                <input id="inp-replay-jsonl" type="file" accept=".jsonl,.json,.txt" class="block w-full text-[10px] text-slate-300 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-[10px] file:font-bold file:bg-slate-800 file:text-cyan-300 hover:file:bg-slate-700">
+                                <div class="flex items-center gap-1.5">
+                                    <button id="btn-replay-toggle" disabled class="px-2 py-1 rounded bg-slate-800 text-slate-400 text-[10px] font-bold disabled:opacity-40">▶ Oynat</button>
+                                    <button id="btn-replay-exit" disabled class="px-2 py-1 rounded bg-slate-800 text-slate-400 text-[10px] font-bold disabled:opacity-40">⏹ Canlıya Dön</button>
+                                    <input id="sld-replay-scrub" type="range" min="0" max="0" value="0" disabled class="flex-1 accent-cyan-400 h-1.5 bg-slate-800 rounded-lg">
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -743,6 +754,7 @@
                 let py = this.y;
 
                 for (let obs of obstacles) {
+                    if (obs.cls === 12 || obs.cls === 13) continue;
                     let dx = px - obs.x;
                     let dy = py - obs.y;
                     let dist = Math.hypot(dx, dy);
@@ -988,6 +1000,20 @@
                 } else if (obs.cls === 3) {
                     obs.y += obs.pDir * 0.45 * dt;
                     if (Math.abs(obs.y - obs.originY) > obs.pDist / 2.0) obs.pDir = -obs.pDir;
+                } else if (obs.cls === 11 || obs.cls === 14 || obs.cls === 15 || obs.cls === 16) {
+                    // Dinamik Trafik Işığı Döngüsü (Kırmızı 4s -> Yeşil 5s -> Sarı 1.5s)
+                    obs.cycleTimer = (Number(obs.cycleTimer) || 0.0) + dt;
+                    const phase = obs.cycleTimer % 10.5;
+                    if (phase < 4.0) {
+                        obs.cls = 14;
+                        obs.signSubType = 'light_red';
+                    } else if (phase < 9.0) {
+                        obs.cls = 16;
+                        obs.signSubType = 'light_green';
+                    } else {
+                        obs.cls = 15;
+                        obs.signSubType = 'light_yellow';
+                    }
                 }
             }
         }
@@ -1030,15 +1056,18 @@
                 }
 
                 for (let obs of obstacles) {
+                    if (obs.cls === 12 || obs.cls === 13) continue;
+                    const isSignOrLight = (obs.cls >= 4 && obs.cls <= 11) || (obs.cls >= 14 && obs.cls <= 16);
+                    const obsR = isSignOrLight ? Math.min(obs.radius || 0.05, 0.05) : (obs.radius || 0.20);
                     let ox = obs.x - carX;
                     let oy = obs.y - carY;
                     let distToObs = Math.hypot(ox, oy);
-                    if (distToObs > LIDAR_MAX_RANGE + obs.radius) continue;
+                    if (distToObs > LIDAR_MAX_RANGE + obsR) continue;
 
                     let proj = ox * rayDx + oy * rayDy;
                     if (proj > 0.05) {
                         let perpSq = distToObs * distToObs - proj * proj;
-                        let rSq = obs.radius * obs.radius;
+                        let rSq = obsR * obsR;
                         if (perpSq >= 0.0 && perpSq <= rSq) {
                             let dHit = proj - Math.sqrt(rSq - perpSq);
                             if (dHit > 0.05 && dHit < minT) minT = dHit;
@@ -1134,6 +1163,14 @@ const MAX_STEER_SLEW_RAD_S = 200.0 * Math.PI / 180.0;
 let stopTimer = 0.0;
 let stopCooldown = 0.0;
 let isStoppedForSign = false;
+let redLightLatched = false;
+let redLightHoldTimer = 0.0;
+let yellowLightTimer = 0.0;
+let crosswalkSlowTimer = 0.0;
+let priorityTimer = 0.0;
+let highwayActive = false;
+let noEntryTimer = 0.0;
+let noEntrySteerDir = 0;
 let speedLimitTimer = 0.0;
 let activeSpeedLimit = null;
 let parkingPhase = 0; // 0: yok, 1: yaklaşma, 2: sağa kırıp geri girme, 3: sola toplayıp düzeltme, 4: park tamamlandı, 5: şeride çıkış
@@ -1145,6 +1182,7 @@ let scrapeRecoveryDir = 1;
 let scrapeCooldownTimer = 0.0;
 let scrapeExitSlowTimer = 0.0;
 let stallAccumTimer = 0.0;
+const semanticConfirmMap = new Map();
 
 function findFtgBestAngle(ftgRanges, relAngles, preferredAngleRad = 0.0) {
     let curStart = -1;
@@ -1320,14 +1358,44 @@ function computeRearSideMinDist(lidarData) {
 }
 
 /** Advance semantic sign / pedestrian / speed-limit / park mission timers strictly from detections. */
+function isSemanticDetectionConfirmed(det, clsId, thetaDeg, conf) {
+    if (det && Number.isFinite(Number(det.confirmedHits))) {
+        return Number(det.confirmedHits) >= 2;
+    }
+    if (det && det.source !== 'GPU ONNX' && conf >= 0.85) {
+        return true;
+    }
+    const nowSec = (typeof performance !== 'undefined' && performance.now) ? (performance.now() * 0.001) : 0.0;
+    const key = `${clsId}_${Math.round(thetaDeg / 8.0)}`;
+    const prev = semanticConfirmMap.get(key);
+    if (prev && (nowSec - prev.ts) <= 0.65) {
+        prev.hits += 1;
+        prev.ts = nowSec;
+        return prev.hits >= 2;
+    }
+    semanticConfirmMap.set(key, { hits: 1, ts: nowSec });
+    return false;
+}
+
 function stepSemanticDetectionsState(detections, dtc) {
     if (stopCooldown > 0) stopCooldown -= dtc;
+    if (yellowLightTimer > 0) yellowLightTimer = Math.max(0.0, yellowLightTimer - dtc);
+    if (crosswalkSlowTimer > 0) crosswalkSlowTimer = Math.max(0.0, crosswalkSlowTimer - dtc);
+    if (priorityTimer > 0) priorityTimer = Math.max(0.0, priorityTimer - dtc);
+    if (noEntryTimer > 0) noEntryTimer = Math.max(0.0, noEntryTimer - dtc);
+    if (redLightLatched) {
+        redLightHoldTimer -= dtc;
+        if (redLightHoldTimer <= 0.0) {
+            redLightLatched = false;
+            redLightHoldTimer = 0.0;
+        }
+    }
     if (speedLimitTimer > 0) {
         speedLimitTimer -= dtc;
         if (speedLimitTimer <= 0) activeSpeedLimit = null;
     }
 
-    if (!isStoppedForSign && parkingPhase === 0 && stopCooldown <= 0 && Array.isArray(detections)) {
+    if (Array.isArray(detections)) {
         for (const det of detections) {
             if (!det) continue;
             const distM = Number(det.distM);
@@ -1338,7 +1406,56 @@ function stepSemanticDetectionsState(detections, dtc) {
             const clsId = Number(det.clsId);
             const clsName = String(det.clsName || '');
 
-            if (distM < 1.8 && Math.abs(thetaDeg) < 32.0) {
+            if (!isSemanticDetectionConfirmed(det, clsId, thetaDeg, conf)) continue;
+
+            // Green light unlatches red light immediately
+            if ((clsId === 16 || sub === 'light_green' || clsName === 'light_green') && distM < 4.5 && Math.abs(thetaDeg) < 42.0) {
+                redLightLatched = false;
+                redLightHoldTimer = 0.0;
+                yellowLightTimer = 0.0;
+                if (isStoppedForSign) {
+                    isStoppedForSign = false;
+                    stopTimer = 0.0;
+                }
+                continue;
+            }
+
+            if ((clsId === 14 || sub === 'light_red' || clsName === 'light_red') && distM < 2.2 && Math.abs(thetaDeg) < 35.0) {
+                redLightLatched = true;
+                if (redLightHoldTimer <= 0.0) redLightHoldTimer = 12.0;
+                continue;
+            }
+            if ((clsId === 15 || sub === 'light_yellow' || clsName === 'light_yellow') && distM < 2.6 && Math.abs(thetaDeg) < 35.0) {
+                yellowLightTimer = 1.5;
+                continue;
+            }
+            if ((clsId === 5 || clsId === 13 || sub === 'crosswalk' || clsName === 'sign_crosswalk' || clsName === 'zebra_crossing') && distM < 3.2 && Math.abs(thetaDeg) < 40.0) {
+                crosswalkSlowTimer = 2.0;
+                continue;
+            }
+            if ((clsId === 7 || sub === 'priority' || clsName === 'sign_priority') && distM < 3.0 && Math.abs(thetaDeg) < 40.0) {
+                priorityTimer = 3.0;
+                continue;
+            }
+            if ((clsId === 8 || sub === 'highway_entry' || clsName === 'sign_highway_entry') && distM < 3.2 && Math.abs(thetaDeg) < 40.0) {
+                highwayActive = true;
+                activeSpeedLimit = null;
+                speedLimitTimer = 0.0;
+                continue;
+            }
+            if ((clsId === 9 || sub === 'highway_exit' || clsName === 'sign_highway_exit') && distM < 3.2 && Math.abs(thetaDeg) < 40.0) {
+                highwayActive = false;
+                activeSpeedLimit = 3.8;
+                speedLimitTimer = 4.0;
+                continue;
+            }
+            if ((clsId === 10 || sub === 'no_entry' || clsName === 'sign_no_entry') && distM < 2.6 && Math.abs(thetaDeg) < 38.0) {
+                noEntryTimer = 1.5;
+                noEntrySteerDir = (thetaDeg >= 0) ? -1 : 1;
+                continue;
+            }
+
+            if (!isStoppedForSign && parkingPhase === 0 && stopCooldown <= 0 && distM < 1.8 && Math.abs(thetaDeg) < 32.0) {
                 if (sub === 'park' || clsId === 6 || clsName === 'sign_parking') {
                     parkingPhase = 1;
                     parkingTimer = 1.1;
@@ -1348,13 +1465,13 @@ function stepSemanticDetectionsState(detections, dtc) {
                     activeSpeedLimit = 2.5; // 20 km/h ölçekli hız limiti
                     speedLimitTimer = 6.0;
                 } else if (
-                    (clsId === 3 || clsId === 4 || clsId === 14 ||
-                     sub === 'stop' || sub === 'light_red' ||
-                     clsName === 'pedestrian' || clsName === 'sign_stop' || clsName === 'light_red') &&
+                    (clsId === 3 || clsId === 4 ||
+                     sub === 'stop' ||
+                     clsName === 'pedestrian' || clsName === 'sign_stop') &&
                     distM < 1.65
                 ) {
                     isStoppedForSign = true;
-                    stopTimer = (clsId === 14 || sub === 'light_red' || clsName === 'light_red') ? 2.5 : 3.0;
+                    stopTimer = 3.0;
                     break;
                 }
             }
@@ -1700,6 +1817,25 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
     if (scrapeExitSlowTimer > 0.0) {
         targetSpeed = Math.min(targetSpeed, 3.0);
     }
+    if (crosswalkSlowTimer > 0.0) {
+        targetSpeed = Math.min(targetSpeed, 2.4);
+        corridorStatus = `YAYA GEÇİDİ YAVAŞLAMA (${crosswalkSlowTimer.toFixed(1)}s)`;
+    }
+    if (yellowLightTimer > 0.0) {
+        targetSpeed = Math.min(targetSpeed, 2.0);
+        corridorStatus = `SARI IŞIK DİKKAT (${yellowLightTimer.toFixed(1)}s)`;
+    }
+    if (noEntryTimer > 0.0) {
+        targetSpeed = Math.min(targetSpeed, 2.2);
+        targetSteer += noEntrySteerDir * 0.25;
+        corridorStatus = `GİRİLMEZ LEVHA KAÇIŞI (${noEntryTimer.toFixed(1)}s)`;
+    }
+    if (priorityTimer > 0.0) {
+        corridorStatus = `ÖNCELİKLİ YOL (${priorityTimer.toFixed(1)}s)`;
+    }
+    if (highwayActive) {
+        corridorStatus = `OTOYOL MODU (LİMİT: ${TUNING.maxSpeedLimit.toFixed(1)} m/s)`;
+    }
 
     let stDeg = Math.abs(targetSteer) * 180 / Math.PI;
     if (stDeg > 22.0) targetSpeed = Math.min(targetSpeed, 4.2);
@@ -1708,11 +1844,11 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
 
     if (activeSpeedLimit !== null) {
         targetSpeed = Math.min(targetSpeed, activeSpeedLimit);
-        corridorStatus = `HIZ LİMİTİ 20 AKTİF (${speedLimitTimer.toFixed(1)}s)`;
+        corridorStatus = `HIZ LİMİTİ AKTİF (${speedLimitTimer.toFixed(1)}s)`;
     }
 
     // 7.1 Duvar Sürtünmesi / Tıkanma Kurtarması (23. sn kilitlenmesini önler)
-    if (parkingPhase === 0 && !isStoppedForSign && scrapeCooldownTimer <= 0.0) {
+    if (parkingPhase === 0 && !isStoppedForSign && !redLightLatched && scrapeCooldownTimer <= 0.0) {
         let isStalledNearObstacle = (car.speed < 0.40 && targetSpeed > 0.5 && (sweptCenterMin < 0.85 || minPathObsDist < 0.85 || corridor.leftSideDist < 0.25 || corridor.rightSideDist < 0.25));
         if (isStalledNearObstacle) {
             stallAccumTimer += dtc;
@@ -1762,14 +1898,14 @@ function computeTrackAwareControl(car, lidarData, obstacles, fusedDetections = [
         (ttcWall < TUNING.ttcThreshold && car.speed > 0.6 && sweptCenterMin < 0.55) ||
         (blockingObs && blockingObs.fwd < 0.60 && Math.abs(blockingObs.lat) < (HALF_SWEPT_CAR + (blockingObs.o.radius || 0.20)) && car.speed > 0.9)
     );
-    if (isStoppedForSign) {
+    if (isStoppedForSign || redLightLatched) {
         targetSpeed = 0.0;
-        corridorStatus = `LEVHA / YAYA DURUŞU (${stopTimer.toFixed(1)}s)`;
+        corridorStatus = redLightLatched ? `KIRMIZI IŞIK BEKLEME (${redLightHoldTimer.toFixed(1)}s)` : `LEVHA / YAYA DURUŞU (${stopTimer.toFixed(1)}s)`;
     }
 
     let brakeCmd = 0.0;
     let throttleCmd = 0.0;
-    if (emergencyBrake || isStoppedForSign || (parkingPhase === 4)) {
+    if (emergencyBrake || isStoppedForSign || redLightLatched || (parkingPhase === 4)) {
         brakeCmd = 1.0;
         throttleCmd = 0.0;
         targetSpeed = 0.0;
@@ -1878,14 +2014,33 @@ function computePureSensorControl(car, lidarData, sensorDetections = [], dt = 1/
         scrapeExitSlowTimer = Math.max(0.0, scrapeExitSlowTimer - dtc);
         targetSpeed = Math.min(targetSpeed, 3.0);
     }
+    if (crosswalkSlowTimer > 0.0) {
+        targetSpeed = Math.min(targetSpeed, 2.4);
+        corridorStatus = `SAF SENSÖR: YAYA GEÇİDİ (${crosswalkSlowTimer.toFixed(1)}s)`;
+    }
+    if (yellowLightTimer > 0.0) {
+        targetSpeed = Math.min(targetSpeed, 2.0);
+        corridorStatus = `SAF SENSÖR: SARI IŞIK (${yellowLightTimer.toFixed(1)}s)`;
+    }
+    if (noEntryTimer > 0.0) {
+        targetSpeed = Math.min(targetSpeed, 2.2);
+        targetSteer += noEntrySteerDir * 0.25;
+        corridorStatus = `SAF SENSÖR: GİRİLMEZ KAÇIŞ (${noEntryTimer.toFixed(1)}s)`;
+    }
+    if (priorityTimer > 0.0) {
+        corridorStatus = `SAF SENSÖR: ÖNCELİKLİ YOL (${priorityTimer.toFixed(1)}s)`;
+    }
+    if (highwayActive) {
+        corridorStatus = `SAF SENSÖR: OTOYOL (${TUNING.maxSpeedLimit.toFixed(1)} m/s)`;
+    }
     if (activeSpeedLimit !== null) {
         targetSpeed = Math.min(targetSpeed, activeSpeedLimit);
-        corridorStatus = `SAF SENSÖR: HIZ LİMİTİ 20 (${speedLimitTimer.toFixed(1)}s)`;
+        corridorStatus = `SAF SENSÖR: HIZ LİMİTİ (${speedLimitTimer.toFixed(1)}s)`;
     }
 
     // 6. Duvar / Engel Tıkanma Kurtarması (Sadece LiDAR ile)
     if (scrapeCooldownTimer > 0.0) scrapeCooldownTimer -= dtc;
-    if (parkingPhase === 0 && !isStoppedForSign && scrapeCooldownTimer <= 0.0) {
+    if (parkingPhase === 0 && !isStoppedForSign && !redLightLatched && scrapeCooldownTimer <= 0.0) {
         const isStalledNearWall = (
             car.speed < 0.40 &&
             targetSpeed > 0.5 &&
@@ -1933,14 +2088,14 @@ function computePureSensorControl(car, lidarData, sensorDetections = [], dt = 1/
         (ttc < TUNING.ttcThreshold && car.speed > 0.6 && sweptCenterMin < 0.65) ||
         (sweptCenterMin < 0.42 && car.speed > 0.9)
     );
-    if (isStoppedForSign) {
+    if (isStoppedForSign || redLightLatched) {
         targetSpeed = 0.0;
-        corridorStatus = `SAF SENSÖR DURUŞU (${stopTimer.toFixed(1)}s)`;
+        corridorStatus = redLightLatched ? `SAF SENSÖR: KIRMIZI IŞIK (${redLightHoldTimer.toFixed(1)}s)` : `SAF SENSÖR DURUŞU (${stopTimer.toFixed(1)}s)`;
     }
 
     let brakeCmd = 0.0;
     let throttleCmd = 0.0;
-    if (emergencyBrake || isStoppedForSign || (parkingPhase === 4)) {
+    if (emergencyBrake || isStoppedForSign || redLightLatched || (parkingPhase === 4)) {
         brakeCmd = 1.0;
         throttleCmd = 0.0;
         targetSpeed = 0.0;
@@ -1955,11 +2110,28 @@ function computePureSensorControl(car, lidarData, sensorDetections = [], dt = 1/
     const mBadge = document.getElementById('active-mission-badge');
     if (mBadge) {
         if (parkingPhase > 0) mBadge.innerText = "GÖREV: OTONOM PARK";
+        else if (redLightLatched) mBadge.innerText = "GÖREV: KIRMIZI IŞIK";
         else if (isStoppedForSign) mBadge.innerText = "GÖREV: DUR BEKLEME";
         else if (activeSpeedLimit !== null) mBadge.innerText = "GÖREV: HIZ LİMİTİ 20";
         else if (car.isDrifting) mBadge.innerText = "GÖREV: SAF SENSÖR (DRIFT!)";
         else mBadge.innerText = "GÖREV: SAF SENSÖR";
     }
+
+    let minFrontRawR = LIDAR_MAX_RANGE;
+    let minFrontRawAngle = 0.0;
+    if (lidarData && lidarData.ranges && lidarData.relAngles) {
+        const nRays = Math.min(lidarData.ranges.length, lidarData.relAngles.length);
+        for (let i = 0; i < nRays; i++) {
+            const a = lidarData.relAngles[i];
+            if (Math.abs(a) <= Math.PI * 0.5 && lidarData.ranges[i] < minFrontRawR) {
+                minFrontRawR = lidarData.ranges[i];
+                minFrontRawAngle = a;
+            }
+        }
+    }
+    const minObsAngleDecideg = minFrontRawR < (LIDAR_MAX_RANGE - 0.1)
+        ? Math.round(minFrontRawAngle * (1800.0 / Math.PI))
+        : 0;
 
     return {
         targetSteer,
@@ -1970,7 +2142,7 @@ function computePureSensorControl(car, lidarData, sensorDetections = [], dt = 1/
         isStoppedForSign,
         ttc,
         minFrontDist: sweptCenterMin,
-        minObsAngleDecideg: 0,
+        minObsAngleDecideg,
         latErr: 0,
         dCl: 0,
         isOnTrack: true,
@@ -2431,13 +2603,16 @@ function computeRivalLidar(rival, allCars = [], wallSegments = null) {
         : (typeof BOUNDARIES !== 'undefined' && BOUNDARIES && Array.isArray(BOUNDARIES.wallSegments) ? BOUNDARIES.wallSegments : []);
     const peers = Array.isArray(allCars)
         ? allCars
-            .filter(o => o && o !== rival && o !== rCar && (rival && rival.id !== undefined ? o.id !== rival.id : true))
+            .filter(o => o && o !== rival && o !== rCar && (rival && rival.id !== undefined ? o.id !== rival.id : true) && o.cls !== 12 && o.cls !== 13)
             .map(o => {
                 const oc = o.aiCar || o;
+                const isSignOrLight = (o.cls >= 4 && o.cls <= 11) || (o.cls >= 14 && o.cls <= 16);
+                const defaultR = isSignOrLight ? 0.05 : 0.22;
+                const rawR = Number.isFinite(Number(o.radius)) ? Number(o.radius) : (Number.isFinite(Number(oc.radius)) ? Number(oc.radius) : defaultR);
                 return {
                     x: Number.isFinite(Number(oc.x)) ? Number(oc.x) : Number(o.x),
                     y: Number.isFinite(Number(oc.y)) ? Number(oc.y) : Number(o.y),
-                    radius: Number.isFinite(Number(o.radius)) ? Number(o.radius) : (Number.isFinite(Number(oc.radius)) ? Number(oc.radius) : 0.22)
+                    radius: isSignOrLight ? Math.min(rawR, 0.05) : rawR
                 };
             })
             .filter(p => Number.isFinite(p.x) && Number.isFinite(p.y))
@@ -2827,12 +3002,6 @@ function exportTelemetryJsonl(triggerDownload = true) {
         asphaltTex.wrapT = THREE.RepeatWrapping;
         asphaltTex.repeat.set(12, 1);
 
-        const boxTex = texLoader.load('../assets/box_obstacle_3d.jpg');
-        const coneTex = texLoader.load('../assets/traffic_cone_3d.jpg');
-        const signTex = texLoader.load('../assets/traffic_sign_3d.jpg');
-        const pedTex = texLoader.load('../assets/pedestrian_3d.jpg');
-        const carTex = texLoader.load('../assets/rc_car_3d.jpg');
-
         // Kusursuz Düzlem Pist Şerit Geometrisi (Ribbon Geometry)
         function buildTrackRibbonGeometry(innerPts, outerPts) {
             const geo = new THREE.BufferGeometry();
@@ -2899,29 +3068,46 @@ function exportTelemetryJsonl(triggerDownload = true) {
         const raceLine = new THREE.Line(raceLineGeo, raceLineMat);
         scene.add(raceLine);
 
-        // Kırmızı/Beyaz Viraj Apex Bordürleri (Kerbs)
+        // Kırmızı/Beyaz Viraj Apex Bordürleri (InstancedMesh - 2 Draw Call)
         function createApexKerbs(innerPts) {
             const kerbGroup = new THREE.Group();
             const n = innerPts.length;
             const kerbW = 0.22;
             const kerbH = 0.025;
+            const redMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.5, metalness: 0.2 });
+            const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5, metalness: 0.2 });
+            const unitGeo = new THREE.BoxGeometry(kerbW, kerbH, 1.0);
+
+            const redMatrices = [];
+            const whiteMatrices = [];
+            const dummy = new THREE.Object3D();
 
             for (let i = 0; i < n; i += 2) {
-                let p1 = worldToThree(innerPts[i][0], innerPts[i][1], 0.015);
-                let p2 = worldToThree(innerPts[(i + 1) % n][0], innerPts[(i + 1) % n][1], 0.015);
-                let dist = p1.distanceTo(p2);
-                let angle = Math.atan2(p2.x - p1.x, p2.z - p1.z);
+                const p1 = worldToThree(innerPts[i][0], innerPts[i][1], 0.015);
+                const p2 = worldToThree(innerPts[(i + 1) % n][0], innerPts[(i + 1) % n][1], 0.015);
+                const dist = Math.max(0.05, p1.distanceTo(p2));
+                const angle = Math.atan2(p2.x - p1.x, p2.z - p1.z);
 
-                let isRed = (Math.floor(i / 3) % 2 === 0);
-                let kMat = new THREE.MeshStandardMaterial({
-                    color: isRed ? 0xef4444 : 0xf8fafc,
-                    roughness: 0.5,
-                    metalness: 0.2
-                });
-                let kMesh = new THREE.Mesh(new THREE.BoxGeometry(kerbW, kerbH, dist), kMat);
-                kMesh.position.set((p1.x + p2.x) / 2.0, kerbH / 2.0 + 0.012, (p1.z + p2.z) / 2.0);
-                kMesh.rotation.y = angle;
-                kerbGroup.add(kMesh);
+                dummy.position.set((p1.x + p2.x) / 2.0, kerbH / 2.0 + 0.012, (p1.z + p2.z) / 2.0);
+                dummy.rotation.set(0, angle, 0);
+                dummy.scale.set(1, 1, dist);
+                dummy.updateMatrix();
+
+                const isRed = (Math.floor(i / 3) % 2 === 0);
+                (isRed ? redMatrices : whiteMatrices).push(dummy.matrix.clone());
+            }
+
+            if (redMatrices.length > 0) {
+                const redInst = new THREE.InstancedMesh(unitGeo, redMat, redMatrices.length);
+                for (let i = 0; i < redMatrices.length; i++) redInst.setMatrixAt(i, redMatrices[i]);
+                redInst.instanceMatrix.needsUpdate = true;
+                kerbGroup.add(redInst);
+            }
+            if (whiteMatrices.length > 0) {
+                const whiteInst = new THREE.InstancedMesh(unitGeo, whiteMat, whiteMatrices.length);
+                for (let i = 0; i < whiteMatrices.length; i++) whiteInst.setMatrixAt(i, whiteMatrices[i]);
+                whiteInst.instanceMatrix.needsUpdate = true;
+                kerbGroup.add(whiteInst);
             }
             return kerbGroup;
         }
@@ -3313,13 +3499,21 @@ function exportTelemetryJsonl(triggerDownload = true) {
         const rearLeftWheel = rlAssembly.roller;
         const rearRightWheel = rrAssembly.roller;
 
-        // LiDAR Işınları
+        // LiDAR Işınları (Önceden ayrılmış sabit VBO tamponları)
+        const lidarLinePositions = new Float32Array(LIDAR_NUM_RAYS * 2 * 3);
         const lidarLineGeo = new THREE.BufferGeometry();
+        lidarLineGeo.setAttribute('position', new THREE.BufferAttribute(lidarLinePositions, 3));
+        lidarLineGeo.setDrawRange(0, 0);
         const lidarLineMesh = new THREE.LineSegments(lidarLineGeo, new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.35 }));
+        lidarLineMesh.frustumCulled = false;
         scene.add(lidarLineMesh);
 
+        const hitPointsPositions = new Float32Array(LIDAR_NUM_RAYS * 3);
         const hitPointsGeo = new THREE.BufferGeometry();
+        hitPointsGeo.setAttribute('position', new THREE.BufferAttribute(hitPointsPositions, 3));
+        hitPointsGeo.setDrawRange(0, 0);
         const hitPointsMesh = new THREE.Points(hitPointsGeo, new THREE.PointsMaterial({ color: 0xff3b30, size: 0.09 }));
+        hitPointsMesh.frustumCulled = false;
         scene.add(hitPointsMesh);
 
         let showLidar = true;
@@ -3698,6 +3892,11 @@ function exportTelemetryJsonl(triggerDownload = true) {
                 badgeText = "TRAFİK IŞIĞI (KIRMIZI)";
                 badgeCol = 0xef4444;
                 badgeIcon = "🚦";
+            } else if (subType === "light_yellow") {
+                chosenTex = createGenericSignTexture("WAIT", "#eab308", "#0f172a");
+                badgeText = "TRAFİK IŞIĞI (SARI)";
+                badgeCol = 0xfacc15;
+                badgeIcon = "🟡";
             } else if (subType === "light_green") {
                 chosenTex = createGenericSignTexture("GO", "#16a34a", "#ffffff");
                 badgeText = "TRAFİK IŞIĞI (YEŞİL)";
@@ -3844,43 +4043,6 @@ function exportTelemetryJsonl(triggerDownload = true) {
         // =========================================================================
         // 9. CANLI YOLO11n ONNX ÇIKARIMI VE SENSÖR FÜZYONU
         // =========================================================================
-        let onnxSession = null;
-        let isRealYoloLoaded = false;
-
-        async function initONNX() {
-            try {
-                if (typeof ort !== 'undefined') {
-                    document.getElementById('ai-model-tag').innerText = "YOLO11n (GPU / WebGPU Taranıyor...)";
-                    
-                    // Ekran kartı donanım hızlandırma öncelik sıralaması: WebGPU -> WebGL -> WASM
-                    const preferredProviders = [];
-                    if (navigator.gpu) {
-                        preferredProviders.push('webgpu');
-                    }
-                    preferredProviders.push('webgl', 'wasm');
-
-                    onnxSession = await ort.InferenceSession.create('../models/best_detector.onnx', {
-                        executionProviders: preferredProviders,
-                        graphOptimizationLevel: 'all'
-                    });
-                    isRealYoloLoaded = true;
-
-                    // Hangi hızlandırıcının aktif olduğunu tespit et
-                    let activeEp = "GPU (WebGPU / WebGL)";
-                    if (onnxSession && onnxSession.handler && onnxSession.handler.ep) {
-                        activeEp = onnxSession.handler.ep.toUpperCase();
-                    }
-                    document.getElementById('ai-model-tag').innerText = `YOLO11n AI (${activeEp} HIZLANDIRMALI)`;
-                    document.getElementById('ai-model-tag').className = "text-emerald-400 font-bold";
-                    console.log(`[+] ONNX Model Donanım Sağlayıcısı Aktif: ${activeEp}`);
-                }
-            } catch (err) {
-                console.warn("[*] ONNX Runtime Web GPU fallback moduna geçildi:", err.message);
-                document.getElementById('ai-model-tag').innerText = "YOLO11n AI (3B İzdüşüm Füzyonu)";
-                document.getElementById('ai-model-tag').className = "text-amber-400 font-semibold";
-            }
-        }
-        initONNX();
 
         // 3D Kameraya göre 2D Bounding Box hesaplama ve Kamera + 2B LiDAR Açısal Füzyon
         function computeVisualDetections(car, lidarData) {
@@ -4046,11 +4208,24 @@ function exportTelemetryJsonl(triggerDownload = true) {
             };
         });
 
-        // 3D Piste Tıklayarak Engel Ekleme / Silme (Raycasting)
+        // 3D Piste Tıklayarak Engel Ekleme / Silme (Raycasting - OrbitControls sürüklemesi ile çakışmaz)
         const raycaster = new THREE.Raycaster();
         const mouse = new THREE.Vector2();
+        let threePointerDownPos = null;
 
         threeCanvas.addEventListener('pointerdown', (e) => {
+            threePointerDownPos = { x: e.clientX, y: e.clientY, button: e.button };
+        });
+
+        threeCanvas.addEventListener('pointerup', (e) => {
+            if (!threePointerDownPos || threePointerDownPos.button !== e.button) {
+                threePointerDownPos = null;
+                return;
+            }
+            const dragDist = Math.hypot(e.clientX - threePointerDownPos.x, e.clientY - threePointerDownPos.y);
+            threePointerDownPos = null;
+            if (dragDist >= 4.0) return;
+
             let rect = threeCanvas.getBoundingClientRect();
             mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
             mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -4075,7 +4250,7 @@ function exportTelemetryJsonl(triggerDownload = true) {
                     else if (selectedToolCls === 11) { actualCls = 14; signSubType = "light_red"; }
                     else if (selectedToolCls === 14) { actualCls = 16; signSubType = "light_green"; }
 
-                    let isDyn = (actualCls === 0 || actualCls === 3);
+                    let isDyn = (actualCls === 0 || actualCls === 3 || actualCls === 11 || actualCls === 14 || actualCls === 15 || actualCls === 16);
                     let newObs = {
                         id: nextObjId,
                         cls: actualCls,
@@ -4084,6 +4259,7 @@ function exportTelemetryJsonl(triggerDownload = true) {
                         y: wPos.y,
                         radius: 0.20,
                         isDyn: isDyn,
+                        cycleTimer: actualCls === 16 ? 4.0 : (actualCls === 15 ? 9.0 : 0.0),
                         wpIdx: 0,
                         speed: 2.2,
                         heading: 0.0,
@@ -4093,7 +4269,7 @@ function exportTelemetryJsonl(triggerDownload = true) {
                     };
                     OBSTACLES.push(newObs);
                     let m = buildObstacleMesh(newObs);
-                    obstacleMeshes.push({ mesh: m, obsRef: newObs });
+                    obstacleMeshes.push({ mesh: m, obsRef: newObs, lastCls: newObs.cls });
                 }
             } else if (e.button === 2) { // Sağ Tık: En Yakın Engeli Sil
                 let hits = raycaster.intersectObject(floorMesh);
@@ -4110,6 +4286,7 @@ function exportTelemetryJsonl(triggerDownload = true) {
                         let mIdx = obstacleMeshes.findIndex(it => it.obsRef.id === del.id);
                         if (mIdx >= 0) {
                             scene.remove(obstacleMeshes[mIdx].mesh);
+                            disposeGroupResources(obstacleMeshes[mIdx].mesh);
                             obstacleMeshes.splice(mIdx, 1);
                         }
                     }
@@ -4117,6 +4294,17 @@ function exportTelemetryJsonl(triggerDownload = true) {
             }
         });
         threeCanvas.addEventListener('contextmenu', e => e.preventDefault());
+
+        // Slider / checkbox / butonların klavye kısayollarını yutmaması için otomatik odak bırakma (auto-blur)
+        document.addEventListener('change', (e) => {
+            if (e.target && typeof e.target.blur === 'function' && ['INPUT', 'SELECT'].includes(e.target.tagName)) {
+                e.target.blur();
+            }
+        });
+        document.addEventListener('click', (e) => {
+            const btn = e.target && e.target.closest ? e.target.closest('button') : null;
+            if (btn && typeof btn.blur === 'function') btn.blur();
+        });
 
         // Klavye Kısayolları
         window.addEventListener('keydown', (e) => {
@@ -4150,6 +4338,8 @@ function exportTelemetryJsonl(triggerDownload = true) {
             } else if (k === 'p') {
                 triggerAutonomousParking();
             } else if (Object.prototype.hasOwnProperty.call(TOOL_KEY_MAP, k)) {
+                // Manuel WASD sürüşü sırasında Q/E araç tuşlarını yanlışlıkla tetikleme
+                if ((k === 'q' || k === 'e') && !isAutonomous && !e.shiftKey) return;
                 selectToolKey(TOOL_KEY_MAP[k]);
             }
         });
@@ -4327,7 +4517,13 @@ function exportTelemetryJsonl(triggerDownload = true) {
             return { x1, y1, x2, y2, cls, dist };
         }
 
-        function fuseBoxWithLidar(u1, v1, u2, v2, lidarData) {
+        const CLASS_REF_HEIGHT_M = {
+            0: 0.22, 1: 0.30, 2: 0.26, 3: 0.42,
+            4: 0.36, 5: 0.36, 6: 0.36, 7: 0.36, 8: 0.36, 9: 0.36, 10: 0.36,
+            11: 0.52, 14: 0.52, 15: 0.52, 16: 0.52
+        };
+
+        function fuseBoxWithLidar(u1, v1, u2, v2, lidarData, clsId = null) {
             const uCenter = (u1 + u2) / 2.0;
             const thetaDeg = Math.atan2(CAMERA_CX - uCenter, CAMERA_FX) * (180.0 / Math.PI);
             let distM = NaN;
@@ -4344,6 +4540,11 @@ function exportTelemetryJsonl(triggerDownload = true) {
                     }
                 }
                 if (minLidar < 11.5) distM = minLidar;
+            }
+            if (!Number.isFinite(distM)) {
+                const boxH = Math.max(4.0, Math.abs(v2 - v1));
+                const refH = (clsId !== null && CLASS_REF_HEIGHT_M[clsId] !== undefined) ? CLASS_REF_HEIGHT_M[clsId] : 0.45;
+                distM = Math.max(0.35, Math.min(11.5, (refH * CAMERA_FX) / boxH));
             }
             return { distM, thetaDeg };
         }
@@ -4395,12 +4596,13 @@ function exportTelemetryJsonl(triggerDownload = true) {
             });
         }
 
+        const gpuConfirmTracks = new Map();
+
         async function dispatchRTXGPUInference(detections) {
             if (gpuInferBusy) return;
             gpuInferBusy = true;
             try {
                 offscreenCombineCtx.drawImage(cameraCanvas, 0, 0, 640, 640);
-                const dataUrl = offscreenCombineCanvas.toDataURL('image/jpeg', 0.75);
                 const pureSensor = isPureSensorMode();
                 const gt_boxes = pureSensor ? [] : (Array.isArray(detections) ? detections : []).map((d, idx) => {
                     const box = extractDetectionBox(d);
@@ -4414,18 +4616,40 @@ function exportTelemetryJsonl(triggerDownload = true) {
                         dist: Number(box.dist.toFixed(3))
                     };
                 });
-                const res = await fetch('/api/gpu_yolo_infer', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        image: dataUrl,
-                        gt_boxes: pureSensor ? [] : gt_boxes,
-                        pure_onnx: pureSensor
-                    })
-                });
+
+                let res = null;
+                const jpegBlob = (typeof offscreenCombineCanvas.toBlob === 'function')
+                    ? await new Promise(resolve => offscreenCombineCanvas.toBlob(resolve, 'image/jpeg', 0.75))
+                    : null;
+
+                if (jpegBlob && (pureSensor || gt_boxes.length === 0)) {
+                    res = await fetch(`/api/gpu_yolo_infer?pure_onnx=${pureSensor ? '1' : '0'}`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'image/jpeg',
+                            'X-Pure-Onnx': pureSensor ? 'true' : 'false'
+                        },
+                        body: jpegBlob
+                    });
+                } else {
+                    const dataUrl = offscreenCombineCanvas.toDataURL('image/jpeg', 0.75);
+                    res = await fetch('/api/gpu_yolo_infer', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            image: dataUrl,
+                            gt_boxes: pureSensor ? [] : gt_boxes,
+                            pure_onnx: pureSensor
+                        })
+                    });
+                }
                 const out = await res.json();
                 updateGPUBadges(out);
-                if (out && out.ok && Array.isArray(out.detections)) {
+                if (out && out.ok && !out.skipped && Array.isArray(out.detections)) {
+                    const nowSec = performance.now() * 0.001;
+                    for (const [k, v] of gpuConfirmTracks.entries()) {
+                        if ((nowSec - v.ts) > 0.55) gpuConfirmTracks.delete(k);
+                    }
                     latestGpuDetections = out.detections.map(d => {
                         const x1 = Number.isFinite(Number(d.x1)) ? Number(d.x1) : 0;
                         const y1 = Number.isFinite(Number(d.y1)) ? Number(d.y1) : 0;
@@ -4433,13 +4657,18 @@ function exportTelemetryJsonl(triggerDownload = true) {
                         const y2 = Number.isFinite(Number(d.y2)) ? Number(d.y2) : 0;
                         const clsId = Number.isFinite(Number(d.cls)) ? Number(d.cls) : 0;
                         const conf = Number.isFinite(Number(d.conf)) ? Number(d.conf) : 0.0;
-                        const fused = fuseBoxWithLidar(x1, y1, x2, y2, latestLidarSnapshot);
-                        const signSubType = d.signSubType || (clsId === 6 ? 'park' : (clsId === 4 ? 'stop' : (clsId === 14 ? 'light_red' : null)));
+                        const fused = fuseBoxWithLidar(x1, y1, x2, y2, latestLidarSnapshot, clsId);
+                        const trackKey = `${clsId}_${Math.round(fused.thetaDeg / 8.0)}`;
+                        const prevTrack = gpuConfirmTracks.get(trackKey);
+                        const confirmedHits = (prevTrack && (nowSec - prevTrack.ts) <= 0.55) ? (prevTrack.hits + 1) : 1;
+                        gpuConfirmTracks.set(trackKey, { hits: confirmedHits, ts: nowSec });
+                        const signSubType = d.signSubType || (clsId === 6 ? 'park' : (clsId === 4 ? 'stop' : (clsId === 14 ? 'light_red' : (clsId === 15 ? 'light_yellow' : (clsId === 16 ? 'light_green' : null)))));
                         return {
                             clsId,
                             clsName: TARGET_CLASSES[clsId] || `cls_${clsId}`,
                             signSubType,
                             conf,
+                            confirmedHits,
                             distM: fused.distM,
                             thetaDeg: fused.thetaDeg,
                             bbox: [x1, y1, x2, y2],
@@ -4588,12 +4817,16 @@ function exportTelemetryJsonl(triggerDownload = true) {
             oscCtx.stroke();
         }
 
-        // 3B Drift Lastik İzi (Skidmarks) ve Hayalet Araç (Ghost Car)
-        const skidPositions = [];
+        // 3B Drift Lastik İzi (Skidmarks - Önceden ayrılmış sabit VBO tamponu) ve Hayalet Araç (Ghost Car)
         const MAX_SKID_VERTICES = 1200;
+        const skidBuffer = new Float32Array(MAX_SKID_VERTICES * 3);
+        let skidVertexCount = 0;
         const skidGeo = new THREE.BufferGeometry();
+        skidGeo.setAttribute('position', new THREE.BufferAttribute(skidBuffer, 3));
+        skidGeo.setDrawRange(0, 0);
         const skidMat = new THREE.LineBasicMaterial({ color: 0x090d16, transparent: true, opacity: 0.65 });
         const skidLineMesh = new THREE.LineSegments(skidGeo, skidMat);
+        skidLineMesh.frustumCulled = false;
         scene.add(skidLineMesh);
         let lastSkidLeft = null;
         let lastSkidRight = null;
@@ -4761,7 +4994,30 @@ function exportTelemetryJsonl(triggerDownload = true) {
         function updateCompetitionReferee(carObj, telemetry, dt) {
             const prof = getActiveProfile();
             const pen = prof.penalties || {};
-            const sector = Math.min(4, Math.floor(((carObj.currentWpIdx || 0) / Math.max(1, N_CL)) * 4) + 1);
+
+            // Saf sensör modunda bile hakem şerit sapmasını pist merkez çizgisinden hesaplar (kontrolcü oraclesiz kalır)
+            let refLatErr = (telemetry && Number.isFinite(Number(telemetry.latErr)) && Math.abs(telemetry.latErr) > 1e-6)
+                ? Number(telemetry.latErr)
+                : 0.0;
+            let refClosestIdx = carObj.currentWpIdx || 0;
+            if (typeof CENTERLINE !== 'undefined' && Array.isArray(CENTERLINE) && CENTERLINE.length > 1) {
+                const nClRef = CENTERLINE.length;
+                let bestDistRef = 1e9;
+                for (let i = 0; i < nClRef; i++) {
+                    const d = Math.hypot(CENTERLINE[i][0] - carObj.x, CENTERLINE[i][1] - carObj.y);
+                    if (d < bestDistRef) {
+                        bestDistRef = d;
+                        refClosestIdx = i;
+                    }
+                }
+                const p0 = CENTERLINE[refClosestIdx];
+                const p1 = CENTERLINE[(refClosestIdx + 1) % nClRef];
+                const sdx = p1[0] - p0[0];
+                const sdy = p1[1] - p0[1];
+                const sLen = Math.hypot(sdx, sdy) || 1e-5;
+                refLatErr = ((carObj.x - p0[0]) * sdy - (carObj.y - p0[1]) * sdx) / sLen;
+            }
+            const sector = Math.min(4, Math.floor((refClosestIdx / Math.max(1, N_CL)) * 4) + 1);
             refereeState.sector = sector;
 
             if (refereeState.wallCooldown > 0) refereeState.wallCooldown -= dt;
@@ -4777,7 +5033,7 @@ function exportTelemetryJsonl(triggerDownload = true) {
             }
 
             // 2. Şerit Dışı İhlali
-            if (Math.abs(telemetry.latErr || 0) > 0.78 && refereeState.laneCooldown <= 0) {
+            if (Math.abs(refLatErr) > 0.78 && refereeState.laneCooldown <= 0) {
                 refereeState.laneDepartures += 1;
                 refereeState.laneCooldown = 1.4;
                 recordRefereePenalty(pen.lane_departure || 5, 'ŞERİT İHLALİ', 0);
@@ -5048,6 +5304,44 @@ function exportTelemetryJsonl(triggerDownload = true) {
             }
         };
 
+        function sendESP32SafeStop() {
+            if (!serialWriter) return;
+            try {
+                seqId = (seqId + 1) & 0xFF;
+                const buffer = new ArrayBuffer(16);
+                const view = new DataView(buffer);
+                view.setUint16(0, 0xAA55, true);
+                view.setUint8(2, 4); // emergencyBrake bit
+                view.setInt16(3, 0, true);
+                view.setInt16(5, 0, true);
+                view.setUint16(7, 0, true);
+                view.setInt16(9, 0, true);
+                view.setUint16(11, 0, true);
+                view.setUint8(13, seqId);
+                const u8 = new Uint8Array(buffer);
+                view.setUint16(14, calculateCRC16CCITT(u8, 14), true);
+                serialWriter.write(u8).catch(() => {});
+            } catch (e) {}
+        }
+
+        function handleSerialDisconnect(ev) {
+            if (!serialPort || (ev && ev.target && ev.target !== serialPort)) return;
+            serialWriter = null;
+            serialPort = null;
+            const st = document.getElementById('ui-uart-status');
+            if (st) {
+                st.innerText = 'BAĞLANTI KESİLDİ';
+                st.className = 'text-rose-400 text-[11px] font-bold';
+            }
+            const btn = document.getElementById('btn-connect-esp32');
+            if (btn) btn.className = 'px-3 py-1.5 text-xs rounded-lg font-bold bg-amber-600 hover:bg-amber-500 text-white transition flex items-center gap-1.5 shadow';
+        }
+        if (typeof navigator !== 'undefined' && navigator.serial && typeof navigator.serial.addEventListener === 'function') {
+            navigator.serial.addEventListener('disconnect', handleSerialDisconnect);
+        }
+        window.addEventListener('beforeunload', sendESP32SafeStop);
+        window.addEventListener('pagehide', sendESP32SafeStop);
+
         // CRC-16/CCITT-FALSE (Polinom: 0x1021, Init: 0xFFFF)
         function calculateCRC16CCITT(u8Array, length = 14) {
             let crc = 0xFFFF;
@@ -5069,8 +5363,9 @@ function exportTelemetryJsonl(triggerDownload = true) {
 
             view.setUint16(0, 0xAA55, true);
             let hasObs = (telemetry.minFrontDist < 2.5);
-            let leftSig = (car.steer > 8.0 * Math.PI / 180.0);
-            let rightSig = (car.steer < -8.0 * Math.PI / 180.0);
+            let cmdSteer = Number.isFinite(Number(car.targetSteer)) ? car.targetSteer : car.steer;
+            let leftSig = (cmdSteer > 8.0 * Math.PI / 180.0);
+            let rightSig = (cmdSteer < -8.0 * Math.PI / 180.0);
             let modeFlags = (isAutonomous ? 1 : 0)
                           | (hasObs ? 2 : 0)
                           | (telemetry.emergencyBrake ? 4 : 0)
@@ -5078,7 +5373,7 @@ function exportTelemetryJsonl(triggerDownload = true) {
                           | (rightSig ? 16 : 0);
             view.setUint8(2, modeFlags);
             view.setInt16(3, Math.max(-32768, Math.min(32767, Math.round(car.targetSpeed * 1000))), true);
-            view.setInt16(5, Math.max(-32768, Math.min(32767, Math.round(car.steer * 1000))), true);
+            view.setInt16(5, Math.max(-32768, Math.min(32767, Math.round(cmdSteer * 1000))), true);
             view.setUint16(7, Math.max(0, Math.min(65535, Math.round(telemetry.minFrontDist * 1000))), true);
             view.setInt16(9, Math.max(-32768, Math.min(32767, telemetry.minObsAngleDecideg || 0)), true);
             view.setUint16(11, (telemetry.sectorMask !== undefined) ? telemetry.sectorMask : 0xFFFF, true);
@@ -5139,6 +5434,9 @@ function exportTelemetryJsonl(triggerDownload = true) {
             }
         };
 
+        const SHARED_TEXTURE_SET = new Set([asphaltTex, stopSignTex, parkSignTex, speed20SignTex]);
+        const TEXTURE_MAP_KEYS = ['map', 'emissiveMap', 'alphaMap', 'bumpMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap'];
+
         function disposeGroupResources(group) {
             if (!group) return;
             group.traverse((obj) => {
@@ -5148,7 +5446,14 @@ function exportTelemetryJsonl(triggerDownload = true) {
                 if (obj.material) {
                     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
                     for (const mat of mats) {
-                        if (mat && typeof mat.dispose === 'function') {
+                        if (!mat) continue;
+                        for (const mapKey of TEXTURE_MAP_KEYS) {
+                            const tex = mat[mapKey];
+                            if (tex && !SHARED_TEXTURE_SET.has(tex) && typeof tex.dispose === 'function') {
+                                tex.dispose();
+                            }
+                        }
+                        if (typeof mat.dispose === 'function') {
                             mat.dispose();
                         }
                     }
@@ -5193,6 +5498,16 @@ function exportTelemetryJsonl(triggerDownload = true) {
             scene.add(pylonGroupMesh);
         }
 
+        let trackRebuildPending = false;
+        function scheduleTrackRebuild() {
+            if (trackRebuildPending) return;
+            trackRebuildPending = true;
+            requestAnimationFrame(() => {
+                trackRebuildPending = false;
+                rebuildTrackGeometry();
+            });
+        }
+
         radarCanvas.addEventListener('pointerdown', (e) => {
             if (!trackEditMode) return;
             const rect = radarCanvas.getBoundingClientRect();
@@ -5226,7 +5541,7 @@ function exportTelemetryJsonl(triggerDownload = true) {
             const wy = Math.max(2.0, Math.min(TRACK_HEIGHT_M - 2.0, TRACK_HEIGHT_M - (my - 5) / rScaleY));
             RAW_CENTERLINE[draggingWaypointIdx][0] = wx;
             RAW_CENTERLINE[draggingWaypointIdx][1] = wy;
-            rebuildTrackGeometry();
+            scheduleTrackRebuild();
         });
 
         window.addEventListener('pointerup', () => {
@@ -5235,6 +5550,105 @@ function exportTelemetryJsonl(triggerDownload = true) {
                 if (trackEditMode) radarCanvas.style.cursor = 'grab';
             }
         });
+
+        // =========================================================================
+        // 12.1 JSONL TELEMETRİ TEKRAR OYNATMA (REPLAY FILE LOADER & SCRUBBER)
+        // =========================================================================
+        let replayFrames = [];
+        let replayActive = false;
+        let replayPlaying = false;
+        let replayIdx = 0;
+        let replayAccumDt = 0.0;
+
+        function applyReplayFrameAt(idx) {
+            if (!replayFrames.length) return;
+            replayIdx = Math.max(0, Math.min(replayFrames.length - 1, idx));
+            const f = replayFrames[replayIdx];
+            car.x = Number.isFinite(Number(f.x)) ? Number(f.x) : car.x;
+            car.y = Number.isFinite(Number(f.y)) ? Number(f.y) : car.y;
+            const hdg = f.heading !== undefined ? f.heading : f.heading_rad;
+            const spd = f.speed !== undefined ? f.speed : f.speed_mps;
+            const str = f.steer !== undefined ? f.steer : f.steer_rad;
+            const tspd = f.targetSpeed !== undefined ? f.targetSpeed : f.target_speed_mps;
+            if (Number.isFinite(Number(hdg))) car.heading = Number(hdg);
+            if (Number.isFinite(Number(spd))) car.speed = Number(spd);
+            if (Number.isFinite(Number(str))) car.steer = Number(str);
+            if (Number.isFinite(Number(tspd))) car.targetSpeed = Number(tspd);
+            const scrubEl = document.getElementById('sld-replay-scrub');
+            if (scrubEl) scrubEl.value = String(replayIdx);
+            const lblEl = document.getElementById('lbl-replay-status');
+            if (lblEl) lblEl.innerText = `${replayIdx + 1}/${replayFrames.length}`;
+        }
+
+        const inpReplayEl = document.getElementById('inp-replay-jsonl');
+        const btnReplayToggleEl = document.getElementById('btn-replay-toggle');
+        const btnReplayExitEl = document.getElementById('btn-replay-exit');
+        const sldReplayScrubEl = document.getElementById('sld-replay-scrub');
+        if (inpReplayEl) {
+            inpReplayEl.addEventListener('change', async (e) => {
+                const file = e.target.files && e.target.files[0];
+                if (!file) return;
+                try {
+                    const text = await file.text();
+                    const parsed = [];
+                    for (const line of text.split(/\r?\n/)) {
+                        const s = line.trim();
+                        if (!s) continue;
+                        try {
+                            const obj = JSON.parse(s);
+                            if (obj && typeof obj === 'object') parsed.push(obj);
+                        } catch (_) {}
+                    }
+                    if (parsed.length > 0) {
+                        replayFrames = parsed;
+                        replayActive = true;
+                        replayPlaying = true;
+                        replayAccumDt = 0.0;
+                        if (sldReplayScrubEl) {
+                            sldReplayScrubEl.disabled = false;
+                            sldReplayScrubEl.max = String(parsed.length - 1);
+                        }
+                        if (btnReplayToggleEl) {
+                            btnReplayToggleEl.disabled = false;
+                            btnReplayToggleEl.innerText = '⏸ Duraklat';
+                        }
+                        if (btnReplayExitEl) btnReplayExitEl.disabled = false;
+                        applyReplayFrameAt(0);
+                    }
+                } catch (err) {
+                    console.warn('Replay JSONL parse error:', err);
+                }
+            });
+        }
+        if (btnReplayToggleEl) {
+            btnReplayToggleEl.onclick = () => {
+                if (!replayActive || !replayFrames.length) return;
+                replayPlaying = !replayPlaying;
+                btnReplayToggleEl.innerText = replayPlaying ? '⏸ Duraklat' : '▶ Oynat';
+            };
+        }
+        if (btnReplayExitEl) {
+            btnReplayExitEl.onclick = () => {
+                replayActive = false;
+                replayPlaying = false;
+                if (btnReplayToggleEl) {
+                    btnReplayToggleEl.disabled = true;
+                    btnReplayToggleEl.innerText = '▶ Oynat';
+                }
+                if (btnReplayExitEl) btnReplayExitEl.disabled = true;
+                if (sldReplayScrubEl) sldReplayScrubEl.disabled = true;
+                const lblEl = document.getElementById('lbl-replay-status');
+                if (lblEl) lblEl.innerText = 'Canlı';
+            };
+        }
+        if (sldReplayScrubEl) {
+            sldReplayScrubEl.addEventListener('input', (e) => {
+                if (!replayActive || !replayFrames.length) return;
+                replayPlaying = false;
+                if (btnReplayToggleEl) btnReplayToggleEl.innerText = '▶ Oynat';
+                applyReplayFrameAt(parseInt(e.target.value, 10) || 0);
+            });
+        }
 
         function renderRadar(carX, carY, carHdg, targetWp) {
             radarCtx.fillStyle = '#020617';
@@ -5340,6 +5754,56 @@ function exportTelemetryJsonl(triggerDownload = true) {
             totalSimTimeSec += dt;
             currentLapTime += dt;
 
+            // 0. JSONL Tekrar Oynatma (Replay) Modu
+            if (replayActive && replayFrames.length > 0) {
+                if (replayPlaying) {
+                    replayAccumDt += dt;
+                    while (replayAccumDt >= (1 / 60)) {
+                        replayAccumDt -= (1 / 60);
+                        applyReplayFrameAt((replayIdx + 1) % replayFrames.length);
+                    }
+                }
+                const rf = replayFrames[replayIdx] || {};
+                const carPosReplay = worldToThree(car.x, car.y);
+                carGroup.position.copy(carPosReplay);
+                carGroup.rotation.y = car.heading - Math.PI / 2;
+                flPivot.rotation.y = car.steer;
+                frPivot.rotation.y = car.steer;
+                const rFwdX = Math.cos(car.heading);
+                const rFwdZ = -Math.sin(car.heading);
+                bumperCam.position.set(carPosReplay.x + rFwdX * 0.24, 0.15, carPosReplay.z + rFwdZ * 0.24);
+                bumperCam.lookAt(carPosReplay.x + rFwdX * 6.0, 0.08, carPosReplay.z + rFwdZ * 6.0);
+                if (layoutMode === 'split') bumperRenderer.render(scene, bumperCam);
+                if (active3DCam === 'chase') {
+                    chaseCam.position.set(carPosReplay.x - rFwdX * 1.8, 0.85, carPosReplay.z - rFwdZ * 1.8);
+                    chaseCam.lookAt(carPosReplay.x + rFwdX * 1.5, 0.25, carPosReplay.z + rFwdZ * 1.5);
+                    renderer.render(scene, chaseCam);
+                } else if (active3DCam === 'orbit') {
+                    controls.update();
+                    renderer.render(scene, orbitCam);
+                } else {
+                    renderer.render(scene, bumperCam);
+                }
+                if (telemetryTimer > 0.05) {
+                    telemetryTimer = 0;
+                    const mf = Number(rf.minFront !== undefined ? rf.minFront : (rf.min_front_dist_m || 12.0));
+                    const rTel = {
+                        ttc: mf / Math.max(0.1, Math.abs(car.speed)),
+                        minFrontDist: mf,
+                        corridorStatus: `REPLAY: ${String(rf.status || 'PLAY')}`,
+                        latErr: 0.0,
+                        dLeft: 1.0,
+                        dRight: 1.0,
+                        sectorMask: 0xFFFF,
+                        sectorMinDist: new Float32Array(16).fill(5.0)
+                    };
+                    updateTelemetryUI(rTel);
+                    renderRadar(car.x, car.y, car.heading, null);
+                    renderOscilloscope(car.speed, car.targetSpeed, car.steer);
+                }
+                return;
+            }
+
             // 1. Manuel Sürüş Kontrolleri (Net Gaz / Fren / Geri Ayrımı)
             if (!isAutonomous) {
                 const brakeKey = !!(keys['b'] || keys['shift']);
@@ -5397,6 +5861,12 @@ function exportTelemetryJsonl(triggerDownload = true) {
             updateObstacles(dt);
             for (let item of obstacleMeshes) {
                 let obs = item.obsRef;
+                if (item.lastCls !== undefined && item.lastCls !== obs.cls && (obs.cls === 14 || obs.cls === 15 || obs.cls === 16 || obs.cls === 11)) {
+                    scene.remove(item.mesh);
+                    disposeGroupResources(item.mesh);
+                    item.mesh = buildObstacleMesh(obs);
+                }
+                item.lastCls = obs.cls;
                 item.mesh.position.copy(worldToThree(obs.x, obs.y));
                 if (obs.cls === 0) {
                     item.mesh.rotation.y = obs.heading - Math.PI / 2;
@@ -5456,7 +5926,7 @@ function exportTelemetryJsonl(triggerDownload = true) {
                 status: car.emergencyBrake ? 'ACİL FREN' : (car.brakeCmd > 0.01 ? 'FREN' : (telemetry.corridorStatus || 'OK'))
             });
 
-            // 6.1 Drift Lastik İzi (Skidmark) Kaydı
+            // 6.1 Drift Lastik İzi (Skidmark - sabit VBO yerinde güncelleme)
             if (car.isDrifting) {
                 let pRearL = worldToThree(
                     car.x - Math.cos(car.heading) * 0.16 - Math.sin(car.heading) * 0.14,
@@ -5469,14 +5939,26 @@ function exportTelemetryJsonl(triggerDownload = true) {
                     0.018
                 );
                 if (lastSkidLeft && lastSkidRight) {
-                    skidPositions.push(
-                        lastSkidLeft.x, lastSkidLeft.y, lastSkidLeft.z, pRearL.x, pRearL.y, pRearL.z,
-                        lastSkidRight.x, lastSkidRight.y, lastSkidRight.z, pRearR.x, pRearR.y, pRearR.z
-                    );
-                    while (skidPositions.length > MAX_SKID_VERTICES * 3) {
-                        skidPositions.splice(0, 12);
+                    if (skidVertexCount + 4 > MAX_SKID_VERTICES) {
+                        skidBuffer.copyWithin(0, 12, skidVertexCount * 3);
+                        skidVertexCount = Math.max(0, skidVertexCount - 4);
                     }
-                    skidGeo.setAttribute('position', new THREE.Float32BufferAttribute(skidPositions, 3));
+                    const baseIdx = skidVertexCount * 3;
+                    skidBuffer[baseIdx] = lastSkidLeft.x;
+                    skidBuffer[baseIdx + 1] = lastSkidLeft.y;
+                    skidBuffer[baseIdx + 2] = lastSkidLeft.z;
+                    skidBuffer[baseIdx + 3] = pRearL.x;
+                    skidBuffer[baseIdx + 4] = pRearL.y;
+                    skidBuffer[baseIdx + 5] = pRearL.z;
+                    skidBuffer[baseIdx + 6] = lastSkidRight.x;
+                    skidBuffer[baseIdx + 7] = lastSkidRight.y;
+                    skidBuffer[baseIdx + 8] = lastSkidRight.z;
+                    skidBuffer[baseIdx + 9] = pRearR.x;
+                    skidBuffer[baseIdx + 10] = pRearR.y;
+                    skidBuffer[baseIdx + 11] = pRearR.z;
+                    skidVertexCount += 4;
+                    skidGeo.setDrawRange(0, skidVertexCount);
+                    skidGeo.attributes.position.needsUpdate = true;
                 }
                 lastSkidLeft = pRearL;
                 lastSkidRight = pRearR;
@@ -5542,19 +6024,31 @@ function exportTelemetryJsonl(triggerDownload = true) {
                 targetRingMesh.position.copy(worldToThree(telemetry.lookaheadWp[0], telemetry.lookaheadWp[1], 0.03));
             }
 
-            // 8. 3B LiDAR Işın Çizgilerini Güncelle
+            // 8. 3B LiDAR Işın Çizgilerini Güncelle (Önceden ayrılmış sabit VBO)
             if (showLidar) {
-                let linePts = [];
-                let hitPts = [];
-                let cOrigin = new THREE.Vector3(carPosThree.x, 0.20, carPosThree.z);
-
-                for (let hit of lidarData.hitPoints) {
-                    let h3 = worldToThree(hit[0], hit[1], 0.20);
-                    linePts.push(cOrigin.x, cOrigin.y, cOrigin.z, h3.x, h3.y, h3.z);
-                    hitPts.push(h3.x, h3.y, h3.z);
+                const hits = lidarData.hitPoints;
+                const nHits = Math.min(LIDAR_NUM_RAYS, hits.length);
+                const cOx = carPosThree.x;
+                const cOy = 0.20;
+                const cOz = carPosThree.z;
+                for (let i = 0; i < nHits; i++) {
+                    const h3 = worldToThree(hits[i][0], hits[i][1], 0.20);
+                    const lOff = i * 6;
+                    lidarLinePositions[lOff] = cOx;
+                    lidarLinePositions[lOff + 1] = cOy;
+                    lidarLinePositions[lOff + 2] = cOz;
+                    lidarLinePositions[lOff + 3] = h3.x;
+                    lidarLinePositions[lOff + 4] = h3.y;
+                    lidarLinePositions[lOff + 5] = h3.z;
+                    const pOff = i * 3;
+                    hitPointsPositions[pOff] = h3.x;
+                    hitPointsPositions[pOff + 1] = h3.y;
+                    hitPointsPositions[pOff + 2] = h3.z;
                 }
-                lidarLineGeo.setAttribute('position', new THREE.Float32BufferAttribute(linePts, 3));
-                hitPointsGeo.setAttribute('position', new THREE.Float32BufferAttribute(hitPts, 3));
+                lidarLineGeo.setDrawRange(0, nHits * 2);
+                lidarLineGeo.attributes.position.needsUpdate = true;
+                hitPointsGeo.setDrawRange(0, nHits);
+                hitPointsGeo.attributes.position.needsUpdate = true;
             }
 
             // 9. BUMPER KAMERAYI POZİSYONLA VE 640x640 OLARAK RENDER ET (SOL PANEL)

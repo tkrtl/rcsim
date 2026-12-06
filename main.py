@@ -24,6 +24,7 @@ import cv2
 
 # Modüler Simülatör Bileşenleri
 from config import configure_windows_console_utf8, load_config
+from telemetry_recorder import TelemetryRecorder, load_telemetry_log
 from competition_env import (
     COMPETITION_PROFILES,
     LIGHTING_PRESETS,
@@ -57,6 +58,8 @@ class SimulatorApp:
         pure_onnx=False,
         smoke_steps=0,
         strict_sensor_only=False,
+        record_telemetry_path=None,
+        replay_telemetry_path=None,
     ):
         configure_windows_console_utf8()
         cfg = load_config()
@@ -72,6 +75,11 @@ class SimulatorApp:
         self.strict_sensor_only = bool(strict_sensor_only)
         self.pure_onnx = True if self.strict_sensor_only else bool(pure_onnx)
         self.smoke_steps = max(0, int(smoke_steps))
+        self.record_telemetry_path = record_telemetry_path
+        self.replay_telemetry_path = replay_telemetry_path
+        self._telemetry_recorder = TelemetryRecorder(self.record_telemetry_path) if self.record_telemetry_path else None
+        self._replay_records = load_telemetry_log(self.replay_telemetry_path) if self.replay_telemetry_path else None
+        self._replay_idx = 0
 
         # 1. Dokuları ve Varlıkları Kontrol Et / Üret
         build_all_assets("assets")
@@ -96,6 +104,14 @@ class SimulatorApp:
         self.map_w = 832
         self.map_h = 640
 
+        # Render Önbellekleri (Statik pist yüzeyi, LiDAR SRCALPHA yüzeyi, kamera yüzeyi, araç/tekerlek sprite'ları)
+        self._cached_map_bg = None
+        self._cached_map_key = None
+        self._lidar_surf = pygame.Surface((self.screen_w, self.screen_h), pygame.SRCALPHA)
+        self._cam_surface = pygame.Surface((640, 640))
+        self._car_body_cache = {}
+        self._wheel_rot_cache = {}
+
         # 3. Pist, Yarışma Profili, Fizik ve Sensörler
         self.obstacles = []
         self._load_scenario(self.profile_name)
@@ -112,6 +128,15 @@ class SimulatorApp:
             serial_port=serial_port,
             cfg=cfg,
             strict_sensor_only=self.strict_sensor_only,
+        )
+        self.serial_connected = bool(
+            self.controller.serial_conn is not None
+            and getattr(self.controller.serial_conn, "is_open", True)
+        )
+        self.serial_error = (
+            f"Port açılamadı: {serial_port}"
+            if (serial_port and str(serial_port).lower() != "none" and not self.serial_connected)
+            else None
         )
         self._detector_worker = AsyncInferenceWorker(
             infer_fn=lambda payload: self.yolo_engine.detect(
@@ -428,124 +453,223 @@ class SimulatorApp:
     def run(self):
         running = True
         ticks = 0
-        while running:
-            if self.smoke_steps > 0:
-                if ticks >= self.smoke_steps:
+        try:
+            while running:
+                if self.smoke_steps > 0:
+                    if ticks >= self.smoke_steps:
+                        break
+                    dt = 0.02
+                    self.fps = 50.0
+                else:
+                    dt = self.clock.tick(60) / 1000.0  # 60 FPS hedefi
+                    dt = min(0.05, max(0.001, dt))     # Kararlılık koruması
+                    self.fps = self.clock.get_fps()
+                self.sim_time += dt
+                ticks += 1
+
+                # 1. Kullanıcı Girdilerini İşle
+                if not self.handle_input(dt):
                     break
-                dt = 0.02
-                self.fps = 50.0
-            else:
-                dt = self.clock.tick(60) / 1000.0  # 60 FPS hedefi
-                dt = min(0.05, max(0.001, dt))     # Kararlılık koruması
-                self.fps = self.clock.get_fps()
-            self.sim_time += dt
-            ticks += 1
 
-            # 1. Kullanıcı Girdilerini İşle
-            if not self.handle_input(dt):
-                break
+                # Replay modu: kaydedilmiş JSONL karesinden araç pozisyonunu oynat
+                if self._replay_records is not None:
+                    if self._replay_idx >= len(self._replay_records):
+                        break
+                    rec = self._replay_records[self._replay_idx]
+                    self._replay_idx += 1
+                    self.vehicle.x = float(rec.get("x", self.vehicle.x))
+                    self.vehicle.y = float(rec.get("y", self.vehicle.y))
+                    self.vehicle.heading = float(rec.get("heading_rad", rec.get("heading", self.vehicle.heading)))
+                    self.vehicle.speed = float(rec.get("speed_mps", rec.get("speed", 0.0)))
+                    self.vehicle.steer = float(rec.get("steer_rad", rec.get("steer", 0.0)))
+                    self.vehicle.target_speed = float(rec.get("target_speed_mps", rec.get("targetSpeed", self.vehicle.speed)))
 
-            # 2. Dinamik Engelleri, Trafik Işıklarını ve Rakip Araçları Güncelle
-            for obs in self.obstacles:
-                try:
-                    obs.update(dt, self.track, obstacles=self.obstacles, ego_vehicle=self.vehicle)
-                except TypeError:
-                    obs.update(dt, self.track, obstacles=self.obstacles)
+                    active_obstacles = [o for o in self.obstacles if not (self.white_line_mode and o.cls_id == 2)]
+                    lidar_ranges, lidar_angles, hit_points = self.lidar.scan(
+                        self.vehicle.x,
+                        self.vehicle.y,
+                        self.vehicle.heading,
+                        self.track.wall_segments,
+                        active_obstacles,
+                        realism=self.realism,
+                        rng=self.rng,
+                    )
+                    cam_frame_bgr, _ = self.camera_renderer.render(
+                        self.vehicle.x,
+                        self.vehicle.y,
+                        self.vehicle.heading,
+                        self.track,
+                        active_obstacles,
+                        white_line_mode=self.white_line_mode,
+                        realism=self.realism,
+                        rng=self.rng,
+                        speed_mps=self.vehicle.speed,
+                        yaw_rate_rps=0.0,
+                        pitch_offset_deg=0.0,
+                        lighting_preset=self.lighting_preset,
+                    )
+                    replay_min_front = float(rec.get("min_front_dist_m", rec.get("minFront", 12.0)))
+                    replay_status = str(rec.get("status", "REPLAY"))
+                    telemetry = {
+                        "speed_ms": self.vehicle.speed,
+                        "speed_kmh": self.vehicle.speed * 3.6,
+                        "target_speed_ms": self.vehicle.target_speed,
+                        "steer_deg": math.degrees(self.vehicle.steer),
+                        "steer_mrad": int(round(self.vehicle.steer * 1000.0)),
+                        "ttc_sec": replay_min_front / max(0.1, abs(self.vehicle.speed)),
+                        "min_front_dist_m": replay_min_front,
+                        "emergency_brake": False,
+                        "is_stopped": abs(self.vehicle.speed) < 0.05,
+                        "is_approaching_curve": False,
+                        "sector_free_mask": 0xFFFF,
+                        "uart_hex": "AA 55 00 00 00 00 00 00 00 00 00 FF FF 00 00 00",
+                        "active_sign_rule": f"REPLAY [{self._replay_idx}/{len(self._replay_records)}]: {replay_status}",
+                        "throttle_max": 0.50,
+                        "is_on_track": True,
+                        "lat_err_m": 0.0,
+                        "d_left_m": 1.2,
+                        "d_right_m": 1.2,
+                        "lookahead_wp": None,
+                    }
+                    self._render_gui(cam_frame_bgr, [], lidar_ranges, hit_points, telemetry)
+                    continue
 
-            # Beyaz şerit test modunda ([L]) konileri (cls_id=2) sensör taramasından filtrele
-            active_obstacles = [o for o in self.obstacles if not (self.white_line_mode and o.cls_id == 2)]
+                # 2. Dinamik Engelleri, Trafik Işıklarını ve Rakip Araçları Güncelle
+                for obs in self.obstacles:
+                    try:
+                        obs.update(dt, self.track, obstacles=self.obstacles, ego_vehicle=self.vehicle)
+                    except TypeError:
+                        obs.update(dt, self.track, obstacles=self.obstacles)
 
-            # 3. 2B LiDAR Raycasting (270 Işın)
-            lidar_ranges, lidar_angles, hit_points = self.lidar.scan(
-                self.vehicle.x,
-                self.vehicle.y,
-                self.vehicle.heading,
-                self.track.wall_segments,
-                active_obstacles,
-                realism=self.realism,
-                rng=self.rng,
-            )
+                # Beyaz şerit test modunda ([L]) konileri (cls_id=2) sensör ve çarpışma taramasından filtrele
+                active_obstacles = [o for o in self.obstacles if not (self.white_line_mode and o.cls_id == 2)]
 
-            # 4. 3B Perspektif Kamera Render Motoru (640x640)
-            cam_frame_bgr, projected_boxes = self.camera_renderer.render(
-                self.vehicle.x,
-                self.vehicle.y,
-                self.vehicle.heading,
-                self.track,
-                active_obstacles,
-                white_line_mode=self.white_line_mode,
-                realism=self.realism,
-                rng=self.rng,
-                speed_mps=self.vehicle.speed,
-                yaw_rate_rps=self.vehicle.yaw_rate_rps,
-                pitch_offset_deg=self.vehicle.camera_pitch_offset_deg,
-                lighting_preset=self.lighting_preset,
-            )
+                # 3. 2B LiDAR Raycasting (270 Işın)
+                lidar_ranges, lidar_angles, hit_points = self.lidar.scan(
+                    self.vehicle.x,
+                    self.vehicle.y,
+                    self.vehicle.heading,
+                    self.track.wall_segments,
+                    active_obstacles,
+                    realism=self.realism,
+                    rng=self.rng,
+                )
 
-            # 5. Çift Kademeli (Cascade) 12/14 Sınıf YOLO11 Çıkarımı (asenkron)
-            gt_boxes = None if self.strict_sensor_only else projected_boxes
-            detections_fresh = False
-            if self._detector_worker.enabled:
-                self._detector_worker.submit((cam_frame_bgr, gt_boxes))
-                detections, _age_sec, seq = self._detector_worker.latest_with_seq()
-                if detections is None and not self._detector_primed:
+                # 4. 3B Perspektif Kamera Render Motoru (640x640)
+                cam_frame_bgr, projected_boxes = self.camera_renderer.render(
+                    self.vehicle.x,
+                    self.vehicle.y,
+                    self.vehicle.heading,
+                    self.track,
+                    active_obstacles,
+                    white_line_mode=self.white_line_mode,
+                    realism=self.realism,
+                    rng=self.rng,
+                    speed_mps=self.vehicle.speed,
+                    yaw_rate_rps=self.vehicle.yaw_rate_rps,
+                    pitch_offset_deg=self.vehicle.camera_pitch_offset_deg,
+                    lighting_preset=self.lighting_preset,
+                )
+
+                # 5. Çift Kademeli (Cascade) 12/14 Sınıf YOLO11 Çıkarımı (asenkron)
+                gt_boxes = None if self.strict_sensor_only else projected_boxes
+                detections_fresh = False
+                if self._detector_worker.enabled:
+                    self._detector_worker.submit((cam_frame_bgr, gt_boxes))
+                    detections, _age_sec, seq = self._detector_worker.latest_with_seq()
+                    if detections is None and not self._detector_primed:
+                        detections = self.yolo_engine.detect(
+                            cam_frame_bgr, gt_boxes, pure_onnx=self.pure_onnx
+                        )
+                        self._detector_primed = True
+                        detections_fresh = True
+                        self._last_detection_seq = seq
+                    elif detections is not None:
+                        if seq != self._last_detection_seq:
+                            self._last_detection_seq = seq
+                            detections_fresh = True
+                    elif self._detector_primed:
+                        # Çıkarım bayatladı: onaylı temporal track'leri her kare sıfırlamadan bayat tespiti düşür
+                        detections = []
+                        self._last_fused_objects = []
+                    detections = detections or []
+                else:
                     detections = self.yolo_engine.detect(
                         cam_frame_bgr, gt_boxes, pure_onnx=self.pure_onnx
                     )
-                    self._detector_primed = True
                     detections_fresh = True
-                    self._last_detection_seq = seq
-                elif detections is not None:
-                    if seq != self._last_detection_seq:
-                        self._last_detection_seq = seq
-                        detections_fresh = True
-                elif self._detector_primed:
-                    # Çıkarım bayatladı: onaylı temporal track'leri her kare sıfırlamadan bayat tespiti düşür
-                    detections = []
-                    self._last_fused_objects = []
-                detections = detections or []
-            else:
-                detections = self.yolo_engine.detect(
-                    cam_frame_bgr, gt_boxes, pure_onnx=self.pure_onnx
+
+                # 6. Kamera-LiDAR Açısal Füzyon (aynı async sonucu tekrar işleyip hit şişirme)
+                if detections_fresh or self._last_fused_objects is None:
+                    self._last_fused_objects = self.controller.fuse_camera_lidar(detections, lidar_ranges)
+                fused_objects = self._last_fused_objects
+
+                # 7. Follow-The-Gap + BEV Beyaz Şerit + Semantik Tabela Kontrolcüsü ve ESP32 16-Bayt Paketi
+                telemetry = self.controller.update_controller(
+                    dt=dt,
+                    vehicle=self.vehicle,
+                    lidar_ranges=lidar_ranges,
+                    fused_objects=fused_objects,
+                    is_autonomous=self.is_autonomous,
+                    track=None if self.strict_sensor_only else self.track,
+                    obstacles=None if self.strict_sensor_only else active_obstacles,
+                    camera_frame_bgr=cam_frame_bgr,
+                    white_line_mode=self.white_line_mode,
+                    strict_stop_hold=(self.profile_name != "default"),
+                    parking_maneuver_enabled=(self.profile_name != "default" and self.has_parking_bay),
                 )
-                detections_fresh = True
 
-            # 6. Kamera-LiDAR Açısal Füzyon (aynı async sonucu tekrar işleyip hit şişirme)
-            if detections_fresh or self._last_fused_objects is None:
-                self._last_fused_objects = self.controller.fuse_camera_lidar(detections, lidar_ranges)
-            fused_objects = self._last_fused_objects
+                # 8. Ackermann Araç Fiziğini, Duvar ve Engel Çarpışmalarını Sayısal Entegre Et
+                self.vehicle.update(dt, self.track, obstacles=active_obstacles)
 
-            # 7. Follow-The-Gap + BEV Beyaz Şerit + Semantik Tabela Kontrolcüsü ve ESP32 16-Bayt Paketi
-            telemetry = self.controller.update_controller(
-                dt=dt,
-                vehicle=self.vehicle,
-                lidar_ranges=lidar_ranges,
-                fused_objects=fused_objects,
-                is_autonomous=self.is_autonomous,
-                track=None if self.strict_sensor_only else self.track,
-                obstacles=None if self.strict_sensor_only else active_obstacles,
-                camera_frame_bgr=cam_frame_bgr,
-                white_line_mode=self.white_line_mode,
-                strict_stop_hold=(self.profile_name != "default"),
-                parking_maneuver_enabled=(self.profile_name != "default" and self.has_parking_bay),
-            )
+                # 9. Yarışma Hakemi Adımı
+                self._last_ref_state = self.referee.step(
+                    dt, self.vehicle, self.track, active_obstacles, telemetry
+                )
 
-            # 8. Ackermann Araç Fiziğini, Duvar ve Engel Çarpışmalarını Sayısal Entegre Et
-            self.vehicle.update(dt, self.track, obstacles=self.obstacles)
+                if self._telemetry_recorder is not None:
+                    self._telemetry_recorder.record(
+                        t_sec=self.sim_time,
+                        x=self.vehicle.x,
+                        y=self.vehicle.y,
+                        heading_rad=self.vehicle.heading,
+                        speed_mps=self.vehicle.speed,
+                        steer_rad=self.vehicle.steer,
+                        target_speed_mps=self.vehicle.target_speed,
+                        min_front_dist_m=float(telemetry.get("min_front_dist_m", 12.0)),
+                        status=str(telemetry.get("active_sign_rule", "OK")),
+                    )
 
-            # 9. Yarışma Hakemi Adımı
-            self._last_ref_state = self.referee.step(
-                dt, self.vehicle, self.track, active_obstacles, telemetry
-            )
-
-            # 10. Tüm Panelleri Çiz ve Ekranı Güncelle
-            self._render_gui(cam_frame_bgr, fused_objects, lidar_ranges, hit_points, telemetry)
-
-        # Temizlik
-        self._detector_worker.stop()
-        if self.controller.serial_conn is not None:
-            self.controller.serial_conn.close()
-        pygame.quit()
+                # 10. Tüm Panelleri Çiz ve Ekranı Güncelle
+                self._render_gui(cam_frame_bgr, fused_objects, lidar_ranges, hit_points, telemetry)
+        finally:
+            # Temizlik (Telemetri kaydı ve ESP32 güvenli duruşu dahil)
+            if self._telemetry_recorder is not None:
+                try:
+                    self._telemetry_recorder.close()
+                except Exception:
+                    pass
+            self._detector_worker.stop()
+            if self.controller.serial_conn is not None:
+                try:
+                    self.controller._build_esp32_packet(
+                        is_autonomous=False,
+                        has_obstacle=False,
+                        emergency_brake=True,
+                        target_speed=0.0,
+                        steer=0.0,
+                        min_dist_m=0.0,
+                        obs_angle_deg=0.0,
+                        sector_mask=0,
+                    )
+                except Exception:
+                    pass
+                try:
+                    self.controller.serial_conn.close()
+                except Exception:
+                    pass
+                self.serial_connected = False
+            pygame.quit()
         return 0
 
     def _render_gui(self, cam_frame_bgr, fused_objects, lidar_ranges, hit_points, telemetry):
@@ -625,10 +749,15 @@ class SimulatorApp:
         cv2.rectangle(cam_vis, (12, 600), (628, 628), hud_fg, 1)
         cv2.putText(cam_vis, track_hud_text, (20, 620), cv2.FONT_HERSHEY_SIMPLEX, 0.44, hud_fg, 1, cv2.LINE_AA)
 
-        # BGR'den RGB Pygame Surface'a Dönüştür
+        # BGR'den RGB Pygame Surface'a Dönüştür (önbellekli yüzey)
         cam_rgb = cv2.cvtColor(cam_vis, cv2.COLOR_BGR2RGB)
-        cam_surface = pygame.surfarray.make_surface(np.transpose(cam_rgb, (1, 0, 2)))
-        self.screen.blit(cam_surface, (16, 16))
+        cam_transposed = np.transpose(cam_rgb, (1, 0, 2))
+        if cam_transposed.shape[:2] == self._cam_surface.get_size():
+            pygame.surfarray.blit_array(self._cam_surface, cam_transposed)
+            self.screen.blit(self._cam_surface, (16, 16))
+        else:
+            cam_surface = pygame.surfarray.make_surface(cam_transposed)
+            self.screen.blit(cam_surface, (16, 16))
 
         # Kamera Paneli Çerçevesi ve Başlığı
         pygame.draw.rect(self.screen, (60, 68, 85), (16, 16, 640, 640), 2)
@@ -646,41 +775,42 @@ class SimulatorApp:
         # 2. SAĞ PANEL: 2B KUŞBAKIŞI PİST + 2B LİDAR + FOLLOW-THE-GAP YÖRÜNGESİ
         # =========================================================================
         map_rect = pygame.Rect(self.map_x, self.map_y, self.map_w, self.map_h)
-        pygame.draw.rect(self.screen, (22, 26, 35), map_rect)  # Harita arka planı
+        map_key = (id(self.track), round(self.scale, 6), round(self.origin_x, 3), round(self.origin_y, 3))
+        if self._cached_map_bg is None or self._cached_map_key != map_key:
+            bg = pygame.Surface((self.map_w, self.map_h))
+            bg.fill((22, 26, 35))
+            off_x, off_y = -self.map_x, -self.map_y
+            for (x1, y1), (x2, y2) in self.track.outer_walls:
+                sx1, sy1 = self.world_to_screen(x1, y1)
+                sx2, sy2 = self.world_to_screen(x2, y2)
+                pygame.draw.line(bg, (160, 170, 190), (sx1 + off_x, sy1 + off_y), (sx2 + off_x, sy2 + off_y), 3)
+            for (x1, y1), (x2, y2) in self.track.inner_walls:
+                sx1, sy1 = self.world_to_screen(x1, y1)
+                sx2, sy2 = self.world_to_screen(x2, y2)
+                pygame.draw.line(bg, (160, 170, 190), (sx1 + off_x, sy1 + off_y), (sx2 + off_x, sy2 + off_y), 3)
+            cl_pts = [(pt[0] + off_x, pt[1] + off_y) for pt in (self.world_to_screen(px, py) for px, py in self.track.centerline)]
+            if len(cl_pts) > 2:
+                pygame.draw.lines(bg, (60, 70, 90), True, cl_pts, 1)
+            (sl_x1, sl_y1), (sl_x2, sl_y2) = self.track.start_line
+            p1 = self.world_to_screen(sl_x1, sl_y1)
+            p2 = self.world_to_screen(sl_x2, sl_y2)
+            pygame.draw.line(bg, (240, 240, 240), (p1[0] + off_x, p1[1] + off_y), (p2[0] + off_x, p2[1] + off_y), 3)
+            self._cached_map_bg = bg
+            self._cached_map_key = map_key
 
-        # Pist Dış ve İç Bariyer Duvarlarını Çiz
-        for (x1, y1), (x2, y2) in self.track.outer_walls:
-            sx1, sy1 = self.world_to_screen(x1, y1)
-            sx2, sy2 = self.world_to_screen(x2, y2)
-            pygame.draw.line(self.screen, (160, 170, 190), (sx1, sy1), (sx2, sy2), 3)
-
-        for (x1, y1), (x2, y2) in self.track.inner_walls:
-            sx1, sy1 = self.world_to_screen(x1, y1)
-            sx2, sy2 = self.world_to_screen(x2, y2)
-            pygame.draw.line(self.screen, (160, 170, 190), (sx1, sy1), (sx2, sy2), 3)
-
-        # Kesikli Yarış Çizgisini Çiz
-        cl_pts = [self.world_to_screen(px, py) for px, py in self.track.centerline]
-        if len(cl_pts) > 2:
-            pygame.draw.lines(self.screen, (60, 70, 90), True, cl_pts, 1)
-
-        # Başlangıç Çizgisini Çiz
-        (sl_x1, sl_y1), (sl_x2, sl_y2) = self.track.start_line
-        p1 = self.world_to_screen(sl_x1, sl_y1)
-        p2 = self.world_to_screen(sl_x2, sl_y2)
-        pygame.draw.line(self.screen, (240, 240, 240), p1, p2, 3)
+        self.screen.blit(self._cached_map_bg, (self.map_x, self.map_y))
 
         # 2B LiDAR Işınları ve Çarpışma Noktalarını Çiz (L Tuşu ile Aç/Kapat)
         car_sx, car_sy = self.world_to_screen(self.vehicle.x, self.vehicle.y)
         if self.draw_lidar_rays:
-            lidar_surf = pygame.Surface((self.screen_w, self.screen_h), pygame.SRCALPHA)
+            self._lidar_surf.fill((0, 0, 0, 0))
             # Her 3 ışında bir çiz (görsel netlik ve yüksek FPS için)
             for i in range(0, len(hit_points), 3):
                 hx, hy = hit_points[i]
                 hsx, hsy = self.world_to_screen(hx, hy)
-                pygame.draw.line(lidar_surf, (30, 200, 240, 40), (car_sx, car_sy), (hsx, hsy), 1)
-                pygame.draw.circle(lidar_surf, (240, 70, 70, 180), (hsx, hsy), 2)
-            self.screen.blit(lidar_surf, (0, 0))
+                pygame.draw.line(self._lidar_surf, (30, 200, 240, 40), (car_sx, car_sy), (hsx, hsy), 1)
+                pygame.draw.circle(self._lidar_surf, (240, 70, 70, 180), (hsx, hsy), 2)
+            self.screen.blit(self._lidar_surf, (0, 0))
 
         # FTG Hedef Boşluk Açısı Yönelme Oku (Follow-The-Gap Target Vector)
         if self.is_autonomous and not self.vehicle.emergency_brake:
@@ -827,8 +957,19 @@ class SimulatorApp:
 
         # SÜTUN 4: Canlı ESP32 16-Bayt UART HEX Monitörü
         x_col4 = 920
-        serial_status = f"ESP32 PORT: {self.controller.serial_port}" if self.controller.serial_conn else "ESP32: SIMULASYON MODU"
-        port_col = (60, 240, 140) if self.controller.serial_conn else (255, 190, 40)
+        self.serial_connected = bool(
+            self.controller.serial_conn is not None
+            and getattr(self.controller.serial_conn, "is_open", True)
+        )
+        if self.serial_connected:
+            serial_status = f"ESP32 BAGLI: {self.controller.serial_port}"
+            port_col = (60, 240, 140)
+        elif getattr(self, "serial_error", None):
+            serial_status = f"ESP32 HATA: {self.serial_error}"
+            port_col = (255, 95, 95)
+        else:
+            serial_status = "ESP32: SIMULASYON MODU"
+            port_col = (255, 190, 40)
         self.screen.blit(self.font_med.render(f"CANLI UART MONİTÖRÜ (16-Bayt İkili Paket) | {serial_status}", True, port_col), (x_col4, panel_y + 12))
 
         # HEX Dökümü
@@ -866,41 +1007,49 @@ class SimulatorApp:
         pygame.display.flip()
 
     def _render_vehicle_2d(self, car_sx, car_sy):
-        """2B Haritada aracı Ackermann direksiyon tekerlekleriyle birlikte çizer."""
-        c_len = int(self.vehicle.length * self.scale)
-        c_wid = int(self.vehicle.width * self.scale)
-
-        # Şasi Yüzeyi
-        car_surf = pygame.Surface((c_len + 16, c_wid + 16), pygame.SRCALPHA)
-        center_x = (c_len + 16) // 2
-        center_y = (c_wid + 16) // 2
-
-        # Gövde Dikdörtgeni
-        body_rect = pygame.Rect(center_x - c_len // 2, center_y - c_wid // 2, c_len, c_wid)
-        pygame.draw.rect(car_surf, (20, 140, 255), body_rect, border_radius=3)
-        pygame.draw.rect(car_surf, (255, 255, 255), body_rect, 1, border_radius=3)
-
-        # Ön Tekerlekler (Direksiyon Açısı ile Döner)
+        """2B Haritada aracı Ackermann direksiyon tekerlekleriyle birlikte çizer (önbellekli sprite)."""
+        c_len = max(12, int(self.vehicle.length * self.scale))
+        c_wid = max(8, int(self.vehicle.width * self.scale))
         wheel_len = max(6, int(0.12 * self.scale))
         wheel_wid = max(3, int(0.05 * self.scale))
-        steer_deg = math.degrees(self.vehicle.steer)
 
-        def draw_wheel(wx, wy, angle):
+        body_key = (c_len, c_wid)
+        base_car_surf = self._car_body_cache.get(body_key)
+        if base_car_surf is None:
+            base_car_surf = pygame.Surface((c_len + 16, c_wid + 16), pygame.SRCALPHA)
+            center_x = (c_len + 16) // 2
+            center_y = (c_wid + 16) // 2
+            body_rect = pygame.Rect(center_x - c_len // 2, center_y - c_wid // 2, c_len, c_wid)
+            pygame.draw.rect(base_car_surf, (20, 140, 255), body_rect, border_radius=3)
+            pygame.draw.rect(base_car_surf, (255, 255, 255), body_rect, 1, border_radius=3)
+            pygame.draw.circle(base_car_surf, (255, 240, 100), (center_x + c_len // 2 - 1, center_y - c_wid // 3), 2)
+            pygame.draw.circle(base_car_surf, (255, 240, 100), (center_x + c_len // 2 - 1, center_y + c_wid // 3), 2)
+            self._car_body_cache[body_key] = base_car_surf
+
+        car_surf = base_car_surf.copy()
+        center_x = (c_len + 16) // 2
+        center_y = (c_wid + 16) // 2
+        steer_deg_int = int(round(math.degrees(self.vehicle.steer)))
+
+        def _get_wheel_sprite(angle_deg_int: int):
+            w_key = (wheel_len, wheel_wid, angle_deg_int)
+            cached = self._wheel_rot_cache.get(w_key)
+            if cached is not None:
+                return cached
             w_surf = pygame.Surface((wheel_len + 4, wheel_wid + 4), pygame.SRCALPHA)
             pygame.draw.rect(w_surf, (30, 30, 30), (2, 2, wheel_len, wheel_wid))
-            rot_w = pygame.transform.rotate(w_surf, angle)
-            car_surf.blit(rot_w, rot_w.get_rect(center=(wx, wy)))
+            rot_w = w_surf if angle_deg_int == 0 else pygame.transform.rotate(w_surf, angle_deg_int)
+            if len(self._wheel_rot_cache) > 256:
+                self._wheel_rot_cache.clear()
+            self._wheel_rot_cache[w_key] = rot_w
+            return rot_w
 
-        # Ön Sol, Ön Sağ Tekerlekler
-        draw_wheel(center_x + c_len // 2 - 4, center_y - c_wid // 2, steer_deg)
-        draw_wheel(center_x + c_len // 2 - 4, center_y + c_wid // 2, steer_deg)
-        # Arka Sabit Tekerlekler
-        draw_wheel(center_x - c_len // 2 + 4, center_y - c_wid // 2, 0)
-        draw_wheel(center_x - c_len // 2 + 4, center_y + c_wid // 2, 0)
-
-        # Ön Rüzgarlık / Farlar
-        pygame.draw.circle(car_surf, (255, 240, 100), (center_x + c_len // 2 - 1, center_y - c_wid // 3), 2)
-        pygame.draw.circle(car_surf, (255, 240, 100), (center_x + c_len // 2 - 1, center_y + c_wid // 3), 2)
+        front_wheel = _get_wheel_sprite(steer_deg_int)
+        rear_wheel = _get_wheel_sprite(0)
+        car_surf.blit(front_wheel, front_wheel.get_rect(center=(center_x + c_len // 2 - 4, center_y - c_wid // 2)))
+        car_surf.blit(front_wheel, front_wheel.get_rect(center=(center_x + c_len // 2 - 4, center_y + c_wid // 2)))
+        car_surf.blit(rear_wheel, rear_wheel.get_rect(center=(center_x - c_len // 2 + 4, center_y - c_wid // 2)))
+        car_surf.blit(rear_wheel, rear_wheel.get_rect(center=(center_x - c_len // 2 + 4, center_y + c_wid // 2)))
 
         # Şasiyi Araç Yaw Açısına Göre Döndür
         heading_deg = math.degrees(self.vehicle.heading)
@@ -908,7 +1057,7 @@ class SimulatorApp:
         self.screen.blit(rotated_car, rotated_car.get_rect(center=(car_sx, car_sy)))
 
 
-def main():
+def main(argv=None):
     configure_windows_console_utf8()
     parser = argparse.ArgumentParser(description="1:10 Otonom RC Araç Yarış ve Sensör Füzyonu Simülatörü")
     cfg = load_config()
@@ -935,7 +1084,9 @@ def main():
         help="Saf sensör modu: harita/engel oracle'ını kapat ve pure-onnx çıkarımı zorla",
     )
     parser.add_argument("--smoke-steps", type=int, default=0, help=">0 ise N sabit adımlık duman testi çalıştırıp çık")
-    args = parser.parse_args()
+    parser.add_argument("--record-telemetry", type=str, default=None, help="JSONL telemetri kayıt dosya yolu")
+    parser.add_argument("--replay-telemetry", type=str, default=None, help="JSONL telemetri tekrar oynatma dosya yolu")
+    args = parser.parse_args(argv)
 
     app = SimulatorApp(
         model_path=args.model,
@@ -947,6 +1098,8 @@ def main():
         pure_onnx=args.pure_onnx,
         smoke_steps=args.smoke_steps,
         strict_sensor_only=args.strict_sensor_only,
+        record_telemetry_path=args.record_telemetry,
+        replay_telemetry_path=args.replay_telemetry,
     )
     return app.run()
 

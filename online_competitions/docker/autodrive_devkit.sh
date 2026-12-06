@@ -32,14 +32,19 @@ elif [ -f "${PROJECT_ROOT}/install/setup.bash" ]; then
     source "${PROJECT_ROOT}/install/setup.bash"
 fi
 
-# 3. Select Python interpreter (prefer ai_env if available on host, else python3)
-if [ -x "/home/taha/ai_env/bin/python" ]; then
-    PYTHON_BIN="/home/taha/ai_env/bin/python"
+# 3. Select Python interpreter (prefer active virtualenv if set, else system python3)
+if [ -n "${VIRTUAL_ENV:-}" ] && [ -x "${VIRTUAL_ENV}/bin/python" ]; then
+    PYTHON_BIN="${VIRTUAL_ENV}/bin/python"
 else
     PYTHON_BIN="$(command -v python3)"
 fi
 
-export PYTHONPATH="${PROJECT_ROOT}:${ONLINE_COMP_DIR}:${PYTHONPATH:-}"
+NVIDIA_LIBS="$("${PYTHON_BIN}" -c "import glob, os, site; dirs=[]; [dirs.extend(glob.glob(os.path.join(p, 'nvidia', '*', 'lib'))) for p in (site.getsitepackages() if hasattr(site, 'getsitepackages') else [])]; print(':'.join(d for d in sorted(set(dirs)) if os.path.isdir(d)))" 2>/dev/null || true)"
+if [ -n "${NVIDIA_LIBS}" ]; then
+    export LD_LIBRARY_PATH="${NVIDIA_LIBS}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+fi
+
+export PYTHONPATH="${PROJECT_ROOT}:${ONLINE_COMP_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
 export PYTHONUNBUFFERED=1
 
 RACE_PHASE="${RACE_PHASE:-qualification}"

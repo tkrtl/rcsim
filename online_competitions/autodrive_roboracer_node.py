@@ -42,6 +42,7 @@ from ros2_online_race_node import (
     quaternion_to_yaw,
     run_local_ros2_emulation_loop,
     run_standalone_selftest,
+    spin_ros2_node,
 )
 
 try:
@@ -129,6 +130,12 @@ def main() -> int:
         help="Optional step limit for local emulation",
     )
     parser.add_argument(
+        "--record-telemetry",
+        type=str,
+        default=None,
+        help="Optional JSONL telemetry output path",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="Run offline self-test and exit",
@@ -171,6 +178,7 @@ def main() -> int:
             race_phase=race_phase,
             autodrive_ns=autodrive_ns,
             use_sim_time=bool(args.use_sim_time),
+            record_telemetry_path=args.record_telemetry,
         )
         return 0
 
@@ -184,9 +192,10 @@ def main() -> int:
         race_phase=race_phase,
         autodrive_ns=autodrive_ns,
         use_sim_time=bool(args.use_sim_time),
+        record_telemetry_path=args.record_telemetry,
     )
     try:
-        rclpy.spin(node)
+        spin_ros2_node(node, rclpy)
     except KeyboardInterrupt:
         pass
     finally:
