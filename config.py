@@ -43,6 +43,7 @@ DEFAULT_CONFIG = {
         "width_m": 0.28,
         "length_m": 0.46,
         "radius_m": 0.18,
+        # Tekil max_steer_deg önceliği: efektif limit min(vehicle.max_steer_deg, control.max_steer_deg)
         "max_steer_deg": 26.0,
         "max_speed_mps": 10.0,
         "max_accel_mps2": 4.5,
@@ -62,8 +63,9 @@ DEFAULT_CONFIG = {
     "control": {
         "v_min_mps": 1.2,
         "v_max_mps": 6.5,
-        "max_speed_mps": 6.5,
+        # Tekil max_steer_deg önceliği: min(vehicle.max_steer_deg, control.max_steer_deg)
         "max_steer_deg": 26.0,
+        "strict_sensor_only": False,
         "safety_margin_m": 0.08,
         "disparity_thresh_m": 0.30,
         "ttc_brake_sec": 0.28,
@@ -75,6 +77,7 @@ DEFAULT_CONFIG = {
     "perception": {
         "async_inference": True,
         "stale_after_ms": 650,
+        "stale_decay_sec": 1.5,
         "tracking": {
             "enabled": True,
             "iou_threshold": 0.30,
@@ -262,7 +265,19 @@ def imwrite_unicode(path: str, img) -> bool:
         return False
 
 
-def get_preferred_onnx_providers(ort_module) -> list:
+def get_effective_max_steer_deg(cfg=None) -> float:
+    """Tekil direksiyon limiti: min(vehicle.max_steer_deg, control.max_steer_deg) döndürür."""
+    resolved = load_config() if cfg is None else cfg
+    veh_deg = float(resolved.get("vehicle", {}).get("max_steer_deg", 26.0))
+    ctrl_deg = float(resolved.get("control", {}).get("max_steer_deg", veh_deg))
+    return min(veh_deg, ctrl_deg)
+
+
+def get_preferred_onnx_providers(
+    ort_module,
+    enable_trt: bool = False,
+    trt_cache_dir: str | None = None,
+) -> list:
     """Kullanılabilir en hızlı ONNX Runtime execution provider sırasını döndürür."""
     if ort_module is None:
         return ["CPUExecutionProvider"]
@@ -271,9 +286,44 @@ def get_preferred_onnx_providers(ort_module) -> list:
     except Exception:
         return ["CPUExecutionProvider"]
 
+    use_trt = bool(enable_trt) or os.environ.get("RC_SIM_ENABLE_TRT", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
     providers = []
+    if use_trt and "TensorrtExecutionProvider" in avail:
+        cache_path = (
+            resolve_path(trt_cache_dir)
+            if trt_cache_dir
+            else os.path.join(BASE_DIR, "models", ".trt_cache")
+        )
+        try:
+            os.makedirs(cache_path, exist_ok=True)
+        except OSError:
+            pass
+        providers.append(
+            (
+                "TensorrtExecutionProvider",
+                {
+                    "trt_fp16_enable": True,
+                    "trt_engine_cache_enable": True,
+                    "trt_engine_cache_path": cache_path,
+                },
+            )
+        )
     if "CUDAExecutionProvider" in avail:
-        providers.append("CUDAExecutionProvider")
+        providers.append(
+            (
+                "CUDAExecutionProvider",
+                {
+                    "cudnn_conv_algo_search": "HEURISTIC",
+                    "do_copy_in_default_stream": "1",
+                },
+            )
+        )
     if "DmlExecutionProvider" in avail:
         providers.append("DmlExecutionProvider")
     if "CPUExecutionProvider" in avail or not providers:

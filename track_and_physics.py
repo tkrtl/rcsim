@@ -250,6 +250,16 @@ class Obstacle:
 
                 if self._should_opponent_yield(track, obstacles, dt):
                     speed = 0.0
+                if ego_vehicle is not None and speed > 0.0:
+                    edx = float(ego_vehicle.x) - self.x
+                    edy = float(ego_vehicle.y) - self.y
+                    cos_h = math.cos(self.heading)
+                    sin_h = math.sin(self.heading)
+                    e_fwd = edx * cos_h + edy * sin_h
+                    e_lat = abs(-edx * sin_h + edy * cos_h)
+                    if 0.0 < e_fwd <= 1.35 and e_lat <= 0.65:
+                        ego_v = max(0.0, float(getattr(ego_vehicle, "speed", 0.0)))
+                        speed = 0.0 if e_fwd <= 0.85 else min(speed, ego_v)
 
                 target_heading = math.atan2(dy, dx)
                 diff = (target_heading - self.heading + math.pi) % (2.0 * math.pi) - math.pi
@@ -438,19 +448,32 @@ class AckermannVehicle:
             if track is not None:
                 self.resolve_wall_collision(track)
             if obstacles is not None:
-                self.resolve_obstacle_collision(obstacles)
+                obs_hit = self.resolve_obstacle_collision(obstacles)
+                if obs_hit and track is not None:
+                    prev_wall_collided = bool(self.collided)
+                    prev_pen = float(self.last_wall_penetration_m)
+                    self.resolve_wall_collision(track)
+                    if prev_wall_collided and not self.collided:
+                        self.collided = True
+                        self.last_wall_penetration_m = prev_pen
             return
 
         is_realistic = self.realism.mode == "realistic"
         self._sim_time += dt
 
-        # 1. Direksiyon Açısı Aktüatör Simülasyonu (Gecikme halkası + Ölü bant + Hız sınırı)
+        # 1. Direksiyon Açısı Aktüatör Simülasyonu (Zaman-enterpolasyonlu gecikme halkası + Ölü bant + Hız sınırı)
         if is_realistic:
             self._steer_buffer.append((self._sim_time, float(self.target_steer)))
             cutoff = self._sim_time - max(0.0, self.realism.servo_latency_sec)
             while len(self._steer_buffer) > 1 and self._steer_buffer[1][0] <= cutoff:
                 self._steer_buffer.popleft()
-            desired_steer = self._steer_buffer[0][1]
+            if len(self._steer_buffer) >= 2 and self._steer_buffer[0][0] < cutoff < self._steer_buffer[1][0]:
+                t0, s0 = self._steer_buffer[0]
+                t1, s1 = self._steer_buffer[1]
+                interp_alpha = (cutoff - t0) / max(1e-9, t1 - t0)
+                desired_steer = s0 + interp_alpha * (s1 - s0)
+            else:
+                desired_steer = self._steer_buffer[0][1]
             deadband_rad = math.radians(max(0.0, self.realism.servo_deadband_deg))
             steer_diff = desired_steer - self.steer
             if abs(steer_diff) < deadband_rad:
@@ -524,26 +547,50 @@ class AckermannVehicle:
                     self.speed -= math.copysign(min(abs(self.speed), drag_dv), self.speed)
 
         self.speed = max(-2.5, min(self.max_speed, self.speed))
-        self.long_accel_mps2 = (self.speed - prev_speed) / dt
 
-        # 3. Ackermann Bisiklet Modeli + Gerçekçi Yanal Lastik Kayması ve Sürtünme Dairesi
+        if is_realistic:
+            mu = max(0.05, float(self.realism.tire_grip_mu))
+            if self._is_on_zebra_crossing(track, obstacles):
+                mu *= 0.82
+            max_total_accel = max(0.05 * 9.81, mu * 9.81)
+
+            # Coupled longitudinal / lateral friction ellipse: F_x and F_y both bounded by mu * g
+            raw_long_accel = (self.speed - prev_speed) / dt
+            a_lat_demand = prev_speed * ((prev_speed / self.L) * math.tan(self.steer))
+            if self.emergency_brake:
+                a_long_avail = max_total_accel
+            else:
+                lat_cap_sq = min(a_lat_demand * a_lat_demand, 0.80 * max_total_accel * max_total_accel)
+                a_long_avail = math.sqrt(max(0.0, max_total_accel * max_total_accel - lat_cap_sq))
+            if abs(raw_long_accel) > a_long_avail:
+                clamped_long = math.copysign(a_long_avail, raw_long_accel)
+                self.speed = max(-2.5, min(self.max_speed, prev_speed + clamped_long * dt))
+                self.long_accel_mps2 = clamped_long
+            else:
+                self.long_accel_mps2 = raw_long_accel
+        else:
+            self.long_accel_mps2 = (self.speed - prev_speed) / dt
+
+        # 3. Ackermann Bisiklet Modeli + Gerçekçi Yanal Lastik Kayması ve Sürtünme Elipsi
         yaw_rate_kin = (self.speed / self.L) * math.tan(self.steer)
 
         if is_realistic:
-            mu = float(self.realism.tire_grip_mu)
-            if self._is_on_zebra_crossing(track, obstacles):
-                mu *= 0.82
-            max_total_accel = max(1.0, mu * 9.81)
-            long_sq = min(self.long_accel_mps2 * self.long_accel_mps2, 0.85 * max_total_accel * max_total_accel)
-            a_lat_avail = math.sqrt(max(0.5, max_total_accel * max_total_accel - long_sq))
+            long_sq = min(self.long_accel_mps2 * self.long_accel_mps2, max_total_accel * max_total_accel)
+            a_lat_avail = math.sqrt(max(0.0, max_total_accel * max_total_accel - long_sq))
 
             a_lat_req = self.speed * yaw_rate_kin
-            if abs(a_lat_req) > a_lat_avail:
-                a_lat_actual = math.copysign(a_lat_avail, a_lat_req)
-                excess_ratio = (abs(a_lat_req) - a_lat_avail) / max(0.5, a_lat_avail)
+            if a_lat_avail > 1e-4:
+                # Smooth C1 linear-to-saturated lateral tire grip curve bounded by a_lat_avail
+                u_lat = abs(a_lat_req) / a_lat_avail
+                if u_lat <= 0.65:
+                    sat_ratio = u_lat
+                else:
+                    sat_ratio = 0.65 + 0.35 * math.tanh((u_lat - 0.65) / 0.35)
+                a_lat_actual = math.copysign(a_lat_avail * sat_ratio, a_lat_req)
+                excess_ratio = max(0.0, (abs(a_lat_req) - abs(a_lat_actual)) / max(0.25, a_lat_avail))
             else:
-                a_lat_actual = a_lat_req
-                excess_ratio = 0.0
+                a_lat_actual = 0.0
+                excess_ratio = abs(a_lat_req) / 0.25
 
             self.lat_accel_mps2 = a_lat_actual
             yaw_rate_eff = (a_lat_actual / self.speed) if abs(self.speed) > 0.1 else yaw_rate_kin
@@ -582,7 +629,14 @@ class AckermannVehicle:
         if track is not None:
             self.resolve_wall_collision(track)
         if obstacles is not None:
-            self.resolve_obstacle_collision(obstacles)
+            obs_hit = self.resolve_obstacle_collision(obstacles)
+            if obs_hit and track is not None:
+                prev_wall_collided = bool(self.collided)
+                prev_pen = float(self.last_wall_penetration_m)
+                self.resolve_wall_collision(track)
+                if prev_wall_collided and not self.collided:
+                    self.collided = True
+                    self.last_wall_penetration_m = prev_pen
 
     def _inward_segment_normal(self, track, dx, dy, seg_len, proj_x, proj_y):
         """Segment merkezine düşen çakışma durumunda gerçek pist-içi normal vektörü döndürür."""
@@ -638,6 +692,7 @@ class AckermannVehicle:
             point_hit = False
             best_d = 1e9
             best_seg = None
+            point_contacts = []
 
             for (x1, y1), (x2, y2) in track.wall_segments:
                 dx = x2 - x1
@@ -646,7 +701,8 @@ class AckermannVehicle:
                 if l2 < 1e-6:
                     continue
 
-                t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / l2))
+                t_raw = ((px - x1) * dx + (py - y1) * dy) / l2
+                t = max(0.0, min(1.0, t_raw))
                 proj_x = x1 + t * dx
                 proj_y = y1 + t * dy
 
@@ -662,11 +718,19 @@ class AckermannVehicle:
                         rx = (px - proj_x) / dist
                         ry = (py - proj_y) / dist
                         if has_cl and (rx * inx + ry * iny) < -0.25:
-                            _apply_contact(inx, iny, car_half_w + dist)
+                            point_contacts.append((dist, inx, iny, car_half_w + dist, 0.0 < t_raw < 1.0))
                         else:
-                            _apply_contact(rx, ry, car_half_w - dist)
+                            point_contacts.append((dist, rx, ry, car_half_w - dist, 0.0 < t_raw < 1.0))
                     else:
-                        _apply_contact(inx, iny, car_half_w)
+                        point_contacts.append((dist, inx, iny, car_half_w, 0.0 < t_raw < 1.0))
+
+            if point_contacts:
+                min_contact_d = min(c[0] for c in point_contacts)
+                for dist, cnx, cny, overlap, is_interior in point_contacts:
+                    # Drop tessellation vertex artifacts from adjacent collinear segments when closer contact exists
+                    if not is_interior and dist > min_contact_d + 1e-3:
+                        continue
+                    _apply_contact(cnx, cny, overlap)
 
             if not point_hit and has_cl and best_seg is not None and best_d < outward_guard_max:
                 dx, dy, l2, proj_x, proj_y = best_seg
@@ -691,7 +755,7 @@ class AckermannVehicle:
             elif worst_v_dot_n < 0.0 and impact_normal is not None:
                 nx, ny = impact_normal
                 h_dot_n = cos_h * nx + sin_h * ny
-                tangent_factor = max(0.0, 1.0 - h_dot_n * h_dot_n)
+                tangent_factor = math.sqrt(max(0.0, 1.0 - h_dot_n * h_dot_n))
                 self.speed = self.speed * tangent_factor * 0.70
                 if abs(self.speed) < 1e-4:
                     self.speed = 0.0
@@ -900,7 +964,9 @@ class RaceTrack:
         highway_zones=None,
         no_entry_zones=None,
     ):
-        track_cfg = (cfg or load_config()).get("track", {})
+        resolved_cfg = cfg if cfg is not None else load_config()
+        self.cfg = resolved_cfg
+        track_cfg = resolved_cfg.get("track", {})
         self.width_m = float(track_cfg.get("width_m", 28.5)) if width_m is None else float(width_m)
         self.height_m = float(track_cfg.get("height_m", 11.0)) if height_m is None else float(height_m)
 
@@ -1134,7 +1200,9 @@ class RaceTrack:
 
         max_curv = float(max(curv_slice))
         is_approaching_curve = max_curv > 0.20
-        safe_corner_speed = math.sqrt(4.5 / max(0.04, max_curv))
+        realism_cfg = (self.cfg.get("realism") or {}) if isinstance(getattr(self, "cfg", None), dict) else {}
+        tire_mu = max(0.05, float(realism_cfg.get("tire_grip_mu", 0.85)))
+        safe_corner_speed = math.sqrt((tire_mu * 9.81) / max(0.04, max_curv))
 
         return {
             "closest_idx": closest_idx,
@@ -1246,28 +1314,46 @@ class LiDAR2D:
                 t_masked = np.where(hit, t, self.max_range)
                 ranges = np.minimum(ranges, np.min(t_masked, axis=0))
 
-        # 2. Engeller ile Işın Kesişimi (Asfalt boyaları hariç dairesel hacimler)
+        # 2. Engeller ile Işın Kesişimi (Asfalt boyaları hariç; rc_car için 3-daireli kapsül)
         if obstacles:
             for obs in obstacles:
                 if obs.cls_id in (12, 13):
                     continue
-                ox = obs.x - car_x
-                oy = obs.y - car_y
-                obs_r = float(getattr(obs, "lidar_radius", obs.radius))
-                dist_to_obs = math.hypot(ox, oy)
-                if dist_to_obs > self.max_range + obs_r:
-                    continue
+                if obs.cls_id == 0:
+                    obs_w = float(getattr(obs, "width", 0.28))
+                    obs_l = float(getattr(obs, "length", 0.46))
+                    obs_r = obs_w * 0.5
+                    obs_off = max(0.0, obs_l * 0.5 - obs_r)
+                    if obs_off > 1e-4:
+                        oc, os_ = math.cos(obs.heading), math.sin(obs.heading)
+                        centers = (
+                            (obs.x + obs_off * oc, obs.y + obs_off * os_),
+                            (obs.x, obs.y),
+                            (obs.x - obs_off * oc, obs.y - obs_off * os_),
+                        )
+                    else:
+                        centers = ((obs.x, obs.y),)
+                else:
+                    obs_r = float(getattr(obs, "lidar_radius", obs.radius))
+                    centers = ((obs.x, obs.y),)
 
-                proj = ox * ray_dx + oy * ray_dy
-                perp_sq = (dist_to_obs * dist_to_obs) - (proj * proj)
                 r_sq = obs_r * obs_r
+                for cx, cy in centers:
+                    ox = cx - car_x
+                    oy = cy - car_y
+                    dist_to_obs = math.hypot(ox, oy)
+                    if dist_to_obs > self.max_range + obs_r:
+                        continue
 
-                obs_hit_mask = (proj > 0.05) & (perp_sq >= 0.0) & (perp_sq <= r_sq)
-                if np.any(obs_hit_mask):
-                    d_hit = proj[obs_hit_mask] - np.sqrt(np.maximum(0.0, r_sq - perp_sq[obs_hit_mask]))
-                    closer_mask = (d_hit > 0.05) & (d_hit < ranges[obs_hit_mask])
-                    indices = np.where(obs_hit_mask)[0][closer_mask]
-                    ranges[indices] = d_hit[closer_mask]
+                    proj = ox * ray_dx + oy * ray_dy
+                    perp_sq = (dist_to_obs * dist_to_obs) - (proj * proj)
+
+                    obs_hit_mask = (proj > 0.05) & (perp_sq >= 0.0) & (perp_sq <= r_sq)
+                    if np.any(obs_hit_mask):
+                        d_hit = proj[obs_hit_mask] - np.sqrt(np.maximum(0.0, r_sq - perp_sq[obs_hit_mask]))
+                        closer_mask = (d_hit > 0.05) & (d_hit < ranges[obs_hit_mask])
+                        indices = np.where(obs_hit_mask)[0][closer_mask]
+                        ranges[indices] = d_hit[closer_mask]
 
         # 3. Gerçekçi LiDAR Sensör Gürültüsü ve Işın Düşümü (Dropout)
         active_realism = _resolve_realism_arg(realism) if realism is not None else self.realism
@@ -1320,6 +1406,7 @@ class AIRivalDriver:
         )
         self._wp_idx = int(obs.meta.get("wp_idx", 0))
         self._filtered_steer = 0.0
+        self._filtered_speed = float(self.vehicle.speed)
         self._recovery_timer = 0.0
         self._recovery_dir = 1.0
         self._stuck_timer = 0.0
@@ -1402,10 +1489,26 @@ class AIRivalDriver:
         front_clear = float(np.min(f_ranges[narrow_mask])) if np.any(narrow_mask) else float(np.min(f_ranges))
         wide_clear = float(np.min(f_ranges[wide_mask])) if np.any(wide_mask) else front_clear
 
-        # 1. Safety Bubble (en yakın engele güvenli yarıçap tamponu)
+        # 1. Disparity Extender (önce keskin derinlik sıçramalarında gövde genişliğini uzat; 0.0 kenar yayılmasını önle)
+        disp_thresh = 0.28
+        ext_r = 0.28
         proc = f_ranges.copy()
-        min_idx = int(np.argmin(proc))
-        min_d = float(proc[min_idx])
+        for i in range(n_f - 1):
+            d0 = f_ranges[i]
+            d1 = f_ranges[i + 1]
+            if abs(d1 - d0) > disp_thresh:
+                d_near = min(d0, d1)
+                span = max(2, int(math.ceil(math.asin(min(1.0, ext_r / max(0.18, d_near))) / max(1e-4, angle_inc))))
+                if d0 < d1:
+                    hi = min(n_f, i + 1 + span)
+                    proc[i + 1 : hi] = np.minimum(proc[i + 1 : hi], d0)
+                else:
+                    lo = max(0, i + 1 - span)
+                    proc[lo : i + 1] = np.minimum(proc[lo : i + 1], d1)
+
+        # 2. Safety Bubble (en yakın ham engele güvenli yarıçap tamponu)
+        min_idx = int(np.argmin(f_ranges))
+        min_d = float(f_ranges[min_idx])
         if min_d < 2.2:
             bubble_r = 0.34
             half_ang = math.asin(min(1.0, bubble_r / max(0.15, min_d)))
@@ -1413,27 +1516,6 @@ class AIRivalDriver:
             b_lo = max(0, min_idx - bubble_rays)
             b_hi = min(n_f, min_idx + bubble_rays + 1)
             proc[b_lo:b_hi] = 0.0
-
-        # 2. Disparity Extender (keskin derinlik sıçramalarında gövde genişliğini uzat)
-        disp_thresh = 0.28
-        ext_r = 0.28
-        ext_proc = proc.copy()
-        for i in range(n_f - 1):
-            d0 = proc[i]
-            d1 = proc[i + 1]
-            if abs(d1 - d0) > disp_thresh:
-                d_near = min(d0, d1)
-                if d_near <= 0.05:
-                    span = 4
-                else:
-                    span = max(2, int(math.ceil(math.asin(min(1.0, ext_r / max(0.18, d_near))) / max(1e-4, angle_inc))))
-                if d0 < d1:
-                    hi = min(n_f, i + 1 + span)
-                    ext_proc[i + 1 : hi] = np.minimum(ext_proc[i + 1 : hi], d0)
-                else:
-                    lo = max(0, i + 1 - span)
-                    ext_proc[lo : i + 1] = np.minimum(ext_proc[lo : i + 1], d1)
-        proc = ext_proc
 
         # 3. Follow-The-Gap (en geniş / en derin geçilebilir boşluk)
         gap_thresh = max(0.70, min(1.75, float(np.max(proc)) * 0.42))
@@ -1630,7 +1712,7 @@ class AIRivalDriver:
             raw_angle = 0.55 * raw_angle + 0.45 * evade_angle
 
         steer_cmd = float(np.clip(raw_angle * 0.95, -self.vehicle.max_steer, self.vehicle.max_steer))
-        alpha_s = min(1.0, 12.0 * dt)
+        alpha_s = 1.0 - math.exp(-12.0 * dt)
         self._filtered_steer += alpha_s * (steer_cmd - self._filtered_steer)
         steer_out = float(np.clip(self._filtered_steer, -self.vehicle.max_steer, self.vehicle.max_steer))
 
@@ -1673,6 +1755,16 @@ class AIRivalDriver:
                     self._stuck_timer = 0.0
             else:
                 self._stuck_timer = max(0.0, self._stuck_timer - dt)
+
+        if not yielding and not emergency_brake and self._recovery_timer <= 0.0:
+            if target_speed > self._filtered_speed:
+                alpha_v = 1.0 - math.exp(-12.0 * dt)
+                self._filtered_speed += alpha_v * (target_speed - self._filtered_speed)
+                target_speed = self._filtered_speed
+            else:
+                self._filtered_speed = float(target_speed)
+        else:
+            self._filtered_speed = float(target_speed)
 
         # 5. Gerçek Ackermann Fiziği ve Duvar/Engel Çarpışma Çözümlemesi
         self.vehicle.target_steer = steer_out

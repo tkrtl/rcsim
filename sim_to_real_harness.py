@@ -109,8 +109,9 @@ def apply_servo_imperfections(
 
 class DynamicSlipEstimator:
     """
-    Estimates understeer slip deficit against the Ackermann kinematic yaw rate
-    and provides bounded slip-aware steering compensation above 1.5 m/s.
+    Estimates understeer slip deficit and oversteer excess yaw against a
+    servo-lag-compensated Ackermann kinematic yaw rate, providing bounded
+    slip-aware steering compensation and symmetric countersteer damping above 1.5 m/s.
     """
 
     def __init__(
@@ -118,43 +119,85 @@ class DynamicSlipEstimator:
         wheelbase_m: float = 0.32,
         understeer_gradient: float = 0.015,
         max_gain: float = 1.25,
+        servo_tau_sec: float = 0.03,
+        min_gain: float = 0.55,
+        oversteer_damping: float = 0.35,
+        countersteer_gain: float = 0.06,
     ) -> None:
         self.wheelbase_m: float = max(1e-3, float(wheelbase_m))
         self.understeer_gradient: float = max(0.0, float(understeer_gradient))
         self.max_gain: float = max(1.0, float(max_gain))
+        self.servo_tau_sec: float = max(0.0, float(servo_tau_sec))
+        self.min_gain: float = min(1.0, max(0.1, float(min_gain)))
+        self.oversteer_damping: float = max(0.0, float(oversteer_damping))
+        self.countersteer_gain: float = max(0.0, float(countersteer_gain))
+        self._filtered_steer: float = 0.0
         self.last_estimate: Optional[Dict[str, float]] = None
+
+    def reset(self) -> None:
+        self._filtered_steer = 0.0
+        self.last_estimate = None
 
     def update(
         self,
         cmd_steer_rad: float,
         speed_mps: float,
         measured_yaw_rate_rad_s: float,
+        dt: Optional[float] = None,
     ) -> Dict[str, float]:
-        """Compute expected kinematic yaw rate, understeer slip residual, and gain."""
+        """Compute servo-lag-compensated expected yaw rate, slip residual, and gain/damping."""
         steer = max(-1.4, min(1.4, float(cmd_steer_rad)))
+        if dt is not None and float(dt) > 0.0 and self.servo_tau_sec > 0.0:
+            alpha = 1.0 - math.exp(-float(dt) / self.servo_tau_sec)
+            self._filtered_steer += alpha * (steer - self._filtered_steer)
+            eff_steer = self._filtered_steer
+        else:
+            self._filtered_steer = steer
+            eff_steer = steer
+
         speed = float(speed_mps)
         meas_yaw = float(measured_yaw_rate_rad_s)
-        expected_yaw = (speed / self.wheelbase_m) * math.tan(steer)
+        expected_yaw = (speed / self.wheelbase_m) * math.tan(eff_steer)
 
-        if abs(expected_yaw) < 1e-3 or abs(speed) <= 0.1:
-            slip_residual_ratio = 0.0
-        else:
+        slip_residual_ratio = 0.0
+        oversteer_ratio = 0.0
+        gain = 1.0
+        countersteer_rad = 0.0
+        understeer_detected = False
+        oversteer_detected = False
+
+        abs_exp = abs(expected_yaw)
+        abs_meas = abs(meas_yaw)
+        same_or_zero = (abs_exp < 1e-3) or (meas_yaw * expected_yaw >= 0.0)
+
+        if abs_exp >= 1e-3 and abs(speed) > 0.1 and abs_meas <= abs_exp:
             turn_sign = 1.0 if expected_yaw >= 0.0 else -1.0
-            deficit = max(0.0, abs(expected_yaw) - meas_yaw * turn_sign)
-            slip_residual_ratio = min(1.5, deficit / max(abs(expected_yaw), 0.25))
-
-        if speed > 1.5 and slip_residual_ratio > 0.0:
-            gain = 1.0 + self.understeer_gradient * (speed * speed) * slip_residual_ratio
-            gain = min(self.max_gain, max(1.0, gain))
-        else:
-            gain = 1.0
+            deficit = max(0.0, abs_exp - meas_yaw * turn_sign)
+            slip_residual_ratio = min(1.5, deficit / max(abs_exp, 0.25))
+            if speed > 1.5 and slip_residual_ratio > 0.0:
+                gain = min(
+                    self.max_gain,
+                    max(1.0, 1.0 + self.understeer_gradient * (speed * speed) * slip_residual_ratio),
+                )
+                understeer_detected = gain > 1.0
+        elif speed > 1.5 and same_or_zero and abs_meas > abs_exp + 1e-3:
+            excess = abs_meas - abs_exp
+            oversteer_ratio = min(1.5, excess / max(abs_exp, 0.25))
+            gain = max(self.min_gain, min(1.0, 1.0 - self.oversteer_damping * oversteer_ratio))
+            countersteer_raw = -self.countersteer_gain * (meas_yaw - expected_yaw) / max(1.0, speed)
+            countersteer_rad = max(-0.18, min(0.18, countersteer_raw))
+            oversteer_detected = True
 
         result = {
             "expected_yaw_rate_rad_s": float(expected_yaw),
             "measured_yaw_rate_rad_s": float(meas_yaw),
+            "effective_steer_rad": float(eff_steer),
             "slip_residual_ratio": float(slip_residual_ratio),
+            "oversteer_ratio": float(oversteer_ratio),
             "compensation_gain": float(gain),
-            "understeer_detected": 1.0 if (speed > 1.5 and gain > 1.0) else 0.0,
+            "countersteer_rad": float(countersteer_rad),
+            "understeer_detected": 1.0 if understeer_detected else 0.0,
+            "oversteer_detected": 1.0 if oversteer_detected else 0.0,
         }
         self.last_estimate = result
         return result
@@ -165,11 +208,12 @@ class DynamicSlipEstimator:
         speed_mps: float,
         measured_yaw_rate_rad_s: float,
         max_steer_rad: float = 0.454,
+        dt: Optional[float] = None,
     ) -> float:
-        """Return bounded slip-compensated steering angle when understeer occurs > 1.5 m/s."""
-        est = self.update(cmd_steer_rad, speed_mps, measured_yaw_rate_rad_s)
+        """Return bounded slip-compensated or oversteer-damped steering angle above 1.5 m/s."""
+        est = self.update(cmd_steer_rad, speed_mps, measured_yaw_rate_rad_s, dt=dt)
         max_s = max(0.0, float(max_steer_rad))
-        compensated = float(cmd_steer_rad) * est["compensation_gain"]
+        compensated = float(cmd_steer_rad) * est["compensation_gain"] + est["countersteer_rad"]
         return float(max(-max_s, min(max_s, compensated)))
 
 
@@ -178,17 +222,23 @@ def _crossed_start_line(
     curr_xy: Tuple[float, float],
     start_line: Tuple[Tuple[float, float], Tuple[float, float]],
 ) -> bool:
-    """Detect forward crossing across the vertical start/finish segment."""
+    """Detect directed forward crossing across an arbitrary oriented start/finish segment."""
     (x1, y1), (x2, y2) = start_line
-    if abs(x2 - x1) > abs(y2 - y1):
+    sx = float(x2) - float(x1)
+    sy = float(y2) - float(y1)
+    dx = float(curr_xy[0]) - float(prev_xy[0])
+    dy = float(curr_xy[1]) - float(prev_xy[1])
+
+    # Positive cross product (d x s > 0) matches forward crossing of (inner -> outer) segments.
+    denom = dx * sy - dy * sx
+    if denom <= 1e-9:
         return False
-    px, py = prev_xy
-    cx, cy = curr_xy
-    if not (px < x1 <= cx):
-        return False
-    denom = (cx - px) if abs(cx - px) > 1e-9 else 1e-9
-    y_cross = py + (cy - py) * ((x1 - px) / denom)
-    return min(y1, y2) <= y_cross <= max(y1, y2)
+
+    rx = float(x1) - float(prev_xy[0])
+    ry = float(y1) - float(prev_xy[1])
+    t = (rx * sy - ry * sx) / denom
+    u = (rx * dy - ry * dx) / denom
+    return (1e-9 < t <= 1.0 + 1e-9) and (-1e-9 <= u <= 1.0 + 1e-9)
 
 
 def _sector_index(
@@ -248,7 +298,6 @@ def run_sim_to_real_stress_test(
 
     rng = np.random.default_rng(int(seed))
     latency_buffer = SensorLatencyBuffer(delay_sec=delay_sec)
-    slip_estimator = DynamicSlipEstimator(wheelbase_m=vehicle.L)
 
     total_len = max(1e-6, float(track.total_track_length))
     prev_xy = (vehicle.x, vehicle.y)
@@ -287,6 +336,11 @@ def run_sim_to_real_stress_test(
             delayed_ranges = latency_buffer.pop_delayed(sim_time, default=last_delayed_ranges)
             last_delayed_ranges = delayed_ranges
 
+            imu_yaw_rate: Optional[float] = None
+            if use_slip_compensation:
+                imu = vehicle.read_imu(rng=rng)
+                imu_yaw_rate = float(imu["yaw_rate_rps"])
+
             ctrl = brain.compute_lidar_camera_control(
                 ranges=delayed_ranges,
                 angle_min=float(lidar.relative_angles[0]),
@@ -294,17 +348,10 @@ def run_sim_to_real_stress_test(
                 current_speed_mps=vehicle.speed,
                 camera_frame_bgr=None,
                 dt=dt_f,
+                yaw_rate_rad_s=imu_yaw_rate,
             )
 
             cmd_steer = float(ctrl.steering_rad)
-            if use_slip_compensation:
-                imu = vehicle.read_imu(rng=rng)
-                cmd_steer = slip_estimator.slip_compensated_steer(
-                    cmd_steer,
-                    vehicle.speed,
-                    imu["yaw_rate_rps"],
-                    max_steer_rad=vehicle.max_steer,
-                )
 
             actuated_steer = apply_servo_imperfections(
                 prev_actuated_steer,

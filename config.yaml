@@ -29,6 +29,7 @@ vehicle:
   width_m: 0.28
   length_m: 0.46
   radius_m: 0.18
+  # Tekil max_steer_deg önceliği: efektif direksiyon limiti min(vehicle.max_steer_deg, control.max_steer_deg)
   max_steer_deg: 26.0
   max_speed_mps: 10.0
   max_accel_mps2: 4.5
@@ -48,8 +49,9 @@ track:
 control:
   v_min_mps: 1.2
   v_max_mps: 6.5
-  max_speed_mps: 6.5
+  # Tekil max_steer_deg önceliği: min(vehicle.max_steer_deg, control.max_steer_deg)
   max_steer_deg: 26.0
+  strict_sensor_only: false
   safety_margin_m: 0.08
   disparity_thresh_m: 0.30
   ttc_brake_sec: 0.28
@@ -61,6 +63,7 @@ control:
 perception:
   async_inference: true
   stale_after_ms: 650
+  stale_decay_sec: 1.5
   tracking:
     enabled: true
     iou_threshold: 0.30

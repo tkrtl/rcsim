@@ -4,8 +4,9 @@ and Dynamic Minimum-Curvature Raceline & Speed Optimizer.
 """
 
 import math
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
+import cv2
 import numpy as np
 
 
@@ -158,6 +159,87 @@ class OccupancyGridMapper:
     def _in_bounds_mask(self, gx: np.ndarray, gy: np.ndarray) -> np.ndarray:
         return (gx >= 0) & (gx < self.nx) & (gy >= 0) & (gy < self.ny)
 
+    def ensure_bounds(
+        self,
+        min_x: float,
+        min_y: float,
+        max_x: float,
+        max_y: float,
+        pad_m: float = 2.0,
+    ) -> bool:
+        """
+        Dynamically expand the occupancy grid when world coordinates `(min_x..max_x, min_y..max_y)`
+        exceed current bounds, preserving exact cell-center alignment and incrementing `_version`.
+        """
+        min_xf = float(min_x)
+        min_yf = float(min_y)
+        max_xf = float(max_x)
+        max_yf = float(max_y)
+        if min_xf > max_xf:
+            min_xf, max_xf = max_xf, min_xf
+        if min_yf > max_yf:
+            min_yf, max_yf = max_yf, min_yf
+
+        cur_min_x = self.origin_x
+        cur_max_x = self.origin_x + self.nx * self.resolution_m
+        cur_min_y = self.origin_y
+        cur_max_y = self.origin_y + self.ny * self.resolution_m
+
+        if (
+            min_xf >= cur_min_x
+            and max_xf < cur_max_x
+            and min_yf >= cur_min_y
+            and max_yf < cur_max_y
+        ):
+            return False
+
+        pad = max(0.0, float(pad_m))
+        add_left = (
+            max(0, int(math.ceil((self.origin_x - (min_xf - pad)) / self.resolution_m)))
+            if min_xf < cur_min_x
+            else 0
+        )
+        add_right = (
+            max(0, int(math.floor(((max_xf + pad) - self.origin_x) / self.resolution_m)) + 1 - self.nx)
+            if max_xf >= cur_max_x
+            else 0
+        )
+        add_bottom = (
+            max(0, int(math.ceil((self.origin_y - (min_yf - pad)) / self.resolution_m)))
+            if min_yf < cur_min_y
+            else 0
+        )
+        add_top = (
+            max(0, int(math.floor(((max_yf + pad) - self.origin_y) / self.resolution_m)) + 1 - self.ny)
+            if max_yf >= cur_max_y
+            else 0
+        )
+
+        if add_left == 0 and add_right == 0 and add_bottom == 0 and add_top == 0:
+            return False
+
+        new_nx = self.nx + add_left + add_right
+        new_ny = self.ny + add_bottom + add_top
+        new_origin_x = self.origin_x - add_left * self.resolution_m
+        new_origin_y = self.origin_y - add_bottom * self.resolution_m
+
+        new_log_odds = np.zeros((new_ny, new_nx), dtype=np.float64)
+        new_visited = np.zeros((new_ny, new_nx), dtype=bool)
+        new_log_odds[add_bottom : add_bottom + self.ny, add_left : add_left + self.nx] = self.log_odds
+        new_visited[add_bottom : add_bottom + self.ny, add_left : add_left + self.nx] = self.visited
+
+        self.origin_x = new_origin_x
+        self.origin_y = new_origin_y
+        self.origin_xy = (self.origin_x, self.origin_y)
+        self.nx = new_nx
+        self.ny = new_ny
+        self.width_m = self.nx * self.resolution_m
+        self.height_m = self.ny * self.resolution_m
+        self.log_odds = new_log_odds
+        self.visited = new_visited
+        self._version += 1
+        return True
+
     def update_scan(
         self,
         x: float,
@@ -186,6 +268,15 @@ class OccupancyGridMapper:
         a_world = float(heading) + angles_arr[valid]
         cos_a = np.cos(a_world)
         sin_a = np.sin(a_world)
+
+        end_x = float(x) + r_valid * cos_a
+        end_y = float(y) + r_valid * sin_a
+        self.ensure_bounds(
+            min(float(x), float(np.min(end_x))),
+            min(float(y), float(np.min(end_y))),
+            max(float(x), float(np.max(end_x))),
+            max(float(y), float(np.max(end_y))),
+        )
 
         is_hit = ranges_arr[valid] < (float(max_range_m) - 0.15)
         free_mask = np.zeros((self.ny, self.nx), dtype=bool)
@@ -242,15 +333,31 @@ class OccupancyGridMapper:
 
 class ParticleFilterLocalizer:
     """
-    2D Monte Carlo Localization (AMCL) particle filter using a smoothed
-    occupancy likelihood field and low-variance systematic resampling.
+    2D Augmented Monte Carlo Localization (AMCL) particle filter using a metric-scale
+    Euclidean distance transform likelihood field, low-variance systematic resampling
+    with adaptive post-resample jitter, and Augmented-MCL kidnapped-robot recovery.
     """
 
-    def __init__(self, grid_mapper: OccupancyGridMapper, num_particles: int = 150, seed: int = 42):
+    def __init__(
+        self,
+        grid_mapper: OccupancyGridMapper,
+        num_particles: int = 150,
+        seed: int = 42,
+        sigma_hit_m: float = 0.15,
+        alpha_slow: float = 0.01,
+        alpha_fast: float = 0.25,
+    ):
         if num_particles <= 0:
             raise ValueError("num_particles must be positive")
         self.grid_mapper = grid_mapper
         self.num_particles = int(num_particles)
+        self.sigma_hit_m = max(1e-3, float(sigma_hit_m))
+        self.alpha_slow = float(np.clip(alpha_slow, 1e-5, 1.0))
+        self.alpha_fast = float(np.clip(alpha_fast, 1e-4, 1.0))
+        self.w_slow: float = 0.0
+        self.w_fast: float = 0.0
+        self._w_initialized: bool = False
+        self.kidnap_recovery_count: int = 0
         self.rng = np.random.default_rng(seed)
         self.particles = np.zeros((self.num_particles, 3), dtype=np.float64)
         self.weights = np.full(self.num_particles, 1.0 / self.num_particles, dtype=np.float64)
@@ -275,6 +382,9 @@ class ParticleFilterLocalizer:
         theta = float(heading) + self.rng.normal(0.0, float(std_theta), size=n)
         self.particles[:, 2] = _wrap_angle(theta)
         self.weights.fill(1.0 / n)
+        self.w_slow = 0.0
+        self.w_fast = 0.0
+        self._w_initialized = False
 
     def predict(
         self,
@@ -300,25 +410,24 @@ class ParticleFilterLocalizer:
         self.particles[:, 2] = _wrap_angle(theta_next)
 
     @staticmethod
-    def _build_likelihood_field(probs: np.ndarray) -> np.ndarray:
-        """Build smooth occupancy likelihood field combining exact cells, 3x3 dilation, and 5x5 blur."""
-        ny, nx = probs.shape
-        # Only cells above 0.50 represent occupied obstacles; unvisited (0.50) and free stay 0.0
-        occ = np.clip((probs - 0.50) * 2.0, 0.0, 1.0)
+    def _build_likelihood_field(
+        probs: np.ndarray,
+        resolution_m: float = 0.10,
+        sigma_hit_m: float = 0.15,
+    ) -> np.ndarray:
+        """
+        Build metric-scale occupancy likelihood field using `cv2.distanceTransform`
+        with Gaussian decay `exp(-0.5 * (dist_m / sigma_hit_m)^2)`.
+        """
+        occ_mask = probs > 0.55
+        if not np.any(occ_mask):
+            return np.zeros_like(probs, dtype=np.float64)
 
-        pad1 = np.pad(occ, 1, mode="constant", constant_values=0.0)
-        dil = np.zeros_like(occ)
-        for dy in range(3):
-            for dx in range(3):
-                dil = np.maximum(dil, pad1[dy : dy + ny, dx : dx + nx])
-
-        kernel = np.array([1.0, 4.0, 6.0, 4.0, 1.0], dtype=np.float64) / 16.0
-        pad_x = np.pad(dil, ((0, 0), (2, 2)), mode="constant", constant_values=0.0)
-        horiz = sum(kernel[j] * pad_x[:, j : j + nx] for j in range(5))
-        pad_y = np.pad(horiz, ((2, 2), (0, 0)), mode="constant", constant_values=0.0)
-        blurred = sum(kernel[j] * pad_y[j : j + ny, :] for j in range(5))
-
-        return 0.40 * occ + 0.35 * dil + 0.25 * blurred
+        inv_occ = np.where(occ_mask, np.uint8(0), np.uint8(1))
+        dist_px = cv2.distanceTransform(inv_occ, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+        dist_m = dist_px.astype(np.float64) * max(1e-4, float(resolution_m))
+        sigma = max(1e-3, float(sigma_hit_m))
+        return np.exp(-0.5 * (dist_m / sigma) ** 2)
 
     def _likelihood_cache_signature(self) -> Tuple[Any, ...]:
         mapper = self.grid_mapper
@@ -331,6 +440,7 @@ class ParticleFilterLocalizer:
             mapper.origin_xy,
             mapper.l_min,
             mapper.l_max,
+            self.sigma_hit_m,
         )
 
     def _get_cached_probs_and_field(self) -> Tuple[np.ndarray, np.ndarray]:
@@ -345,20 +455,126 @@ class ParticleFilterLocalizer:
 
         self._cache_misses += 1
         probs = self.grid_mapper.occupancy_probabilities()
-        field = self._build_likelihood_field(probs)
+        if self._build_likelihood_field is ParticleFilterLocalizer._build_likelihood_field:
+            field = self._build_likelihood_field(
+                probs,
+                resolution_m=self.grid_mapper.resolution_m,
+                sigma_hit_m=self.sigma_hit_m,
+            )
+        else:
+            field = self._build_likelihood_field(probs)
         self._likelihood_cache_key = key
         self._cached_probs = probs
         self._cached_field = field
         return probs, field
 
-    def _systematic_resample(self) -> None:
-        """Perform low-variance systematic resampling and reset particle weights."""
+    def _reseed_free_space_particles(
+        self,
+        indices: np.ndarray,
+        r_sub: Optional[np.ndarray] = None,
+        a_sub: Optional[np.ndarray] = None,
+        field: Optional[np.ndarray] = None,
+    ) -> int:
+        """
+        Re-seed selected particle indices into confident free grid cells (`extract_free_mask`).
+        When scan rays and likelihood field are available, scores candidate headings per
+        sampled free cell to accelerate kidnapped-robot convergence.
+        """
+        k = len(indices)
+        if k <= 0:
+            return 0
+        free_mask = self.grid_mapper.extract_free_mask(thresh=0.40)
+        fy, fx = np.nonzero(free_mask)
+        if len(fx) == 0:
+            return 0
+
+        res = self.grid_mapper.resolution_m
+        ox = self.grid_mapper.origin_x
+        oy = self.grid_mapper.origin_y
+
+        if r_sub is not None and a_sub is not None and field is not None and len(r_sub) > 0:
+            n_cells = min(len(fx), max(k * 2, 160))
+            pick = self.rng.integers(0, len(fx), size=n_cells)
+            cx = ox + (fx[pick].astype(np.float64) + self.rng.uniform(0.0, 1.0, size=n_cells)) * res
+            cy = oy + (fy[pick].astype(np.float64) + self.rng.uniform(0.0, 1.0, size=n_cells)) * res
+
+            n_hdg = 8
+            base_hdg = np.linspace(-math.pi, math.pi, n_hdg, endpoint=False) + self.rng.uniform(
+                -math.pi / n_hdg, math.pi / n_hdg, size=n_cells
+            )[:, None]
+            cand_x = np.repeat(cx, n_hdg)
+            cand_y = np.repeat(cy, n_hdg)
+            cand_h = base_hdg.ravel()
+
+            stride = max(1, len(r_sub) // 8)
+            rq = r_sub[::stride]
+            aq = a_sub[::stride]
+            wa = cand_h[:, None] + aq[None, :]
+            ex = cand_x[:, None] + rq[None, :] * np.cos(wa)
+            ey = cand_y[:, None] + rq[None, :] * np.sin(wa)
+            gx, gy = self.grid_mapper._world_to_grid_batch(ex, ey)
+            inb = self.grid_mapper._in_bounds_mask(gx, gy)
+            sc = np.zeros_like(ex, dtype=np.float64)
+            sc[inb] = field[gy[inb], gx[inb]]
+            cand_scores = np.sum(np.log(0.90 * sc + 0.10), axis=1).reshape(n_cells, n_hdg)
+
+            best_h_idx = np.argmax(cand_scores, axis=1)
+            best_cell_scores = cand_scores[np.arange(n_cells), best_h_idx]
+            top_cells = np.argsort(best_cell_scores)[-k:]
+            if len(top_cells) < k:
+                top_cells = np.resize(top_cells, k)
+
+            self.particles[indices, 0] = cx[top_cells]
+            self.particles[indices, 1] = cy[top_cells]
+            self.particles[indices, 2] = _wrap_angle(base_hdg[top_cells, best_h_idx[top_cells]])
+            return k
+
+        pick = self.rng.integers(0, len(fx), size=k)
+        self.particles[indices, 0] = ox + (fx[pick].astype(np.float64) + self.rng.uniform(0.0, 1.0, size=k)) * res
+        self.particles[indices, 1] = oy + (fy[pick].astype(np.float64) + self.rng.uniform(0.0, 1.0, size=k)) * res
+        self.particles[indices, 2] = self.rng.uniform(-math.pi, math.pi, size=k)
+        return k
+
+    def _systematic_resample(
+        self,
+        n_eff: Optional[float] = None,
+        p_rand: float = 0.0,
+        r_sub: Optional[np.ndarray] = None,
+        a_sub: Optional[np.ndarray] = None,
+        field: Optional[np.ndarray] = None,
+    ) -> None:
+        """
+        Perform low-variance systematic resampling, adaptive post-resample jitter,
+        and Augmented-MCL free-space re-seeding when `p_rand > 0`.
+        """
         n = self.num_particles
         positions = (self.rng.random() + np.arange(n, dtype=np.float64)) / n
         cumsum = np.cumsum(self.weights)
         cumsum[-1] = 1.0
         indices = np.searchsorted(cumsum, positions)
         self.particles = self.particles[indices].copy()
+
+        # Adaptive post-resample jitter inversely scaled by effective sample diversity
+        n_eff_ratio = float(n_eff) / n if n_eff is not None else 0.5
+        collapse = max(0.0, min(1.0, 1.0 - n_eff_ratio))
+        jitter_xy = 0.012 + 0.032 * collapse
+        jitter_th = 0.010 + 0.025 * collapse
+        self.particles[:, 0] += self.rng.normal(0.0, jitter_xy, size=n)
+        self.particles[:, 1] += self.rng.normal(0.0, jitter_xy, size=n)
+        self.particles[:, 2] = _wrap_angle(
+            self.particles[:, 2] + self.rng.normal(0.0, jitter_th, size=n)
+        )
+
+        if p_rand > 0.0:
+            rand_mask = self.rng.random(n) < min(0.65, float(p_rand))
+            rand_indices = np.nonzero(rand_mask)[0]
+            if len(rand_indices) > 0:
+                reseeded = self._reseed_free_space_particles(
+                    rand_indices, r_sub=r_sub, a_sub=a_sub, field=field
+                )
+                if reseeded > 0:
+                    self.kidnap_recovery_count += 1
+
         self.weights.fill(1.0 / n)
 
     def update(
@@ -367,10 +583,13 @@ class ParticleFilterLocalizer:
         angles: np.ndarray,
         max_range_m: float = 12.0,
         subsample: int = 18,
+        ignore_sectors: Optional[Any] = None,
+        ignore_mask: Optional[np.ndarray] = None,
     ) -> None:
         """
-        Score particles against the occupancy likelihood field using subsampled LiDAR
-        hit endpoints and perform low-variance resampling when `n_eff < 0.65 * N`.
+        Score particles against the metric occupancy likelihood field using subsampled
+        LiDAR hit endpoints, update Augmented-MCL `w_slow`/`w_fast` recovery trackers,
+        and perform low-variance systematic resampling when needed.
         """
         ranges_arr = np.asarray(ranges, dtype=np.float64).ravel()
         angles_arr = np.asarray(angles, dtype=np.float64).ravel()
@@ -383,6 +602,22 @@ class ParticleFilterLocalizer:
             & (ranges_arr > 0.05)
             & (ranges_arr < (float(max_range_m) - 0.15))
         )
+        if ignore_mask is not None:
+            im = np.asarray(ignore_mask, dtype=bool).ravel()
+            if im.shape == ranges_arr.shape:
+                hit_mask &= ~im
+        if ignore_sectors is not None:
+            ign_arr = np.asarray(ignore_sectors)
+            if ign_arr.dtype == bool and ign_arr.ravel().shape == ranges_arr.shape:
+                hit_mask &= ~ign_arr.ravel()
+            else:
+                for sec in ignore_sectors:
+                    a_lo, a_hi = float(sec[0]), float(sec[1])
+                    if a_lo <= a_hi:
+                        hit_mask &= ~((angles_arr >= a_lo) & (angles_arr <= a_hi))
+                    else:
+                        hit_mask &= ~((angles_arr >= a_lo) | (angles_arr <= a_hi))
+
         if not np.any(hit_mask):
             return
 
@@ -411,7 +646,8 @@ class ParticleFilterLocalizer:
         pose_prior[pinb] = np.where(probs[pgy[pinb], pgx[pinb]] < 0.55, 1.0, 0.05)
 
         beam_likelihood = 0.90 * scores + 0.10
-        log_likelihood = 0.35 * np.sum(np.log(beam_likelihood), axis=1) + np.log(pose_prior)
+        log_beam = np.log(beam_likelihood)
+        log_likelihood = 0.35 * np.sum(log_beam, axis=1) + np.log(pose_prior)
 
         log_w = np.log(np.maximum(self.weights, 1e-300)) + log_likelihood
         log_w -= np.max(log_w)
@@ -422,24 +658,106 @@ class ParticleFilterLocalizer:
             return
         self.weights = w / w_sum
 
-        n_eff = 1.0 / float(np.sum(self.weights * self.weights))
-        if n_eff < 0.65 * self.num_particles:
-            self._systematic_resample()
+        # Normalized observation quality in (0, 1] for Augmented-MCL w_slow / w_fast
+        mean_obs_like = np.exp(np.mean(log_beam, axis=1)) * pose_prior
+        w_avg = float(np.sum(self.weights * mean_obs_like))
+        if not self._w_initialized:
+            self.w_slow = w_avg
+            self.w_fast = w_avg
+            self._w_initialized = True
+        else:
+            self.w_slow += self.alpha_slow * (w_avg - self.w_slow)
+            self.w_fast += self.alpha_fast * (w_avg - self.w_fast)
 
-    def estimate_pose(self) -> Tuple[float, float, float]:
-        """Return weighted circular mean `(mean_x, mean_y, mean_theta)`."""
+        p_rand = 0.0
+        if self.w_slow > 1e-6:
+            ratio_drop = max(0.0, 1.0 - self.w_fast / self.w_slow)
+            if ratio_drop > 0.15:
+                p_rand = min(0.65, ratio_drop)
+
+        n_eff = 1.0 / float(np.sum(self.weights * self.weights))
+        if n_eff < 0.65 * self.num_particles or p_rand > 0.0:
+            self._systematic_resample(
+                n_eff=n_eff, p_rand=p_rand, r_sub=r_sub, a_sub=a_sub, field=field
+            )
+
+    def estimate_pose(self, cluster_radius_m: float = 0.75) -> Tuple[float, float, float]:
+        """Return best-cluster weighted circular mean `(mean_x, mean_y, mean_theta)`."""
         w_sum = float(np.sum(self.weights))
         if w_sum <= 0.0:
             w = np.full(self.num_particles, 1.0 / self.num_particles, dtype=np.float64)
         else:
             w = self.weights / w_sum
 
-        mean_x = float(np.sum(w * self.particles[:, 0]))
-        mean_y = float(np.sum(w * self.particles[:, 1]))
-        sin_mean = float(np.sum(w * np.sin(self.particles[:, 2])))
-        cos_mean = float(np.sum(w * np.cos(self.particles[:, 2])))
+        n = self.num_particles
+        r2 = float(cluster_radius_m) * float(cluster_radius_m)
+        if n <= 800:
+            dx = self.particles[:, 0:1] - self.particles[:, 0:1].T
+            dy = self.particles[:, 1:2] - self.particles[:, 1:2].T
+            dth = _wrap_angle(self.particles[:, 2:3] - self.particles[:, 2:3].T)
+            in_cluster = (dx * dx + dy * dy <= r2) & (np.abs(dth) <= 0.65)
+            cluster_weights = in_cluster @ w
+            best_idx = int(np.argmax(cluster_weights))
+            mask = in_cluster[best_idx]
+        else:
+            best_idx = int(np.argmax(w))
+            dx = self.particles[:, 0] - self.particles[best_idx, 0]
+            dy = self.particles[:, 1] - self.particles[best_idx, 1]
+            dth = _wrap_angle(self.particles[:, 2] - self.particles[best_idx, 2])
+            mask = (dx * dx + dy * dy <= r2) & (np.abs(dth) <= 0.65)
+
+        if np.any(mask):
+            w_sub = w[mask]
+            w_sub_sum = float(np.sum(w_sub))
+            wc = w_sub / w_sub_sum if w_sub_sum > 0.0 else np.full(int(np.sum(mask)), 1.0 / int(np.sum(mask)))
+            pts = self.particles[mask]
+        else:
+            wc = w
+            pts = self.particles
+
+        mean_x = float(np.sum(wc * pts[:, 0]))
+        mean_y = float(np.sum(wc * pts[:, 1]))
+        sin_mean = float(np.sum(wc * np.sin(pts[:, 2])))
+        cos_mean = float(np.sum(wc * np.cos(pts[:, 2])))
         mean_theta = float(math.atan2(sin_mean, cos_mean))
         return (mean_x, mean_y, mean_theta)
+
+
+def resample_closed_polyline(
+    pts: np.ndarray,
+    num_points: Optional[int] = None,
+    min_spacing_m: float = 1e-4,
+) -> np.ndarray:
+    """
+    Deduplicate near-zero segments and uniformly re-sample a closed `(N, 2)`
+    polyline by cumulative arc-length, guaranteeing strictly positive spacing.
+    """
+    arr = np.asarray(pts, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] != 2 or arr.shape[0] < 3:
+        raise ValueError("pts must have shape (N, 2) with N >= 3")
+
+    kept = [arr[0]]
+    for i in range(1, len(arr)):
+        if math.hypot(float(arr[i, 0] - kept[-1][0]), float(arr[i, 1] - kept[-1][1])) > min_spacing_m:
+            kept.append(arr[i])
+    if len(kept) > 1 and math.hypot(float(kept[0][0] - kept[-1][0]), float(kept[0][1] - kept[-1][1])) <= min_spacing_m:
+        kept.pop()
+    if len(kept) < 3:
+        raise ValueError("polyline must contain at least 3 distinct points")
+
+    clean = np.asarray(kept, dtype=np.float64)
+    closed = np.vstack([clean, clean[0:1]])
+    seg_ds = np.linalg.norm(np.diff(closed, axis=0), axis=1)
+    cum_s = np.concatenate([[0.0], np.cumsum(seg_ds)])
+    total_len = float(cum_s[-1])
+    if total_len <= 1e-6:
+        raise ValueError("closed polyline total length must be positive")
+
+    target_n = len(arr) if num_points is None else max(4, int(num_points))
+    s_samples = np.linspace(0.0, total_len, target_n, endpoint=False)
+    rx = np.interp(s_samples, cum_s, closed[:, 0])
+    ry = np.interp(s_samples, cum_s, closed[:, 1])
+    return np.stack([rx, ry], axis=1)
 
 
 def _compute_speed_profile(
@@ -450,30 +768,42 @@ def _compute_speed_profile(
     a_accel: float,
     v_max: float,
 ) -> np.ndarray:
-    """Compute lateral-grip and forward/backward acceleration-limited closed-loop speeds."""
+    """
+    Compute Kamm friction-circle coupled lateral-grip and forward/backward
+    acceleration-limited closed-loop speeds.
+    """
     n = len(raceline)
-    v_grip = np.sqrt((float(mu_lat) * 9.81) / np.maximum(0.05, abs_curvature))
+    mu_g = max(1e-3, float(mu_lat) * 9.81)
+    v_grip = np.sqrt(mu_g / np.maximum(1e-4, abs_curvature))
     speeds = np.minimum(float(v_max), v_grip).astype(np.float64)
 
     next_pts = np.roll(raceline, -1, axis=0)
-    seg_ds = np.linalg.norm(next_pts - raceline, axis=1)
+    seg_ds = np.maximum(np.linalg.norm(next_pts - raceline, axis=1), 1e-6)
 
-    two_a_brake = 2.0 * max(0.0, float(a_brake))
-    two_a_accel = 2.0 * max(0.0, float(a_accel))
+    a_brk_max = max(0.0, float(a_brake))
+    a_acc_max = max(0.0, float(a_accel))
 
-    # 2 full closed-loop backward braking passes
+    # 2 full closed-loop backward braking passes with Kamm friction-circle coupling
     for _ in range(2):
         for i in range(n - 1, -1, -1):
             nxt = (i + 1) % n
-            v_allow = math.sqrt(speeds[nxt] * speeds[nxt] + two_a_brake * float(seg_ds[i]))
+            v_nxt = float(speeds[nxt])
+            k_seg = float(abs_curvature[nxt])
+            lat_ratio = min(1.0, (v_nxt * v_nxt * k_seg) / mu_g)
+            a_lon_avail = a_brk_max * math.sqrt(max(0.05, 1.0 - lat_ratio * lat_ratio))
+            v_allow = math.sqrt(v_nxt * v_nxt + 2.0 * a_lon_avail * float(seg_ds[i]))
             if v_allow < speeds[i]:
                 speeds[i] = v_allow
 
-    # 2 full closed-loop forward acceleration passes
+    # 2 full closed-loop forward acceleration passes with Kamm friction-circle coupling
     for _ in range(2):
         for i in range(n):
             nxt = (i + 1) % n
-            v_allow = math.sqrt(speeds[i] * speeds[i] + two_a_accel * float(seg_ds[i]))
+            v_i = float(speeds[i])
+            k_seg = float(abs_curvature[i])
+            lat_ratio = min(1.0, (v_i * v_i * k_seg) / mu_g)
+            a_lon_avail = a_acc_max * math.sqrt(max(0.05, 1.0 - lat_ratio * lat_ratio))
+            v_allow = math.sqrt(v_i * v_i + 2.0 * a_lon_avail * float(seg_ds[i]))
             if v_allow < speeds[nxt]:
                 speeds[nxt] = v_allow
 
@@ -489,16 +819,41 @@ def optimize_raceline_and_speed(
     a_accel: float = 4.5,
     v_max: float = 8.0,
     iters: int = 25,
+    left_half_widths: Optional[Sequence[float]] = None,
+    right_half_widths: Optional[Sequence[float]] = None,
+    resample_raceline: bool = False,
 ) -> Dict[str, np.ndarray]:
     """
-    Optimize bounded lateral offsets along a closed `(N, 2)` centerline to minimize
-    discrete curvature energy and compute a closed-loop kinematic speed profile.
+    Optimize bounded (symmetric or per-waypoint asymmetric) lateral offsets along a
+    closed `(N, 2)` centerline to minimize discrete curvature energy and compute a
+    Kamm friction-circle coupled closed-loop speed profile.
     """
     cl = np.asarray(centerline, dtype=np.float64)
     if cl.ndim != 2 or cl.shape[1] != 2 or cl.shape[0] < 4:
         raise ValueError("centerline must have shape (N, 2) with N >= 4")
 
     n = cl.shape[0]
+    raw_seg_ds = np.linalg.norm(np.roll(cl, -1, axis=0) - cl, axis=1)
+    if float(np.min(raw_seg_ds)) <= 1e-5:
+        cl = resample_closed_polyline(cl, num_points=n)
+
+    if left_half_widths is not None:
+        left_w = np.asarray(left_half_widths, dtype=np.float64).ravel()
+        if left_w.shape != (n,):
+            raise ValueError(f"left_half_widths must have length {n}, got {left_w.shape}")
+    else:
+        left_w = np.full(n, float(half_width_m), dtype=np.float64)
+
+    if right_half_widths is not None:
+        right_w = np.asarray(right_half_widths, dtype=np.float64).ravel()
+        if right_w.shape != (n,):
+            raise ValueError(f"right_half_widths must have length {n}, got {right_w.shape}")
+    else:
+        right_w = np.full(n, float(half_width_m), dtype=np.float64)
+
+    max_offsets = np.maximum(0.0, left_w - float(margin_m))
+    min_offsets = -np.maximum(0.0, right_w - float(margin_m))
+
     tangents = np.roll(cl, -1, axis=0) - np.roll(cl, 1, axis=0)
     t_norms = np.maximum(np.linalg.norm(tangents, axis=1, keepdims=True), 1e-9)
     t_unit = tangents / t_norms
@@ -507,12 +862,11 @@ def optimize_raceline_and_speed(
     orig_curv = np.abs(_discrete_curvature(cl))
     orig_mean_curv = float(np.mean(orig_curv))
 
-    max_offset = max(0.0, float(half_width_m) - float(margin_m))
     offsets = np.zeros(n, dtype=np.float64)
     best_offsets = offsets.copy()
     best_mean_curv = orig_mean_curv
 
-    if max_offset > 0.0 and int(iters) > 0:
+    if (np.any(max_offsets > 0.0) or np.any(min_offsets < 0.0)) and int(iters) > 0:
         grad_smooth_passes = max(3, min(14, n // 15))
         step_sizes = (0.35, 0.18, 0.09, 0.045, 0.02, 0.008, 0.003, 0.001)
 
@@ -529,8 +883,8 @@ def optimize_raceline_and_speed(
 
             accepted = False
             for step in step_sizes:
-                cand = np.clip(offsets + step * direction, -max_offset, max_offset)
-                cand = np.clip(_cyclic_smooth(cand, passes=1), -max_offset, max_offset)
+                cand = np.clip(offsets + step * direction, min_offsets, max_offsets)
+                cand = np.clip(_cyclic_smooth(cand, passes=1), min_offsets, max_offsets)
                 k_cand = np.abs(_discrete_curvature(cl + cand[:, None] * normals))
                 cand_obj = float(np.mean(k_cand) + 0.35 * np.mean(k_cand * k_cand))
                 if cand_obj < cur_obj - 1e-8:
@@ -549,6 +903,11 @@ def optimize_raceline_and_speed(
         offsets = best_offsets
 
     raceline = cl + offsets[:, None] * normals
+    rl_seg_ds = np.linalg.norm(np.roll(raceline, -1, axis=0) - raceline, axis=1)
+    med_ds = float(np.median(rl_seg_ds)) if len(rl_seg_ds) > 0 else 0.0
+    if resample_raceline or float(np.min(rl_seg_ds)) <= 1e-4 or (med_ds > 1e-5 and float(np.min(rl_seg_ds)) < 0.08 * med_ds):
+        raceline = resample_closed_polyline(raceline, num_points=n)
+
     curvature = np.abs(_discrete_curvature(raceline))
     opt_mean_curv = float(np.mean(curvature))
     speeds = _compute_speed_profile(
