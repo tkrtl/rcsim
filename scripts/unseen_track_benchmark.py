@@ -483,6 +483,8 @@ def run_unseen_track_trial(
     max_sim_sec: float = 45.0,
     dt: float = 0.02,
     record_path: Optional[str] = None,
+    target_laps: Optional[int] = None,
+    stop_on_collision: bool = True,
 ) -> Dict[str, Any]:
     """Run a single pure-LiDAR autonomous trial on an unseen procedural circuit."""
     cfg = load_config()
@@ -564,6 +566,11 @@ def run_unseen_track_trial(
                         "collisions": int(vehicle.collision_count),
                     },
                 )
+
+            if stop_on_collision and (vehicle.collision_count + vehicle.obstacle_collision_count) > 0:
+                break
+            if target_laps is not None and laps_completed >= int(target_laps):
+                break
     finally:
         if recorder is not None:
             recorder.close()
@@ -637,6 +644,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default=None,
         help="Optional directory to write per-seed JSONL telemetry logs",
     )
+    parser.add_argument(
+        "--target-laps",
+        type=int,
+        default=None,
+        help="Optional lap count to exit early once reached (default: full --max-sec)",
+    )
     args = parser.parse_args(argv)
 
     seeds = _parse_seeds(args.seeds)
@@ -649,12 +662,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     with redirect_ctx:
         for seed in seeds:
             rec_path = str(rec_dir / f"track_seed_{seed}.jsonl") if rec_dir is not None else None
-            result = run_unseen_track_trial(
-                seed=seed,
-                max_sim_sec=float(args.max_sec),
-                dt=float(args.dt),
-                record_path=rec_path,
-            )
+            trial_kwargs: Dict[str, Any] = {
+                "seed": seed,
+                "max_sim_sec": float(args.max_sec),
+                "dt": float(args.dt),
+                "record_path": rec_path,
+            }
+            if args.target_laps is not None:
+                trial_kwargs["target_laps"] = int(args.target_laps)
+            result = run_unseen_track_trial(**trial_kwargs)
             trials.append(result)
 
     all_ok = all(item["ok"] for item in trials)

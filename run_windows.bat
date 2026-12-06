@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul 2>&1
 
 set "PROJECT_ROOT=%~dp0"
@@ -24,13 +24,9 @@ if not exist "%VENV_PYTHON%" (
     exit /b 1
 )
 
-shift
+set "RAW_ARGS=%*"
 set "EXTRA_ARGS="
-:collect_args
-if "%~1"=="" goto :dispatch
-set "EXTRA_ARGS=%EXTRA_ARGS% %1"
-shift
-goto :collect_args
+if defined RAW_ARGS call set "EXTRA_ARGS=%%RAW_ARGS:*%1=%%"
 
 :dispatch
 if /I "%CMD%"=="launcher" (
@@ -52,7 +48,7 @@ if /I "%CMD%"=="web" (
     exit /b %RC%
 )
 if /I "%CMD%"=="install-sims" (
-    if "%EXTRA_ARGS%"=="" set "EXTRA_ARGS= --all"
+    if "%~2"=="" set "EXTRA_ARGS= --all"
     "%VENV_PYTHON%" "%PROJECT_ROOT%\scripts\install_official_sims.py"%EXTRA_ARGS%
     set "RC=%ERRORLEVEL%"
     popd >nul
@@ -76,12 +72,28 @@ if /I "%CMD%"=="f1tenth-live" (
     popd >nul
     exit /b %RC%
 )
+if /I "%CMD%"=="ros2" (
+    "%VENV_PYTHON%" "%PROJECT_ROOT%\ros2_online_race_node.py"%EXTRA_ARGS%
+    set "RC=%ERRORLEVEL%"
+    popd >nul
+    exit /b %RC%
+)
+if /I "%CMD%"=="benchmark" (
+    "%VENV_PYTHON%" "%PROJECT_ROOT%\orchestrator.py" benchmark%EXTRA_ARGS%
+    set "RC=%ERRORLEVEL%"
+    popd >nul
+    exit /b %RC%
+)
+if /I "%CMD%"=="sim-suite" (
+    "%VENV_PYTHON%" "%PROJECT_ROOT%\run_sim_suite.py"%EXTRA_ARGS%
+    set "RC=%ERRORLEVEL%"
+    popd >nul
+    exit /b %RC%
+)
 for %%C in (doctor test eval competition full-verify visual-eval unseen-tracks sim-to-real) do (
     if /I "%CMD%"=="%%C" (
         "%VENV_PYTHON%" "%PROJECT_ROOT%\orchestrator.py" %%C%EXTRA_ARGS%
-        set "RC=%ERRORLEVEL%"
-        popd >nul
-        exit /b %RC%
+        goto :finish_rc
     )
 )
 
@@ -89,6 +101,11 @@ echo [HATA / ERROR] Bilinmeyen komut: %CMD%
 call :show_usage
 popd >nul
 exit /b 1
+
+:finish_rc
+set "RC=%ERRORLEVEL%"
+popd >nul
+exit /b %RC%
 
 :show_usage
 echo ========================================================================
@@ -105,10 +122,13 @@ echo    install-sims  -^> Resmi Unity/Gym yarisma simulatorlerini kur
 echo    donkey-live   -^> Resmi DonkeyCar Unity (DonkeySimWin TCP 9091) canli yaris
 echo    autodrive-live-^> Resmi AutoDRIVE RoboRacer 2026-IROS Unity (Port 4567) yaris
 echo    f1tenth-live  -^> Resmi F1TENTH Gym (Spielberg/Monza + AI Rakipler) yaris
+echo    ros2          -^> Evrensel ROS 2 yaris dugumu (ros2_online_race_node.py)
+echo    sim-suite     -^> DonkeyCar / AutoDRIVE canli test ve protokol paketi (run_sim_suite.py)
 echo    doctor        -^> Ortam, bagimlilik, asset ve ONNX model saglik kontrolu
 echo    test          -^> Pytest birim/entegrasyon test paketi
 echo    eval          -^> 5 senaryolu headless pist degerlendirmesi
 echo    competition   -^> Avrupa 1:10 yarisma profilleri (BFMC, RoboRacer, Carolo-Cup)
+echo    benchmark     -^> DonkeyCar ve AutoDRIVE protokol decode/encode benchmark'i
 echo    full-verify   -^> Uctan uca dogrulama (doctor -^> test -^> eval -^> benchmark)
 echo    visual-eval   -^> 6 ortamli 1920x1080 gorsel teshis raporu
 echo    unseen-tracks -^> Prosedurel Fourier pistlerinde saf LiDAR stres testi
@@ -120,6 +140,9 @@ echo    run_windows.bat install-sims --all
 echo    run_windows.bat autodrive-live
 echo    run_windows.bat donkey-live --scene roboracingleague_1
 echo    run_windows.bat f1tenth-live --map Spielberg --rivals 1
+echo    run_windows.bat ros2 --mode autodrive --race-phase qualification --self-test
+echo    run_windows.bat benchmark --frames 100
+echo    run_windows.bat sim-suite --sim benchmark --frames 100
 echo    run_windows.bat competition --quick --use-onnx
 echo    run_windows.bat unseen-tracks --quick
 echo    run_windows.bat sim-to-real --json

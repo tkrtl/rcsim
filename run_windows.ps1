@@ -27,10 +27,13 @@ function Show-Usage {
     Write-Host "   donkey-live   -> Resmi DonkeyCar Unity (DonkeySimWin TCP 9091) ile canli yaris"
     Write-Host "   autodrive-live-> Resmi AutoDRIVE RoboRacer 2026-IROS Unity (Port 4567) ile canli yaris"
     Write-Host "   f1tenth-live  -> Resmi F1TENTH Gym (Spielberg/Monza + AI Rakipler) canli yaris"
+    Write-Host "   ros2          -> Evrensel ROS 2 yaris dugumu (ros2_online_race_node.py)"
+    Write-Host "   sim-suite     -> DonkeyCar / AutoDRIVE canli test ve protokol paketi (run_sim_suite.py)"
     Write-Host "   doctor        -> Ortam, bagimlilik, asset ve ONNX model saglik kontrolu"
     Write-Host "   test          -> Pytest birim/entegrasyon test paketi"
     Write-Host "   eval          -> 5 senaryolu headless pist degerlendirmesi"
     Write-Host "   competition   -> Avrupa 1:10 yarisma profilleri (BFMC, RoboRacer, Carolo-Cup)"
+    Write-Host "   benchmark     -> DonkeyCar ve AutoDRIVE protokol decode/encode benchmark'i"
     Write-Host "   full-verify   -> Uctan uca dogrulama (doctor -> test -> eval -> benchmark)"
     Write-Host "   visual-eval   -> 6 ortamli 1920x1080 gorsel teshis raporu"
     Write-Host "   unseen-tracks -> Prosedurel Fourier pistlerinde saf LiDAR stres testi"
@@ -42,6 +45,9 @@ function Show-Usage {
     Write-Host "   .\run_windows.ps1 autodrive-live"
     Write-Host "   .\run_windows.ps1 donkey-live --scene roboracingleague_1"
     Write-Host "   .\run_windows.ps1 f1tenth-live --map Spielberg --rivals 1"
+    Write-Host "   .\run_windows.ps1 ros2 --mode autodrive --race-phase qualification --self-test"
+    Write-Host "   .\run_windows.ps1 benchmark --frames 100"
+    Write-Host "   .\run_windows.ps1 sim-suite --sim benchmark --frames 100"
     Write-Host "   .\run_windows.ps1 competition --quick --use-onnx"
     Write-Host "   .\run_windows.ps1 unseen-tracks --quick"
     Write-Host "   .\run_windows.ps1 sim-to-real --json"
@@ -90,6 +96,18 @@ switch ($cmdLower) {
     }
     "f1tenth-live" {
         & $VenvPython (Join-Path $ProjectRoot "f1tenth_gym_runner.py") @ExtraArgs
+        exit $LASTEXITCODE
+    }
+    "ros2" {
+        & $VenvPython (Join-Path $ProjectRoot "ros2_online_race_node.py") @ExtraArgs
+        exit $LASTEXITCODE
+    }
+    "benchmark" {
+        & $VenvPython (Join-Path $ProjectRoot "orchestrator.py") benchmark @ExtraArgs
+        exit $LASTEXITCODE
+    }
+    "sim-suite" {
+        & $VenvPython (Join-Path $ProjectRoot "run_sim_suite.py") @ExtraArgs
         exit $LASTEXITCODE
     }
     { $_ -in @("doctor", "test", "eval", "competition", "full-verify", "visual-eval", "unseen-tracks", "sim-to-real") } {

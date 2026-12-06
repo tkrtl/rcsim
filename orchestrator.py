@@ -405,10 +405,21 @@ def _build_eval_scenarios(quick: bool) -> List[Dict[str, Any]]:
     ]
 
 
-def run_eval_suite(quick: bool = False) -> Dict[str, Any]:
+def run_eval_suite(
+    quick: bool = False,
+    realism: Optional[str] = None,
+    use_onnx: bool = False,
+    baseline: Optional[str] = None,
+) -> Dict[str, Any]:
     """Run all 5 headless evaluation scenarios and require finished==True and collisions==0."""
     from config import load_config
-    from headless_eval import run_headless_evaluation
+    from headless_eval import compare_against_baseline, run_headless_evaluation
+
+    resolved_realism: Optional[str] = None
+    if realism is not None:
+        resolved_realism = str(realism).strip().lower()
+        if resolved_realism not in ("ideal", "realistic"):
+            raise ValueError(f"Unsupported realism '{realism}'. Must be 'ideal' or 'realistic'.")
 
     cfg = load_config()
     scenarios = _build_eval_scenarios(quick=quick)
@@ -418,6 +429,10 @@ def run_eval_suite(quick: bool = False) -> Dict[str, Any]:
     for spec in scenarios:
         name = spec["name"]
         params = dict(spec["params"])
+        if resolved_realism is not None:
+            params["realism"] = resolved_realism
+        if use_onnx:
+            params["use_onnx"] = True
         target_laps = int(params["target_laps"])
         t0 = time.perf_counter()
         report = run_headless_evaluation(cfg=cfg, verbose=False, **params)
@@ -437,13 +452,23 @@ def run_eval_suite(quick: bool = False) -> Dict[str, Any]:
         }
 
     overall_ok = all(item["ok"] for item in results.values())
-    return {
+    suite_report: Dict[str, Any] = {
         "ok": overall_ok,
         "quick": bool(quick),
+        "realism": resolved_realism or "ideal",
+        "use_onnx": bool(use_onnx),
         "target_laps": 1 if quick else 2,
         "duration_sec": round(time.perf_counter() - suite_started, 3),
         "scenarios": results,
     }
+    if baseline:
+        with open(os.path.abspath(baseline), "r", encoding="utf-8") as b_handle:
+            baseline_data = json.load(b_handle)
+        comparison = compare_against_baseline(suite_report, baseline_data)
+        suite_report["baseline_comparison"] = comparison
+        if not comparison["ok"]:
+            suite_report["ok"] = False
+    return suite_report
 
 
 def _merge_count_dicts(dicts: Sequence[Dict[str, int]]) -> Dict[str, int]:
@@ -776,24 +801,138 @@ def run_sim_to_real_suite(
     }
 
 
-def run_full_verify(quick: bool = False, json_out: Optional[str] = None) -> Dict[str, Any]:
-    """Run doctor, pytest suite, 5-scenario eval suite, and protocol benchmarks."""
+def _run_realistic_eval_gate(quick: bool = False) -> Dict[str, Any]:
+    """Run realistic-physics evaluation scenarios that validate fusion and pure-LiDAR stability."""
+    from config import load_config
+    from headless_eval import run_headless_evaluation
+
+    cfg = load_config()
+    target_laps = 1 if quick else 2
+    max_sec = 45.0 if quick else 60.0
+    specs = [
+        {
+            "name": "obstacle_fusion_realistic",
+            "params": {
+                "with_obstacles": True,
+                "with_camera": False,
+                "white_line_mode": False,
+                "brain_type": "fusion",
+                "dt": 0.02,
+                "target_laps": target_laps,
+                "max_seconds": max_sec,
+                "realism": "realistic",
+            },
+        },
+        {
+            "name": "empty_core_realistic",
+            "params": {
+                "with_obstacles": False,
+                "with_camera": False,
+                "white_line_mode": False,
+                "brain_type": "core",
+                "dt": 0.02,
+                "target_laps": target_laps,
+                "max_seconds": max_sec,
+                "realism": "realistic",
+            },
+        },
+        {
+            "name": "obstacle_core_realistic",
+            "params": {
+                "with_obstacles": True,
+                "with_camera": False,
+                "white_line_mode": False,
+                "brain_type": "core",
+                "dt": 0.02,
+                "target_laps": target_laps,
+                "max_seconds": max_sec,
+                "realism": "realistic",
+            },
+        },
+    ]
+    if not quick:
+        specs.append(
+            {
+                "name": "bev_white_line_realistic",
+                "params": {
+                    "with_obstacles": True,
+                    "with_camera": True,
+                    "white_line_mode": True,
+                    "brain_type": "fusion",
+                    "dt": 0.025,
+                    "target_laps": target_laps,
+                    "max_seconds": 65.0,
+                    "realism": "realistic",
+                },
+            }
+        )
+
+    results: Dict[str, Dict[str, Any]] = {}
+    started = time.perf_counter()
+    for spec in specs:
+        name = spec["name"]
+        params = dict(spec["params"])
+        t0 = time.perf_counter()
+        report = run_headless_evaluation(cfg=cfg, verbose=False, **params)
+        wall_sec = round(time.perf_counter() - t0, 3)
+        scenario_ok = (
+            report.get("finished") is True
+            and int(report.get("collisions", -1)) == 0
+            and int(report.get("laps_completed", 0)) >= target_laps
+        )
+        results[name] = {
+            **report,
+            "dt": params["dt"],
+            "target_laps": target_laps,
+            "wall_time_sec": wall_sec,
+            "ok": bool(scenario_ok),
+        }
+
+    return {
+        "ok": all(item["ok"] for item in results.values()),
+        "quick": bool(quick),
+        "realism": "realistic",
+        "target_laps": target_laps,
+        "duration_sec": round(time.perf_counter() - started, 3),
+        "scenarios": results,
+    }
+
+
+def run_full_verify(
+    quick: bool = False,
+    json_out: Optional[str] = None,
+    strict: bool = False,
+) -> Dict[str, Any]:
+    """Run doctor, pytest, ideal/realistic eval, sim-to-real, unseen-tracks, and benchmark gates."""
     started = time.perf_counter()
     doctor_res = run_doctor()
-    test_res = run_pytest_suite()
+    test_res = run_pytest_suite(extra_args=("-m", "not slow") if quick else None)
     eval_res = run_eval_suite(quick=quick)
+    eval_realistic_res = _run_realistic_eval_gate(quick=quick)
+    s2r_res = run_sim_to_real_suite(quick=True, quiet=True)
+    unseen_res = run_unseen_tracks_suite(quick=True, quiet=True)
     bench_res = run_full_benchmarks(frames=50)
 
-    stages = {
+    stages: Dict[str, Dict[str, Any]] = {
         "doctor": doctor_res,
         "test": test_res,
         "eval": eval_res,
+        "eval_realistic": eval_realistic_res,
+        "sim_to_real": s2r_res,
+        "unseen_tracks": unseen_res,
         "benchmark": bench_res,
     }
+    if not quick and strict:
+        stages["competition_onnx"] = run_competition_suite(
+            quick=False, use_onnx=True, realism="realistic"
+        )
+        stages["unseen_tracks_full"] = run_unseen_tracks_suite(quick=False, quiet=True)
+
     overall_ok = all(bool(stage.get("ok")) for stage in stages.values())
     summary = {
         "ok": overall_ok,
         "quick": bool(quick),
+        "strict": bool(strict),
         "duration_sec": round(time.perf_counter() - started, 3),
         "stages": stages,
     }
@@ -971,6 +1110,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_eval = sub.add_parser("eval", help="Run all 5 headless evaluation scenarios")
     p_eval.add_argument("--quick", action="store_true", help="Run 1 lap per scenario")
+    p_eval.add_argument("--realism", choices=("ideal", "realistic"), default=None, help="Physics/sensor realism mode")
+    p_eval.add_argument("--use-onnx", action="store_true", help="Run pure ONNX inference in camera scenarios")
+    p_eval.add_argument("--baseline", default=None, help="Compare results against baseline JSON file")
     p_eval.add_argument("--json", action="store_true", help="Print JSON report")
     p_eval.add_argument("--json-out", default=None, help="Write JSON report to file")
 
@@ -978,8 +1120,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_bench.add_argument("--frames", type=int, default=50, help="Frames per protocol (default: 50)")
     p_bench.add_argument("--json", action="store_true", help="Print JSON report")
 
-    p_verify = sub.add_parser("full-verify", help="Run doctor, test, eval, and benchmark")
-    p_verify.add_argument("--quick", action="store_true", help="Run 1 lap per eval scenario")
+    p_verify = sub.add_parser("full-verify", help="Run doctor, test, eval, realistic eval, sim-to-real, unseen-tracks, and benchmark")
+    p_verify.add_argument("--quick", action="store_true", help="Run fast 1-lap verification gates")
+    p_verify.add_argument("--strict", action="store_true", help="Include endurance ONNX competition & full unseen-tracks on non-quick runs")
     p_verify.add_argument("--json", action="store_true", help="Print JSON report")
     p_verify.add_argument("--json-out", default=None, help="Write JSON report to file")
 
@@ -1035,7 +1178,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "doctor":
-        report = run_doctor()
+        with (contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext()):
+            report = run_doctor()
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
@@ -1043,7 +1187,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if report["ok"] else 1
 
     if args.command == "test":
-        report = run_pytest_suite()
+        with (contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext()):
+            report = run_pytest_suite()
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
@@ -1055,7 +1200,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if report["ok"] else 1
 
     if args.command == "eval":
-        report = run_eval_suite(quick=args.quick)
+        eval_kwargs: Dict[str, Any] = {"quick": args.quick}
+        if args.realism is not None:
+            eval_kwargs["realism"] = args.realism
+        if args.use_onnx:
+            eval_kwargs["use_onnx"] = True
+        if args.baseline is not None:
+            eval_kwargs["baseline"] = args.baseline
+        with (contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext()):
+            report = run_eval_suite(**eval_kwargs)
         _write_json_out(args.json_out, report)
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -1066,7 +1219,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "benchmark":
         if args.frames <= 0:
             parser.error("--frames must be positive")
-        report = run_full_benchmarks(frames=args.frames)
+        with (contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext()):
+            report = run_full_benchmarks(frames=args.frames)
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
@@ -1074,7 +1228,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if report["ok"] else 1
 
     if args.command == "full-verify":
-        report = run_full_verify(quick=args.quick, json_out=args.json_out)
+        fv_kwargs: Dict[str, Any] = {"quick": args.quick, "json_out": args.json_out}
+        if args.strict:
+            fv_kwargs["strict"] = True
+        with (contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext()):
+            report = run_full_verify(**fv_kwargs)
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
@@ -1083,12 +1241,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if test_stage["stdout"]:
                 print(test_stage["stdout"], end="" if test_stage["stdout"].endswith("\n") else "\n")
             _print_eval_summary(report["stages"]["eval"])
+            if "eval_realistic" in report["stages"]:
+                _print_eval_summary(report["stages"]["eval_realistic"])
+            if "sim_to_real" in report["stages"]:
+                _print_sim_to_real_summary(report["stages"]["sim_to_real"])
+            if "unseen_tracks" in report["stages"]:
+                _print_unseen_tracks_summary(report["stages"]["unseen_tracks"])
+            if "competition_onnx" in report["stages"]:
+                _print_competition_summary(report["stages"]["competition_onnx"])
+            if "unseen_tracks_full" in report["stages"]:
+                _print_unseen_tracks_summary(report["stages"]["unseen_tracks_full"])
             _print_benchmark_summary(report["stages"]["benchmark"])
             print(f"[orchestrator:full-verify] ok={report['ok']} duration={report['duration_sec']}s")
         return 0 if report["ok"] else 1
 
     if args.command == "visual-eval":
-        report = run_visual_eval_suite(quick=args.quick, out_dir=args.out_dir)
+        with (contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext()):
+            report = run_visual_eval_suite(quick=args.quick, out_dir=args.out_dir)
         _write_json_out(args.json_out, report)
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -1097,13 +1266,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if report["ok"] else 1
 
     if args.command == "competition":
-        report = run_competition_suite(
-            profiles=args.profiles,
-            quick=args.quick,
-            use_onnx=args.use_onnx,
-            seeds=args.seeds,
-            realism=args.realism,
-        )
+        with (contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext()):
+            report = run_competition_suite(
+                profiles=args.profiles,
+                quick=args.quick,
+                use_onnx=args.use_onnx,
+                seeds=args.seeds,
+                realism=args.realism,
+            )
         _write_json_out(args.json_out, report)
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))

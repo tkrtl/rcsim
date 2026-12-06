@@ -15,6 +15,7 @@ import argparse
 import json
 import math
 import os
+from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
@@ -27,6 +28,7 @@ from competition_env import (
 from config import configure_windows_console_utf8, load_config
 from core_racing_brain import CoreRacingBrain
 from fusion_and_controller import SensorFusionAndController, YOLOInferenceEngine
+from telemetry_recorder import TelemetryRecorder
 from track_and_physics import AckermannVehicle, LiDAR2D, Obstacle, RaceTrack, RealismConfig
 
 
@@ -117,6 +119,8 @@ def run_headless_evaluation(
     realism=None,
     seed=42,
     randomize=False,
+    record_telemetry_dir=None,
+    record_telemetry_path=None,
 ):
     """Belirtilen kontrolcü ve senaryo ile pisti headless olarak simüle eder ve metrik raporu döndürür."""
     brain_key = str(brain_type or "fusion").strip().lower()
@@ -158,6 +162,7 @@ def run_headless_evaluation(
         effective_white_line = bool(white_line_mode or scenario.white_line_mode)
         lighting_preset = scenario.lighting_preset
         has_parking_bay = bool(scenario.profile.has_parking_bay)
+        has_stop_sign = bool(scenario.profile.has_stop_sign)
         with_obstacles_flag = bool(with_obstacles or obstacles)
     else:
         track = RaceTrack(cfg=cfg)
@@ -169,6 +174,7 @@ def run_headless_evaluation(
         effective_white_line = bool(white_line_mode)
         lighting_preset = realism_cfg.lighting_preset
         has_parking_bay = False
+        has_stop_sign = bool(with_obstacles)
         with_obstacles_flag = bool(with_obstacles)
         default_profile = CompetitionProfile(
             name="default",
@@ -218,8 +224,18 @@ def run_headless_evaluation(
     sim_time = 0.0
     distance_m = 0.0
     max_speed_mps = 0.0
+    steer_history: List[float] = []
     steps = 0
     max_steps = int(max_steps) if max_steps is not None else int(max_seconds / dt) + 1
+
+    telemetry_path: Optional[str] = None
+    if record_telemetry_path:
+        telemetry_path = str(record_telemetry_path)
+    elif record_telemetry_dir:
+        mode_tag = "bev" if effective_white_line else ("obs" if with_obstacles_flag else "empty")
+        fname = f"{profile_key}_{brain_key}_{mode_tag}_{resolved_realism}_s{int(seed)}.jsonl"
+        telemetry_path = os.path.join(str(record_telemetry_dir), fname)
+    recorder: Optional[TelemetryRecorder] = TelemetryRecorder(telemetry_path) if telemetry_path else None
 
     try:
         while steps < max_steps and sim_time < max_seconds:
@@ -296,7 +312,7 @@ def run_headless_evaluation(
                     obstacles=active_obstacles,
                     camera_frame_bgr=cam_frame_bgr,
                     white_line_mode=effective_white_line,
-                    strict_stop_hold=(profile_key != "default"),
+                    strict_stop_hold=(profile_key != "default" or has_stop_sign),
                     parking_maneuver_enabled=(profile_key != "default" and has_parking_bay),
                 )
             else:
@@ -311,7 +327,7 @@ def run_headless_evaluation(
                 vehicle.target_steer = float(ctrl.steering_rad)
                 vehicle.target_speed = float(ctrl.target_speed_mps)
                 vehicle.emergency_brake = bool(ctrl.emergency_brake)
-                telemetry = {"active_sign_rule": ctrl.status_text}
+                telemetry = {"active_sign_rule": ctrl.status_text, "min_front_dist_m": ctrl.min_front_dist_m}
 
             vehicle.update(dt, track, obstacles=active_obstacles)
             referee.step(dt, vehicle, track, active_obstacles, telemetry)
@@ -319,8 +335,37 @@ def run_headless_evaluation(
             sim_time += dt
             steps += 1
             distance_m += abs(vehicle.speed) * dt
+            steer_history.append(float(vehicle.steer))
             if vehicle.speed > max_speed_mps:
                 max_speed_mps = float(vehicle.speed)
+
+            if recorder is not None:
+                min_front = (
+                    float(telemetry.get("min_front_dist_m", float(np.min(ranges)) if len(ranges) else 12.0))
+                    if isinstance(telemetry, dict)
+                    else (float(np.min(ranges)) if len(ranges) else 12.0)
+                )
+                status_txt = (
+                    str(telemetry.get("active_sign_rule") or telemetry.get("status") or "")
+                    if isinstance(telemetry, dict)
+                    else ""
+                )
+                recorder.record(
+                    t_sec=sim_time,
+                    x=vehicle.x,
+                    y=vehicle.y,
+                    heading_rad=vehicle.heading,
+                    speed_mps=vehicle.speed,
+                    steer_rad=vehicle.steer,
+                    target_speed_mps=vehicle.target_speed,
+                    min_front_dist_m=min_front,
+                    status=status_txt,
+                    extra={
+                        "laps_completed": len(lap_times),
+                        "wall_collisions": int(vehicle.collision_count),
+                        "obstacle_collisions": int(vehicle.obstacle_collision_count),
+                    },
+                )
 
             curr_sector = _sector_index_for_pose(track, vehicle.x, vehicle.y, vehicle.heading, total_len)
             prev_sector = _update_ordered_sectors(curr_sector, prev_sector, sectors_visited)
@@ -345,6 +390,8 @@ def run_headless_evaluation(
                     break
             prev_xy = curr_xy
     finally:
+        if recorder is not None:
+            recorder.close()
         if brain is not None:
             brain.close()
 
@@ -354,13 +401,19 @@ def run_headless_evaluation(
     wall_collisions = int(vehicle.collision_count)
     obstacle_collisions = int(vehicle.obstacle_collision_count)
     total_collisions = wall_collisions + obstacle_collisions
+    if len(steer_history) >= 2 and dt > 1e-9:
+        st_arr = np.asarray(steer_history, dtype=np.float64)
+        dst = np.diff(st_arr) / float(dt)
+        steer_rms_rate_deg_s = math.degrees(float(np.sqrt(np.mean(dst * dst))))
+    else:
+        steer_rms_rate_deg_s = 0.0
     active_provider = None
     if yolo_engine is not None:
         active_provider = getattr(yolo_engine, "active_provider", None)
     elif brain is not None and getattr(brain, "detector", None) is not None:
         active_provider = getattr(brain.detector, "active_provider", None)
 
-    return {
+    report = {
         "profile": profile_key,
         "realism_mode": resolved_realism,
         "brain_type": brain_key,
@@ -381,6 +434,7 @@ def run_headless_evaluation(
         "collisions": total_collisions,
         "average_speed_mps": round(distance_m / sim_time, 3) if sim_time > 0 else 0.0,
         "max_speed_mps": round(max_speed_mps, 3),
+        "steer_rms_rate_deg_s": round(float(steer_rms_rate_deg_s), 3),
         "finished": bool(lap_times),
         "competition_score": ref_report["score"],
         "grade": ref_report["grade"],
@@ -391,6 +445,119 @@ def run_headless_evaluation(
         "sector_times": ref_report["sector_times"],
         "right_lane_pct": ref_report["right_lane_adherence_pct"],
     }
+    if telemetry_path is not None:
+        report["telemetry_path"] = telemetry_path
+    return report
+
+
+def _compare_single_report_to_baseline(
+    current: Dict[str, Any],
+    baseline: Dict[str, Any],
+    lap_slowdown_tol_pct: float = 15.0,
+    speed_drop_tol_pct: float = 15.0,
+    steer_rms_increase_tol_pct: float = 35.0,
+    score_drop_tol: float = 10.0,
+) -> Dict[str, Any]:
+    regressions: List[str] = []
+    deltas: Dict[str, Any] = {}
+
+    curr_col = int(current.get("collisions", 0))
+    base_col = int(baseline.get("collisions", 0))
+    deltas["collisions_delta"] = curr_col - base_col
+    if curr_col > base_col or curr_col > 0:
+        regressions.append(f"collisions regressed: current={curr_col}, baseline={base_col}")
+
+    if baseline.get("finished") is True and current.get("finished") is not True:
+        regressions.append("finished regressed: True -> False")
+
+    curr_laps = int(current.get("laps_completed", 0))
+    base_laps = int(baseline.get("laps_completed", 0))
+    deltas["laps_completed_delta"] = curr_laps - base_laps
+    if curr_laps < base_laps:
+        regressions.append(f"laps_completed regressed: current={curr_laps} < baseline={base_laps}")
+
+    curr_lap = current.get("best_lap_sec")
+    base_lap = baseline.get("best_lap_sec")
+    if curr_lap is not None and base_lap is not None and float(base_lap) > 0.0:
+        delta_lap = round(float(curr_lap) - float(base_lap), 3)
+        deltas["best_lap_sec_delta"] = delta_lap
+        if float(curr_lap) > float(base_lap) * (1.0 + lap_slowdown_tol_pct / 100.0) + 0.5:
+            regressions.append(f"best_lap_sec slowed: {curr_lap}s vs baseline {base_lap}s")
+
+    curr_spd = current.get("average_speed_mps")
+    base_spd = baseline.get("average_speed_mps")
+    if curr_spd is not None and base_spd is not None and float(base_spd) > 0.0:
+        deltas["average_speed_mps_delta"] = round(float(curr_spd) - float(base_spd), 3)
+        if float(curr_spd) < float(base_spd) * (1.0 - speed_drop_tol_pct / 100.0) - 0.1:
+            regressions.append(f"average_speed_mps dropped: {curr_spd} vs baseline {base_spd}")
+
+    curr_rms = current.get("steer_rms_rate_deg_s")
+    base_rms = baseline.get("steer_rms_rate_deg_s")
+    if curr_rms is not None and base_rms is not None:
+        deltas["steer_rms_rate_deg_s_delta"] = round(float(curr_rms) - float(base_rms), 3)
+        if float(base_rms) > 0.0 and float(curr_rms) > max(
+            float(base_rms) * (1.0 + steer_rms_increase_tol_pct / 100.0),
+            float(base_rms) + 15.0,
+        ):
+            regressions.append(f"steer_rms_rate_deg_s spiked: {curr_rms} vs baseline {base_rms}")
+
+    curr_score = current.get("competition_score")
+    base_score = baseline.get("competition_score")
+    if curr_score is not None and base_score is not None:
+        deltas["competition_score_delta"] = round(float(curr_score) - float(base_score), 2)
+        if float(curr_score) < float(base_score) - float(score_drop_tol):
+            regressions.append(f"competition_score dropped: {curr_score} vs baseline {base_score}")
+
+    return {
+        "ok": len(regressions) == 0,
+        "regressions": regressions,
+        "deltas": deltas,
+    }
+
+
+def compare_against_baseline(
+    current: Dict[str, Any],
+    baseline: Dict[str, Any],
+    lap_slowdown_tol_pct: float = 15.0,
+    speed_drop_tol_pct: float = 15.0,
+    steer_rms_increase_tol_pct: float = 35.0,
+    score_drop_tol: float = 10.0,
+) -> Dict[str, Any]:
+    """Compare single-scenario or multi-scenario eval reports against a baseline JSON dict."""
+    if isinstance(current.get("scenarios"), dict) and isinstance(baseline.get("scenarios"), dict):
+        per_scenario: Dict[str, Dict[str, Any]] = {}
+        all_regressions: List[str] = []
+        for name, base_sc in baseline["scenarios"].items():
+            curr_sc = current["scenarios"].get(name)
+            if curr_sc is None:
+                msg = f"[{name}] missing scenario in current report"
+                per_scenario[name] = {"ok": False, "regressions": [msg], "deltas": {}}
+                all_regressions.append(msg)
+                continue
+            sc_cmp = _compare_single_report_to_baseline(
+                curr_sc,
+                base_sc,
+                lap_slowdown_tol_pct=lap_slowdown_tol_pct,
+                speed_drop_tol_pct=speed_drop_tol_pct,
+                steer_rms_increase_tol_pct=steer_rms_increase_tol_pct,
+                score_drop_tol=score_drop_tol,
+            )
+            per_scenario[name] = sc_cmp
+            all_regressions.extend(f"[{name}] {r}" for r in sc_cmp["regressions"])
+        return {
+            "ok": len(all_regressions) == 0,
+            "regressions": all_regressions,
+            "scenarios": per_scenario,
+        }
+
+    return _compare_single_report_to_baseline(
+        current,
+        baseline,
+        lap_slowdown_tol_pct=lap_slowdown_tol_pct,
+        speed_drop_tol_pct=speed_drop_tol_pct,
+        steer_rms_increase_tol_pct=steer_rms_increase_tol_pct,
+        score_drop_tol=score_drop_tol,
+    )
 
 
 def main():
@@ -421,6 +588,8 @@ def main():
     parser.add_argument("--use-onnx", action="store_true", help="Kamera modunda gerçek ONNX YOLO çıkarımı çalıştır (pure_onnx=True)")
     parser.add_argument("--json", action="store_true", help="Raporu JSON olarak yazdır")
     parser.add_argument("--json-out", default=None, help="Raporu belirtilen JSON dosyasına kaydet")
+    parser.add_argument("--record-telemetry-dir", default=None, help="Telemetri JSONL kayıt klasörü")
+    parser.add_argument("--baseline", default=None, help="Regresyon karşılaştırması için baseline JSON dosyası")
     parser.add_argument("--verbose", action="store_true", help="Her turda ilerleme yazdır")
     args = parser.parse_args()
 
@@ -439,7 +608,16 @@ def main():
         realism=args.realism,
         seed=args.seed,
         randomize=args.randomize,
+        record_telemetry_dir=args.record_telemetry_dir,
     )
+    baseline_ok = True
+    if args.baseline:
+        with open(os.path.abspath(args.baseline), "r", encoding="utf-8") as b_handle:
+            baseline_data = json.load(b_handle)
+        comparison = compare_against_baseline(report, baseline_data)
+        report["baseline_comparison"] = comparison
+        baseline_ok = bool(comparison["ok"])
+
     if args.json_out:
         out_abs = os.path.abspath(args.json_out)
         out_dir = os.path.dirname(out_abs)
@@ -456,6 +634,8 @@ def main():
         for key, value in report.items():
             print(f" {key:22s}: {value}")
         print("=" * 62)
+    if not baseline_ok:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

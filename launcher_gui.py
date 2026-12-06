@@ -10,11 +10,13 @@ masaüstü kısayolu oluşturmayı tek pencereden yönetir.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import importlib.util
 import json
 import os
 import queue
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -24,9 +26,10 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
     import tkinter as tk
-    from tkinter import ttk
+    from tkinter import filedialog, ttk
 except ImportError:  # pragma: no cover - headless fallback for minimal Python builds
     tk = None  # type: ignore[assignment]
+    filedialog = None  # type: ignore[assignment]
     ttk = None  # type: ignore[assignment]
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -96,6 +99,11 @@ TAB_DEFINITIONS: Tuple[Tuple[str, str, str], ...] = (
         "Resmi F1 pistlerinde 1080 ışınlı 2B LiDAR + Pure-Pursuit AI rakiplerle yarış",
     ),
     (
+        "ros2",
+        "ROS 2 Node",
+        "AutoDRIVE / F1TENTH evrensel ROS 2 yarış düğümü, zaman senkronu ve watchdog (ros2_online_race_node.py)",
+    ),
+    (
         "gui",
         "Pygame + OpenCV GUI",
         "Masaüstü 1:10 sensör füzyonu, BEV ve kamera/LiDAR canlı simülatörü (main.py)",
@@ -154,6 +162,186 @@ F1TENTH_MAPS = (
 )
 GUI_PROFILES = ("bfmc_smart_city", "roboracer_f1tenth", "carolo_cup", "default")
 GUI_REALISMS = ("realistic", "ideal")
+ROS2_MODES = ("autodrive", "f1tenth")
+ROS2_RACE_PHASES = ("qualification", "time_attack")
+ROS2_AUTODRIVE_NS = ("roboracer_1", "f1tenth_1")
+CONSOLE_MAX_RECORDS = 5000
+CONSOLE_LEVELS = ("ALL", "INFO", "WARN", "ERROR")
+
+
+def classify_log_level_and_tag(text: str, explicit_tag: Optional[str] = None) -> Tuple[str, str]:
+    """Normalize console line text/tag into `(level, display_tag)` for filtering and styling."""
+    if explicit_tag is not None:
+        tag = str(explicit_tag)
+        if tag == "error":
+            return ("ERROR", "error")
+        if tag == "warn":
+            return ("WARN", "warn")
+        return ("INFO", tag)
+
+    lower = str(text).lower()
+    if "error" in lower or "hata" in lower or "traceback" in lower or "[fail]" in lower or "exception" in lower:
+        return ("ERROR", "error")
+    if "warn" in lower or "uyarı" in lower:
+        return ("WARN", "warn")
+    if "[pass]" in lower or "tamamlandı" in lower or "başarılı" in lower:
+        return ("INFO", "success")
+    return ("INFO", "normal")
+
+
+class ConsoleLogBuffer:
+    """Bounded in-memory console log store supporting level filtering, search, and UTF-8 export."""
+
+    def __init__(self, maxlen: int = CONSOLE_MAX_RECORDS) -> None:
+        self._records: deque[Tuple[str, str, str]] = deque(maxlen=max(1, int(maxlen)))
+
+    def __len__(self) -> int:
+        return len(self._records)
+
+    @property
+    def records(self) -> List[Tuple[str, str, str]]:
+        return list(self._records)
+
+    def append(self, text: str, explicit_tag: Optional[str] = None) -> Tuple[str, str, str]:
+        """Classify and append one raw log line to the bounded deque."""
+        level, tag = classify_log_level_and_tag(text, explicit_tag=explicit_tag)
+        rec = (str(text), level, tag)
+        self._records.append(rec)
+        return rec
+
+    def clear(self) -> None:
+        self._records.clear()
+
+    @staticmethod
+    def matches(record: Tuple[str, str, str], level_filter: str = "ALL", search_query: str = "") -> bool:
+        text, level, _tag = record
+        lvl = (level_filter or "ALL").strip().upper()
+        if lvl != "ALL" and level != lvl:
+            return False
+        query = (search_query or "").strip().lower()
+        if query and query not in text.lower():
+            return False
+        return True
+
+    def filter_records(
+        self,
+        level_filter: str = "ALL",
+        search_query: str = "",
+    ) -> List[Tuple[str, str, str]]:
+        return [rec for rec in self._records if self.matches(rec, level_filter, search_query)]
+
+    def export_text(self, level_filter: str = "ALL", search_query: str = "") -> str:
+        return "".join(rec[0] for rec in self.filter_records(level_filter, search_query))
+
+    def export_to_file(
+        self,
+        path: Path | str,
+        level_filter: str = "ALL",
+        search_query: str = "",
+    ) -> Path:
+        out_path = Path(path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(self.export_text(level_filter, search_query), encoding="utf-8")
+        return out_path
+
+
+def terminate_process_tree(
+    proc: Any,
+    soft_timeout: float = 1.2,
+    force_timeout: float = 1.0,
+    platform: Optional[str] = None,
+) -> bool:
+    """Gracefully stop a child process tree before falling back to hard kill."""
+    if proc is None:
+        return False
+    if proc.poll() is not None:
+        return True
+
+    plat = platform or sys.platform
+    pid = proc.pid
+    soft_wait = max(0.1, float(soft_timeout))
+    hard_wait = max(0.1, float(force_timeout))
+
+    if plat == "win32":
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        ctrl_break = getattr(signal, "CTRL_BREAK_EVENT", None)
+        if ctrl_break is not None:
+            try:
+                proc.send_signal(ctrl_break)
+            except Exception:
+                pass
+            probe_wait = min(0.25, soft_wait)
+            try:
+                proc.wait(timeout=probe_wait)
+            except Exception:
+                pass
+            soft_wait = max(0.1, soft_wait - probe_wait)
+
+        if proc.poll() is None:
+            try:
+                subprocess.run(
+                    ["taskkill", "/T", "/PID", str(pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=creationflags,
+                    timeout=max(0.5, soft_wait),
+                )
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=soft_wait)
+            except Exception:
+                pass
+
+        if proc.poll() is None:
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=creationflags,
+                    timeout=max(1.5, hard_wait),
+                )
+            except Exception:
+                pass
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            try:
+                proc.wait(timeout=hard_wait)
+            except Exception:
+                pass
+    else:
+        try:
+            pgid = os.getpgid(pid)
+            os.killpg(pgid, signal.SIGTERM)
+        except Exception:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        try:
+            proc.wait(timeout=soft_wait)
+        except Exception:
+            pass
+
+        if proc.poll() is None:
+            try:
+                pgid = os.getpgid(pid)
+                os.killpg(pgid, signal.SIGKILL)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            try:
+                proc.wait(timeout=hard_wait)
+            except Exception:
+                pass
+
+    return proc.poll() is not None
 
 
 def _venv_python_candidate(project_root: Path) -> Path:
@@ -317,6 +505,9 @@ def build_launch_command(
             cmd.append("--no-viewer")
         if bool(cfg.get("remote_mode", False)):
             cmd.append("--no-auto-launch")
+        record_telemetry = _coerce_str(cfg.get("record_telemetry"), "")
+        if record_telemetry:
+            cmd.extend(["--record-telemetry", record_telemetry])
         return cmd
 
     if tab_id == "autodrive":
@@ -345,6 +536,11 @@ def build_launch_command(
             cmd.append("--show-hud")
         if mode == "server" and bool(cfg.get("headless_sim", False)):
             cmd.append("--headless-sim")
+        if mode == "server" and bool(cfg.get("no_graphics", False)):
+            cmd.append("--no-graphics")
+        record_telemetry = _coerce_str(cfg.get("record_telemetry"), "")
+        if record_telemetry:
+            cmd.extend(["--record-telemetry", record_telemetry])
         return cmd
 
     if tab_id == "f1tenth":
@@ -368,6 +564,37 @@ def build_launch_command(
             cmd.append("--headless")
         if bool(cfg.get("slam_racing", False)):
             cmd.append("--slam-racing")
+        if bool(cfg.get("oracle_rival", False)):
+            cmd.append("--oracle-rival")
+        record_telemetry = _coerce_str(cfg.get("record_telemetry"), "")
+        if record_telemetry:
+            cmd.extend(["--record-telemetry", record_telemetry])
+        return cmd
+
+    if tab_id == "ros2":
+        mode = _coerce_str(cfg.get("mode"), "autodrive")
+        race_phase = _coerce_str(cfg.get("race_phase"), "qualification")
+        autodrive_ns = _coerce_str(cfg.get("autodrive_ns"), "roboracer_1")
+        max_speed = _coerce_float(cfg.get("max_speed"), 6.5)
+        cmd = [
+            py,
+            str(root / "ros2_online_race_node.py"),
+            "--mode",
+            mode,
+            "--race-phase",
+            race_phase,
+            "--autodrive-ns",
+            autodrive_ns,
+            "--max-speed",
+            f"{max_speed:g}",
+        ]
+        if bool(cfg.get("use_sim_time", False)):
+            cmd.append("--use-sim-time")
+        if bool(cfg.get("self_test", False)):
+            cmd.append("--self-test")
+        record_telemetry = _coerce_str(cfg.get("record_telemetry"), "")
+        if record_telemetry:
+            cmd.extend(["--record-telemetry", record_telemetry])
         return cmd
 
     if tab_id == "gui":
@@ -539,10 +766,16 @@ class LauncherApp:
         self._closing = False
         self._proc: Optional[subprocess.Popen[str]] = None
         self._proc_lock = threading.Lock()
+        self._stop_threads: List[threading.Thread] = []
         self._stopped_pids: set[int] = set()
         self._out_queue: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
         self._poll_after_id: Optional[str] = None
         self._trace_suspended = False
+        self._log_buffer = ConsoleLogBuffer(maxlen=CONSOLE_MAX_RECORDS)
+        self._console_level_filter: str = "ALL"
+        self._auto_scroll: bool = True
+        self._level_pill_buttons: Dict[str, "tk.Button"] = {}
+        self._autoscroll_btn: Optional["tk.Button"] = None
 
         saved_state = load_launcher_state(self.state_path)
         self._active_tab: str = str(saved_state.get("active_tab", "web"))
@@ -560,9 +793,12 @@ class LauncherApp:
         self._donkey_remote_radio: Optional["tk.Radiobutton"] = None
         self._autodrive_launch_chk: Optional["tk.Checkbutton"] = None
         self._autodrive_headless_chk: Optional["tk.Checkbutton"] = None
+        self._autodrive_nographics_chk: Optional["tk.Checkbutton"] = None
 
         self.cmd_preview_var = tk.StringVar(value="")
         self.status_text_var = tk.StringVar(value="Hazır")
+        self._console_search_var = tk.StringVar(value="")
+        self._console_search_var.trace_add("write", lambda *_args: self._rebuild_console_view())
 
         self._configure_window()
         self._configure_ttk_styles()
@@ -647,6 +883,7 @@ class LauncherApp:
             "steering_sign": tk.StringVar(value=str(dk_s.get("steering_sign", "auto"))),
             "show_hud": tk.BooleanVar(value=bool(dk_s.get("show_hud", True))),
             "no_viewer": tk.BooleanVar(value=bool(dk_s.get("no_viewer", False))),
+            "record_telemetry": tk.StringVar(value=str(dk_s.get("record_telemetry", ""))),
         }
 
         ad_s = _tab("autodrive")
@@ -659,6 +896,8 @@ class LauncherApp:
             "launch_sim": tk.BooleanVar(value=bool(ad_s.get("launch_sim", True))),
             "show_hud": tk.BooleanVar(value=bool(ad_s.get("show_hud", True))),
             "headless_sim": tk.BooleanVar(value=bool(ad_s.get("headless_sim", False))),
+            "no_graphics": tk.BooleanVar(value=bool(ad_s.get("no_graphics", False))),
+            "record_telemetry": tk.StringVar(value=str(ad_s.get("record_telemetry", ""))),
         }
 
         f1_s = _tab("f1tenth")
@@ -669,6 +908,19 @@ class LauncherApp:
             "max_speed": tk.StringVar(value=str(f1_s.get("max_speed", "6.5"))),
             "headless": tk.BooleanVar(value=bool(f1_s.get("headless", False))),
             "slam_racing": tk.BooleanVar(value=bool(f1_s.get("slam_racing", False))),
+            "oracle_rival": tk.BooleanVar(value=bool(f1_s.get("oracle_rival", False))),
+            "record_telemetry": tk.StringVar(value=str(f1_s.get("record_telemetry", ""))),
+        }
+
+        ros2_s = _tab("ros2")
+        self._vars["ros2"] = {
+            "mode": tk.StringVar(value=str(ros2_s.get("mode", "autodrive"))),
+            "race_phase": tk.StringVar(value=str(ros2_s.get("race_phase", "qualification"))),
+            "autodrive_ns": tk.StringVar(value=str(ros2_s.get("autodrive_ns", "roboracer_1"))),
+            "max_speed": tk.StringVar(value=str(ros2_s.get("max_speed", "6.5"))),
+            "use_sim_time": tk.BooleanVar(value=bool(ros2_s.get("use_sim_time", False))),
+            "self_test": tk.BooleanVar(value=bool(ros2_s.get("self_test", False))),
+            "record_telemetry": tk.StringVar(value=str(ros2_s.get("record_telemetry", ""))),
         }
 
         gui_s = _tab("gui")
@@ -914,6 +1166,7 @@ class LauncherApp:
         self._tab_frames["donkey"] = self._build_donkey_tab(self._form_host)
         self._tab_frames["autodrive"] = self._build_autodrive_tab(self._form_host)
         self._tab_frames["f1tenth"] = self._build_f1tenth_tab(self._form_host)
+        self._tab_frames["ros2"] = self._build_ros2_tab(self._form_host)
         self._tab_frames["gui"] = self._build_gui_tab(self._form_host)
         self._tab_frames["tools"] = self._build_tools_tab(self._form_host)
 
@@ -963,6 +1216,7 @@ class LauncherApp:
         label: str,
         var: "tk.StringVar",
         values: Sequence[str],
+        readonly: bool = True,
     ) -> "ttk.Combobox":
         cell = tk.Frame(parent, bg=BG_CARD)
         cell.grid(row=row, column=col, sticky="ew", padx=6, pady=5)
@@ -978,12 +1232,89 @@ class LauncherApp:
             cell,
             textvariable=var,
             values=list(values),
-            state="readonly",
+            state="readonly" if readonly else "normal",
             style="Dark.TCombobox",
             font=FONT_UI,
         )
         combo.pack(fill="x")
         return combo
+
+    def _pick_telemetry_file(self, var: "tk.StringVar") -> None:
+        if filedialog is None:
+            return
+        initial_dir = str(self.project_root)
+        current = var.get().strip()
+        initial_file = "telemetry.jsonl"
+        if current:
+            cur_path = Path(current)
+            if cur_path.parent.is_dir():
+                initial_dir = str(cur_path.parent)
+            if cur_path.name:
+                initial_file = cur_path.name
+        chosen = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Telemetri JSONL Kayıt Dosyası Seç",
+            initialdir=initial_dir,
+            initialfile=initial_file,
+            defaultextension=".jsonl",
+            filetypes=[("JSONL Telemetri", "*.jsonl"), ("Tüm Dosyalar", "*.*")],
+        )
+        if chosen:
+            var.set(chosen)
+
+    def _add_file_picker_entry(
+        self,
+        parent: "tk.Frame",
+        row: int,
+        col: int,
+        label: str,
+        var: "tk.StringVar",
+        colspan: int = 1,
+    ) -> "tk.Entry":
+        cell = tk.Frame(parent, bg=BG_CARD)
+        cell.grid(row=row, column=col, columnspan=colspan, sticky="ew", padx=6, pady=5)
+        tk.Label(
+            cell,
+            text=label,
+            bg=BG_CARD,
+            fg=TEXT_SECONDARY,
+            font=FONT_SMALL,
+            anchor="w",
+        ).pack(fill="x", pady=(0, 3))
+        input_row = tk.Frame(cell, bg=BG_CARD)
+        input_row.pack(fill="x")
+        entry = tk.Entry(
+            input_row,
+            textvariable=var,
+            bg=BG_INPUT,
+            fg=TEXT_PRIMARY,
+            insertbackground=ACCENT_CYAN,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            highlightcolor=ACCENT_CYAN,
+            font=FONT_UI,
+        )
+        entry.pack(side="left", fill="x", expand=True, ipady=5)
+        tk.Button(
+            input_row,
+            text="Seç...",
+            bg=BG_INPUT,
+            fg=ACCENT_CYAN,
+            activebackground=BORDER,
+            activeforeground=TEXT_PRIMARY,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            font=FONT_SMALL,
+            padx=10,
+            pady=4,
+            cursor="hand2",
+            command=lambda target_var=var: self._pick_telemetry_file(target_var),
+        ).pack(side="left", padx=(6, 0))
+        return entry
 
     def _add_checkbutton(
         self,
@@ -1103,9 +1434,17 @@ class LauncherApp:
         self._add_labeled_entry(frame, 2, 1, "Araç / Takım Adı", v["car_name"])
         self._add_labeled_entry(frame, 3, 0, "Azami Hız (m/s)", v["max_speed"])
         self._add_labeled_combo(frame, 3, 1, "Direksiyon Ekseni", v["steering_sign"], DONKEY_STEERING_SIGNS)
+        self._add_file_picker_entry(
+            frame,
+            4,
+            0,
+            "Telemetri JSONL Kaydı (--record-telemetry, opsiyonel)",
+            v["record_telemetry"],
+            colspan=2,
+        )
 
         flags_row = tk.Frame(frame, bg=BG_CARD)
-        flags_row.grid(row=4, column=0, columnspan=2, sticky="w", padx=6, pady=(6, 0))
+        flags_row.grid(row=5, column=0, columnspan=2, sticky="w", padx=6, pady=(6, 0))
         self._add_checkbutton(flags_row, "HUD Aç (--show-hud)", v["show_hud"]).pack(side="left", padx=(0, 18))
         self._add_checkbutton(flags_row, "Spectator Kapat (--no-viewer)", v["no_viewer"]).pack(side="left")
         return frame
@@ -1121,6 +1460,13 @@ class LauncherApp:
         self._add_labeled_entry(frame, 1, 0, "Host / IP", v["host"])
         self._add_labeled_entry(frame, 1, 1, "Port (varsayılan: 4567)", v["port"])
         self._add_labeled_entry(frame, 2, 0, "Kontrol Döngü Frekansı (Hz)", v["compute_hz"])
+        self._add_file_picker_entry(
+            frame,
+            2,
+            1,
+            "Telemetri JSONL Kaydı (--record-telemetry, opsiyonel)",
+            v["record_telemetry"],
+        )
 
         flags_row = tk.Frame(frame, bg=BG_CARD)
         flags_row.grid(row=3, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 0))
@@ -1129,14 +1475,20 @@ class LauncherApp:
             "Unity'yi Otomatik Başlat (--launch-sim)",
             v["launch_sim"],
         )
-        self._autodrive_launch_chk.pack(side="left", padx=(0, 16))
-        self._add_checkbutton(flags_row, "HUD Aç (--show-hud)", v["show_hud"]).pack(side="left", padx=(0, 16))
+        self._autodrive_launch_chk.pack(side="left", padx=(0, 14))
+        self._add_checkbutton(flags_row, "HUD Aç (--show-hud)", v["show_hud"]).pack(side="left", padx=(0, 14))
         self._autodrive_headless_chk = self._add_checkbutton(
             flags_row,
             "Headless Unity (--headless-sim)",
             v["headless_sim"],
         )
-        self._autodrive_headless_chk.pack(side="left")
+        self._autodrive_headless_chk.pack(side="left", padx=(0, 14))
+        self._autodrive_nographics_chk = self._add_checkbutton(
+            flags_row,
+            "Grafiksiz (--no-graphics)",
+            v["no_graphics"],
+        )
+        self._autodrive_nographics_chk.pack(side="left")
         self._sync_autodrive_controls()
         return frame
 
@@ -1149,11 +1501,52 @@ class LauncherApp:
         self._add_labeled_combo(frame, 0, 1, "AI Rakip Sayısı", v["rivals"], ("0", "1", "2"))
         self._add_labeled_entry(frame, 1, 0, "Hedef Tur Sayısı", v["laps"])
         self._add_labeled_entry(frame, 1, 1, "Azami Hız (m/s)", v["max_speed"])
+        self._add_file_picker_entry(
+            frame,
+            2,
+            0,
+            "Telemetri JSONL Kaydı (--record-telemetry, opsiyonel)",
+            v["record_telemetry"],
+            colspan=2,
+        )
 
         flags_row = tk.Frame(frame, bg=BG_CARD)
-        flags_row.grid(row=2, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 0))
-        self._add_checkbutton(flags_row, "Headless Mod (--headless)", v["headless"]).pack(side="left", padx=(0, 18))
-        self._add_checkbutton(flags_row, "2-Fazlı SLAM Yarışı (--slam-racing)", v["slam_racing"]).pack(side="left")
+        flags_row.grid(row=3, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 0))
+        self._add_checkbutton(flags_row, "Headless Mod (--headless)", v["headless"]).pack(side="left", padx=(0, 16))
+        self._add_checkbutton(flags_row, "2-Fazlı SLAM Yarışı (--slam-racing)", v["slam_racing"]).pack(side="left", padx=(0, 16))
+        self._add_checkbutton(flags_row, "Oracle Rakip (--oracle-rival)", v["oracle_rival"]).pack(side="left")
+        return frame
+
+    def _build_ros2_tab(self, parent: "tk.Frame") -> "tk.Frame":
+        frame = tk.Frame(parent, bg=BG_CARD)
+        self._configure_two_col_grid(frame)
+        v = self._vars["ros2"]
+
+        self._add_labeled_combo(frame, 0, 0, "Yarışma Modu (--mode)", v["mode"], ROS2_MODES)
+        self._add_labeled_combo(frame, 0, 1, "Yarışma Fazı (--race-phase)", v["race_phase"], ROS2_RACE_PHASES)
+        self._add_labeled_combo(
+            frame,
+            1,
+            0,
+            "AutoDRIVE Ad Alanı (--autodrive-ns)",
+            v["autodrive_ns"],
+            ROS2_AUTODRIVE_NS,
+            readonly=False,
+        )
+        self._add_labeled_entry(frame, 1, 1, "Azami Hız m/s (--max-speed)", v["max_speed"])
+        self._add_file_picker_entry(
+            frame,
+            2,
+            0,
+            "Telemetri JSONL Kaydı (--record-telemetry, opsiyonel)",
+            v["record_telemetry"],
+            colspan=2,
+        )
+
+        flags_row = tk.Frame(frame, bg=BG_CARD)
+        flags_row.grid(row=3, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 0))
+        self._add_checkbutton(flags_row, "Simülasyon Saati (--use-sim-time)", v["use_sim_time"]).pack(side="left", padx=(0, 18))
+        self._add_checkbutton(flags_row, "Öz-Doğrulama (--self-test)", v["self_test"]).pack(side="left")
         return frame
 
     def _build_gui_tab(self, parent: "tk.Frame") -> "tk.Frame":
@@ -1165,7 +1558,14 @@ class LauncherApp:
         self._add_labeled_combo(frame, 0, 1, "Fizik & Sensör Modu", v["realism"], GUI_REALISMS)
         self._add_labeled_entry(frame, 1, 0, "YOLO Güven Eşiği (--conf)", v["conf"])
         self._add_labeled_entry(frame, 1, 1, "ESP32 Seri Port (opsiyonel, ör. COM3)", v["serial_port"])
-        self._add_labeled_entry(frame, 2, 0, "Telemetri JSONL Kaydı (--record-telemetry, opsiyonel)", v["record_telemetry"])
+        self._add_file_picker_entry(
+            frame,
+            2,
+            0,
+            "Telemetri JSONL Kaydı (--record-telemetry, opsiyonel)",
+            v["record_telemetry"],
+            colspan=2,
+        )
 
         flags_row = tk.Frame(frame, bg=BG_CARD)
         flags_row.grid(row=3, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 0))
@@ -1334,6 +1734,90 @@ class LauncherApp:
             fg=TEXT_SECONDARY,
             font=("Segoe UI", 8, "bold"),
         ).pack(side="left")
+
+        pills_frame = tk.Frame(hdr, bg=BG_CARD)
+        pills_frame.pack(side="left", padx=(12, 8))
+        for lvl in CONSOLE_LEVELS:
+            btn = tk.Button(
+                pills_frame,
+                text=lvl,
+                bg=BG_INPUT,
+                fg=TEXT_SECONDARY,
+                activebackground=BORDER,
+                activeforeground=TEXT_PRIMARY,
+                relief="flat",
+                bd=0,
+                highlightthickness=1,
+                highlightbackground=BORDER,
+                font=("Segoe UI", 8, "bold"),
+                padx=8,
+                pady=2,
+                cursor="hand2",
+                command=lambda level=lvl: self._set_console_level_filter(level),
+            )
+            btn.pack(side="left", padx=2)
+            self._level_pill_buttons[lvl] = btn
+
+        tk.Label(
+            hdr,
+            text="Ara:",
+            bg=BG_CARD,
+            fg=TEXT_SECONDARY,
+            font=FONT_SMALL,
+        ).pack(side="left", padx=(6, 4))
+        search_entry = tk.Entry(
+            hdr,
+            textvariable=self._console_search_var,
+            width=18,
+            bg=BG_INPUT,
+            fg=TEXT_PRIMARY,
+            insertbackground=ACCENT_CYAN,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            highlightcolor=ACCENT_CYAN,
+            font=FONT_SMALL,
+        )
+        search_entry.pack(side="left", ipady=2)
+
+        self._autoscroll_btn = tk.Button(
+            hdr,
+            text="Oto-Kaydır: Açık",
+            bg="#0F2E28",
+            fg=ACCENT_GREEN,
+            activebackground=BORDER,
+            activeforeground=TEXT_PRIMARY,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            font=("Segoe UI", 8, "bold"),
+            padx=8,
+            pady=2,
+            cursor="hand2",
+            command=self._toggle_auto_scroll,
+        )
+        self._autoscroll_btn.pack(side="left", padx=(8, 4))
+
+        tk.Button(
+            hdr,
+            text="Logu Dışa Aktar",
+            bg=BG_INPUT,
+            fg=ACCENT_CYAN,
+            activebackground=BORDER,
+            activeforeground=TEXT_PRIMARY,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            font=("Segoe UI", 8, "bold"),
+            padx=9,
+            pady=2,
+            cursor="hand2",
+            command=self._export_console,
+        ).pack(side="left", padx=(2, 8))
+
         self._pid_label = tk.Label(
             hdr,
             text="PID: -",
@@ -1342,6 +1826,8 @@ class LauncherApp:
             font=FONT_MONO_SMALL,
         )
         self._pid_label.pack(side="right")
+
+        self._sync_level_pill_styles()
 
         tk.Frame(card, bg=BORDER, height=1).pack(fill="x")
 
@@ -1436,12 +1922,17 @@ class LauncherApp:
         self._update_command_preview()
 
     def _sync_autodrive_controls(self) -> None:
-        if self._autodrive_launch_chk is None or self._autodrive_headless_chk is None:
+        if (
+            self._autodrive_launch_chk is None
+            or self._autodrive_headless_chk is None
+            or self._autodrive_nographics_chk is None
+        ):
             return
         is_server = self._vars["autodrive"]["mode"].get().strip() == "server"
         state = "normal" if is_server else "disabled"
         self._autodrive_launch_chk.configure(state=state)
         self._autodrive_headless_chk.configure(state=state)
+        self._autodrive_nographics_chk.configure(state=state)
 
     def _sync_tool_preset_styles(self) -> None:
         active_action = self._vars["tools"]["action"].get()
@@ -1623,22 +2114,27 @@ class LauncherApp:
         env = os.environ.copy()
         env["PYTHONUTF8"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        popen_kwargs: Dict[str, Any] = {
+            "cwd": str(self.project_root),
+            "env": env,
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "bufsize": 1,
+        }
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = (
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            )
+        else:
+            popen_kwargs["start_new_session"] = True
 
         try:
-            proc = subprocess.Popen(
-                argv,
-                cwd=str(self.project_root),
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                creationflags=creationflags,
-            )
+            proc = subprocess.Popen(argv, **popen_kwargs)
         except Exception as exc:
             self._set_status("Hata", "error")
             self._append_console(f"[Başlatma Hatası] {exc}\n", tag="error")
@@ -1683,6 +2179,7 @@ class LauncherApp:
     def _poll_output_queue(self) -> None:
         if self._closing:
             return
+        batch_records: List[Tuple[str, str, str]] = []
         for _ in range(250):
             try:
                 kind, payload = self._out_queue.get_nowait()
@@ -1690,16 +2187,8 @@ class LauncherApp:
                 break
 
             if kind == "line":
-                text = str(payload)
-                lower = text.lower()
-                tag = "normal"
-                if "error" in lower or "hata" in lower or "traceback" in lower or "[fail]" in lower:
-                    tag = "error"
-                elif "[pass]" in lower or "tamamlandı" in lower or "başarılı" in lower:
-                    tag = "success"
-                elif "warn" in lower or "uyarı" in lower:
-                    tag = "warn"
-                self._append_console(text, tag=tag)
+                rec = self._log_buffer.append(str(payload))
+                batch_records.append(rec)
             elif kind == "done":
                 proc, rc = payload
                 with self._proc_lock:
@@ -1716,12 +2205,35 @@ class LauncherApp:
                         self._set_status("Hazır", "ready")
                     elif rc == 0:
                         self._set_status("Tamamlandı", "done")
-                        self._append_console(f"[Süreç tamamlandı: çıkış kodu {rc}]\n", tag="success")
+                        batch_records.append(
+                            self._log_buffer.append(
+                                f"[Süreç tamamlandı: çıkış kodu {rc}]\n",
+                                explicit_tag="success",
+                            )
+                        )
                     else:
                         self._set_status("Hata", "error")
-                        self._append_console(f"[Süreç sonlandı: çıkış kodu {rc}]\n", tag="error")
+                        batch_records.append(
+                            self._log_buffer.append(
+                                f"[Süreç sonlandı: çıkış kodu {rc}]\n",
+                                explicit_tag="error",
+                            )
+                        )
+
+        if batch_records:
+            self._append_console_batch(batch_records)
 
         self._schedule_output_poll()
+
+    def _on_process_stopped_ui(self, pid: int) -> None:
+        if self._closing:
+            return
+        self._append_console(f"[Durduruldu] Süreç ağacı sonlandırıldı (PID={pid}).\n", tag="warn")
+        if not self.is_running():
+            self._set_status("Hazır", "ready")
+            self._start_btn.configure(state="normal")
+            self._stop_btn.configure(state="disabled")
+            self._pid_label.configure(text="PID: -")
 
     def stop_process(self, quiet: bool = False) -> None:
         with self._proc_lock:
@@ -1729,48 +2241,140 @@ class LauncherApp:
             if proc is None or proc.poll() is not None:
                 return
             self._stopped_pids.add(proc.pid)
+            self._stop_threads = [t for t in self._stop_threads if t.is_alive()]
 
         pid = proc.pid
-        if sys.platform == "win32":
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if not quiet and not self._closing:
             try:
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(pid)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=creationflags,
-                    timeout=5,
-                )
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-        else:
-            try:
-                proc.terminate()
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-
-        try:
-            proc.wait(timeout=2)
-        except Exception:
-            try:
-                proc.kill()
+                self._stop_btn.configure(state="disabled")
+                self._set_status("Durduruluyor...", "running")
             except Exception:
                 pass
 
-        if not quiet and not self._closing:
-            self._append_console(f"[Durduruldu] Süreç ağacı sonlandırıldı (PID={pid}).\n", tag="warn")
-            self._set_status("Hazır", "ready")
-            self._start_btn.configure(state="normal")
-            self._stop_btn.configure(state="disabled")
-            self._pid_label.configure(text="PID: -")
+        def _worker() -> None:
+            terminate_process_tree(proc, soft_timeout=1.2, force_timeout=1.0)
+            if not quiet and not self._closing:
+                try:
+                    self.root.after(0, lambda p=pid: self._on_process_stopped_ui(p))
+                except Exception:
+                    pass
+
+        t = threading.Thread(target=_worker, daemon=False, name=f"launcher-stop-{pid}")
+        with self._proc_lock:
+            self._stop_threads.append(t)
+        t.start()
+
+    def wait_for_stop(self, timeout: float = 3.0) -> None:
+        """Wait for any in-flight asynchronous process-tree termination threads."""
+        with self._proc_lock:
+            threads = list(self._stop_threads)
+        deadline = max(0.0, float(timeout))
+        for t in threads:
+            if t.is_alive():
+                t.join(timeout=deadline)
+
+    def _sync_level_pill_styles(self) -> None:
+        active = self._console_level_filter
+        for lvl, btn in self._level_pill_buttons.items():
+            selected = lvl == active
+            btn.configure(
+                bg="#162838" if selected else BG_INPUT,
+                fg=ACCENT_CYAN if selected else TEXT_SECONDARY,
+                highlightbackground=ACCENT_CYAN if selected else BORDER,
+            )
+
+    def _set_console_level_filter(self, level: str) -> None:
+        self._console_level_filter = str(level or "ALL").upper()
+        self._sync_level_pill_styles()
+        self._rebuild_console_view()
+
+    def _toggle_auto_scroll(self) -> None:
+        self._auto_scroll = not self._auto_scroll
+        if self._autoscroll_btn is not None:
+            if self._auto_scroll:
+                self._autoscroll_btn.configure(
+                    text="Oto-Kaydır: Açık",
+                    bg="#0F2E28",
+                    fg=ACCENT_GREEN,
+                )
+            else:
+                self._autoscroll_btn.configure(
+                    text="Oto-Kaydır: Duraklatıldı",
+                    bg="#33260F",
+                    fg=ACCENT_AMBER,
+                )
+        if self._auto_scroll and not self._closing:
+            self._console_text.see("end")
+
+    def _export_console(self) -> None:
+        if filedialog is None:
+            return
+        out_path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Konsol Logunu Dışa Aktar",
+            initialdir=str(self.project_root),
+            initialfile="launcher_console.log",
+            defaultextension=".log",
+            filetypes=[("Log Dosyası", "*.log"), ("Metin Dosyası", "*.txt"), ("Tüm Dosyalar", "*.*")],
+        )
+        if not out_path:
+            return
+        saved = self._log_buffer.export_to_file(
+            out_path,
+            level_filter=self._console_level_filter,
+            search_query=self._console_search_var.get(),
+        )
+        self._append_console(f"[Konsol] Log dışa aktarıldı: {saved}\n", tag="success")
+
+    def _coalesce_chunks(self, records: Sequence[Tuple[str, str, str]]) -> List[Tuple[str, str]]:
+        chunks: List[Tuple[str, str]] = []
+        for text, _level, tag in records:
+            if chunks and chunks[-1][1] == tag:
+                chunks[-1] = (chunks[-1][0] + text, tag)
+            else:
+                chunks.append((text, tag))
+        return chunks
+
+    def _insert_console_chunks(self, chunks: Sequence[Tuple[str, str]], replace: bool = False) -> None:
+        if self._closing or not chunks and not replace:
+            return
+        self._console_text.configure(state="normal")
+        if replace:
+            self._console_text.delete("1.0", "end")
+        for chunk_text, tag in chunks:
+            self._console_text.insert("end", chunk_text, tag)
+        line_count = int(self._console_text.index("end-1c").split(".")[0])
+        if line_count > CONSOLE_MAX_RECORDS:
+            self._console_text.delete("1.0", f"{line_count - (CONSOLE_MAX_RECORDS - 500)}.0")
+        if self._auto_scroll:
+            self._console_text.see("end")
+        self._console_text.configure(state="disabled")
+
+    def _rebuild_console_view(self) -> None:
+        if self._closing:
+            return
+        matched = self._log_buffer.filter_records(
+            level_filter=self._console_level_filter,
+            search_query=self._console_search_var.get(),
+        )
+        chunks = self._coalesce_chunks(matched)
+        self._insert_console_chunks(chunks, replace=True)
+
+    def _append_console_batch(self, records: Sequence[Tuple[str, str, str]]) -> None:
+        if self._closing or not records:
+            return
+        query = self._console_search_var.get()
+        matched = [
+            rec
+            for rec in records
+            if ConsoleLogBuffer.matches(rec, self._console_level_filter, query)
+        ]
+        if not matched:
+            return
+        self._insert_console_chunks(self._coalesce_chunks(matched), replace=False)
 
     def _clear_console(self) -> None:
+        self._log_buffer.clear()
         self._console_text.configure(state="normal")
         self._console_text.delete("1.0", "end")
         self._console_text.configure(state="disabled")
@@ -1778,13 +2382,8 @@ class LauncherApp:
     def _append_console(self, text: str, tag: str = "normal") -> None:
         if self._closing:
             return
-        self._console_text.configure(state="normal")
-        self._console_text.insert("end", text, tag)
-        line_count = int(self._console_text.index("end-1c").split(".")[0])
-        if line_count > 5000:
-            self._console_text.delete("1.0", f"{line_count - 4500}.0")
-        self._console_text.see("end")
-        self._console_text.configure(state="disabled")
+        rec = self._log_buffer.append(text, explicit_tag=tag)
+        self._append_console_batch((rec,))
 
     def close(self) -> None:
         if self._closing:
@@ -1847,7 +2446,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         root.update_idletasks()
         root.after(int(args.smoke_ms), app.close)
 
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        app.wait_for_stop(timeout=3.0)
     return 0
 
 

@@ -162,8 +162,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", action="store_true", help="Sonucu JSON yazdır")
     parser.add_argument("--quick", action="store_true", help="eval / visual-eval / competition / full-verify için hızlı koşu")
     parser.add_argument("--profiles", default=None, help="competition için virgülle ayrılmış profil listesi")
-    parser.add_argument("--realism", choices=("realistic", "ideal"), default="realistic", help="competition için gerçekçilik modu")
-    parser.add_argument("--use-onnx", action="store_true", help="competition için canlı ONNX çıkarımı")
+    parser.add_argument("--realism", choices=("realistic", "ideal"), default=None, help="eval / competition için gerçekçilik modu")
+    parser.add_argument("--use-onnx", action="store_true", help="eval / competition için canlı ONNX çıkarımı")
+    parser.add_argument("--baseline", default=None, help="eval için baseline regresyon JSON dosyası")
     parser.add_argument("--seeds", type=int, default=1, help="competition için profil başına tohum sayısı")
     parser.add_argument("--out-dir", default=None, help="visual-eval PNG çıktı klasörü")
     parser.add_argument("--json-out", default=None, help="eval / visual-eval / competition / full-verify raporunu JSON dosyasına yaz")
@@ -202,7 +203,14 @@ def main(argv=None) -> int:
             orchestrator._print_doctor_summary(report)
         return 0 if report["ok"] else 1
     if args.sim == "eval":
-        report = orchestrator.run_eval_suite(quick=args.quick)
+        eval_kwargs = {"quick": args.quick}
+        if args.realism is not None:
+            eval_kwargs["realism"] = args.realism
+        if args.use_onnx:
+            eval_kwargs["use_onnx"] = True
+        if args.baseline is not None:
+            eval_kwargs["baseline"] = args.baseline
+        report = orchestrator.run_eval_suite(**eval_kwargs)
         if args.json_out:
             orchestrator._write_json_out(args.json_out, report)
         if args.json:
@@ -211,7 +219,12 @@ def main(argv=None) -> int:
             orchestrator._print_eval_summary(report)
         return 0 if report["ok"] else 1
     if args.sim == "visual-eval":
-        report = orchestrator.run_visual_eval_suite(quick=args.quick, out_dir=args.out_dir)
+        vis_kwargs = {"quick": args.quick, "out_dir": args.out_dir}
+        if args.realism is not None:
+            vis_kwargs["realism"] = args.realism
+        if args.use_onnx:
+            vis_kwargs["pure_onnx"] = True
+        report = orchestrator.run_visual_eval_suite(**vis_kwargs)
         if args.json_out:
             orchestrator._write_json_out(args.json_out, report)
         if args.json:
@@ -225,7 +238,7 @@ def main(argv=None) -> int:
             quick=args.quick,
             use_onnx=args.use_onnx,
             seeds=args.seeds,
-            realism=args.realism,
+            realism=args.realism or "realistic",
         )
         if args.json_out:
             orchestrator._write_json_out(args.json_out, report)
@@ -246,6 +259,12 @@ def main(argv=None) -> int:
             if test_stage.get("stderr"):
                 print(test_stage["stderr"], file=sys.stderr, end="" if test_stage["stderr"].endswith("\n") else "\n")
             orchestrator._print_eval_summary(report["stages"]["eval"])
+            if "eval_realistic" in report["stages"]:
+                orchestrator._print_eval_summary(report["stages"]["eval_realistic"])
+            if "sim_to_real" in report["stages"]:
+                orchestrator._print_sim_to_real_summary(report["stages"]["sim_to_real"])
+            if "unseen_tracks" in report["stages"]:
+                orchestrator._print_unseen_tracks_summary(report["stages"]["unseen_tracks"])
             orchestrator._print_benchmark_summary(report["stages"]["benchmark"])
             print(f"[run_sim_suite:full-verify] ok={report['ok']} duration={report['duration_sec']}s")
         return 0 if report["ok"] else 1

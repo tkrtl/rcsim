@@ -28,49 +28,59 @@ Tüm modüller bu iki dosyayı `config.yaml` üzerinden okur. Eski `weights/`, `
 ## Öne Çıkan Özellikler
 
 - **Asenkron çıkarım ve GPU hızlandırma:** YOLO ayrı bir iş parçacığında çalışır; LiDAR + FTG + kontrol
-  döngüsü çıkarım gecikmesini beklemez (`perception.async_inference`). Windows 11'de RTX 4060 / CUDA 12
-  pip wheel DLL'leri (`onnxruntime-gpu`) otomatik yüklenir; `--pure-onnx` ile GT yedeklemesi kapatılabilir.
-- **Zamansal tespit takibi:** IoU eşleştirme, çoklu-kare onayı, sınıf oylaması ve
-  bbox/mesafe EMA ile tek karelik tabela/ışık titremesi filtrelenir
-  (`perception.tracking`).
-- **Gerçekçi 1:10 araç dinamiği (`RealismConfig`):** Lastik kayması (tire slip), sürtünme çemberi,
-  ESC/servo gecikmesi, hızlanma/fren pitch (squat/dive), IMU, enkoder, park ToF sensörü,
-  vektörleştirilmiş gürültülü 2B LiDAR ve fiziksel engel çarpışmaları.
+  döngüsü çıkarım gecikmesini beklemez (`perception.async_inference`). `ONNXCascadeRunner` ve
+  `YOLOInferenceEngine`, `ORT_ENABLE_ALL`, kalıcı GPU `OrtValue` + **`IOBinding`** + **CUDA Graph**
+  (`enable_cuda_graph='1'`) ve isteğe bağlı FP16 **`TensorrtExecutionProvider`** (`RC_SIM_ENABLE_TRT=1`)
+  ile çıkarımı ~1.5x–3x hızlandırır; Windows 11'de RTX 4060 / CUDA 12 pip wheel DLL'leri (`onnxruntime-gpu`)
+  otomatik yüklenir ve `--pure-onnx` ile GT yedeklemesi kapatılabilir.
+- **Zamansal tespit takibi:** IoU + merkez-mesafe eşleştirme, çoklu-kare onayı, kaçırılan karelerde
+  güven sönümleme (`conf *= 0.78`), sınıf oylaması ve bbox/mesafe EMA ile tek karelik tabela/ışık
+  titremesi filtrelenir (`perception.tracking`, `perception.stale_decay_sec`).
+- **Gerçekçi 1:10 araç dinamiği (`RealismConfig`):** Smooth `tanh` yanal lastik tutuş doygunluğu,
+  eşleşik boylamsal/yanal **sürtünme elipsi (friction circle)**, zaman-enterpolasyonlu ESC/servo
+  gecikmesi, hızlanma/fren pitch (squat/dive), IMU/enkoder/park ToF sensörü, 3-daireli `rc_car`
+  kapsül `LiDAR2D` ışın taraması ve duvar sonrası yeniden projeksiyonlu fiziksel çarpışmalar.
 - **Avrupa 1:10 Otonom Yarışma Motoru (`competition_env.py`):** `bfmc_smart_city` (Bosch Future Mobility
   Challenge), `roboracer_f1tenth` (RoboRacer / F1TENTH Europe) ve `carolo_cup` (TU Braunschweig Carolo-Cup)
   profilleri, `CompetitionReferee` canlı hakem puanlaması ve `DomainRandomizer` ışık/ortam varyasyonları.
 - **Yapay zeka sürücülü rakip RC araçlar (`AIRivalDriver` & Web `#chk-ai-rivals`):** Dinamik rakip araçlar
-  kendi Ackermann fiziği, 2B LiDAR tarayıcısı, FTG/Pure-Pursuit kontrolcüsü ve trafik kuralları ile
-  ego aracı algılayıp yarışır ve engellerden kaçar.
-- **Kamera + LiDAR açısal füzyonu:** Sınırlayıcı kutusundan yatay açı aralığı
-  hesaplanır, LiDAR sektöründen milimetrik mesafe çıkarılır; 3B kamera motoru Z-sıralı duvarlar,
-  1B derinlik tamponu (occlusion), düz zemin yaya geçidi/park çizgileri ve optik efektler sunar.
-- **Follow-The-Gap + Disparity Extender + Safety Bubble:** İki şeritli sağ şerit sürüşü,
-  kesikli/düz çizgi sollama ve takip, pist/koridor genişliğine uyarlanan (width-adaptive)
-  eğrisel Ackermann TTC acil freni, canlı `DynamicSlipEstimator` ile önden kayma (understeer)
-  telafisi ve kapalı döngü paralel park.
-- **2B LiDAR SLAM, AMCL & 2-Fazlı Yarış Çizgisi (`slam_mapper.py`):** Log-odds ızgara
-  haritalama (`OccupancyGridMapper`), likelihood-field önbellekli (cache) AMCL parçacık
-  filtresi (`ParticleFilterLocalizer`), minimum eğrilikli hız profili çıkarıcı
-  (`optimize_raceline_and_speed`) ve F1TENTH Gym 2 fazlı **`--slam-racing`** keşif + optimize
-  yarış modu.
-- **Sim-to-Real Stres Testi & JSONL Telemetri (`sim_to_real_harness.py`, `telemetry_recorder.py`):**
-  `SensorLatencyBuffer` gecikme modeli, LiDAR gürültü/dropout enjeksiyonu, servo ölü-bölge/lag/slew
-  limitleri, `--record-telemetry` ile zaman damgalı JSONL kayıt/tekrar oynatma ve
-  `scripts/unseen_track_benchmark.py` ile görülmemiş prosedürel Fourier pistlerinde saf LiDAR doğrulaması.
-- **ROS 2 Güvenlik Denetçisi & Saf LiDAR Rakip Takibi (`ros2_online_race_node.py`, `perception_tracker.py`):**
-  0.30 sn LiDAR sensör zaman aşımı koruma köpeği (watchdog) ve harita/oracle olmadan çalışan
-  saf LiDAR rakip takipçisi (`LidarRivalTracker`).
-- **Three.js 3B Web Simülatörü (`run_web.py`, `web/index.html`):** 30 Hz GPU ONNX çıkarım
-  akışı, saf-sensör AI rakipler (`#chk-ai-rivals`, `#chk-pure-sensor`) ve telemetri JSONL indirme.
-- **Semantik durum makinesi:** DUR 3 sn + cooldown, yaya/kırmızı-sarı-yeşil ışık yönetimi,
-  yaya geçidi hız sınırı, otoyol giriş/çıkış hız limiti, geçiş üstünlüğü, park ve girilmez.
-- **16 baytlık ESP32 UART paketi:** CRC-16/CCITT-FALSE ve 16 sektörlük açık koridor maskesi.
-- **Headless ve görsel değerlendirme:** Tur süresi, en iyi tur, ortalama hız, bariyer/engel çarpışması,
-  hakem skoru ve 6 ortamlı 1920×1080 görsel tanı raporları.
-- **Kapsamlı `pytest` paketi:** Windows/CUDA, gerçekçi fizik, yarışma hakemi, AI rakip sürüşü,
-  SLAM/AMCL, Sim-to-Real, görülmemiş prosedürel pistler, CRC, füzyon, FTG, semantik kurallar,
-  takipçi, asenkron çıkarım, başlatıcı arayüzü ve DonkeyCar/AutoDRIVE köprü testleri.
+  kendi Ackermann fiziği, 2B LiDAR tarayıcısı, Disparity-Extender + Safety-Bubble + FTG/Pure-Pursuit
+  kontrolcüsü ve trafik kuralları ile ego aracı algılayıp yarışır ve engellerden kaçar.
+- **Kamera + LiDAR açısal füzyonu & `bev_white_line` dayanıklılığı:** Sınırlayıcı kutusundan yatay açı
+  aralığı hesaplanır, LiDAR sektöründen mesafe doğrulanır (`lidar_confirmed`), uzun direk trafik ışıkları
+  HSV ile kurtarılır; `BevWhiteLineTracker` satır-bazlı 1B yatay top-hat filtresi ve yatay şerit bastırma
+  ile çapraz gölge, parlama ve yaya geçidi (zebra) çizgilerine karşı bağışıktır. `sign_priority` artık
+  `sign_stop` (DUR 3 sn) uyumunu bastırmaz.
+- **Follow-The-Gap + Kamm Çemberi + Sürüş Güvenliği:** İki şeritli sağ şerit sürüşü, kesikli/düz çizgi
+  sollama/takip, fiziksel yanal lastik tutuş hız sınırı (`v_grip`), hız-duyarlı eğrisel dairesel-yay
+  Ackermann TTC freni, sıfır-hız sürünme (creep) giderimi, canlı `DynamicSlipEstimator` (understeer +
+  simetrik oversteer telafisi) ve kapalı döngü paralel park.
+- **2B LiDAR SLAM, Augmented-MCL & Kamm Yarış Çizgisi (`slam_mapper.py`):** Dinamik genişleyen
+  `OccupancyGridMapper.ensure_bounds`, `cv2.distanceTransform` tabanlı metrik likelihood önbellekli
+  **Augmented-MCL** (`w_slow`/`w_fast` kaçırılmış-robot kurtarma + sektör/rakip maskeleme), Kamm
+  sürtünme-çemberi hız profili çıkarıcı (`optimize_raceline_and_speed`) ve çok-rakipli F1TENTH Gym
+  2 fazlı **`--slam-racing`** keşif + optimize yarış modu (270° tam FOV rakip maskeleme).
+- **Sim-to-Real, Telemetri & Anomali Raporları (`sim_to_real_harness.py`, `telemetry_recorder.py`):**
+  `SensorLatencyBuffer`, LiDAR gürültü/dropout enjeksiyonu, servo ölü-bölge/lag/slew limitleri,
+  `--record-telemetry` / `--replay-telemetry` ile JSONL kayıt/tekrar oynatma ve `telemetry_recorder.py`
+  CLI / HTML anomali raporlama araçları; `scripts/unseen_track_benchmark.py` ile prosedürel Fourier
+  pistlerinde saf LiDAR doğrulaması.
+- **ROS 2 Düğümü & Canlı Köprü Sağlamlaştırma (`ros2_online_race_node.py`, `autodrive_direct_bridge.py`, `donkey_online_client.py`):**
+  ROS 2 `--race-phase` (`qualification`/`time_attack`), `--autodrive-ns` (`roboracer_1`/`f1tenth_1`),
+  `--use-sim-time` saat senkronu, AutoDRIVE aktif negatif-gaz frenleme, `BEST_EFFORT` QoS, 0.30 sn
+  LiDAR watchdog, haritasız saf LiDAR rakip takibi (`LidarRivalTracker`) ve DonkeyCar TCP otomatik
+  yeniden bağlanma (`SO_KEEPALIVE` + üstel geri çekilme + 2 MB tampon koruması).
+- **Three.js 3B Web Simülatörü (`run_web.py`, `web/index.html`):** `HTTP/1.1` + ikili `image/jpeg` blob
+  akışı, CSRF/dizin-geçiş koruması, ön-tahsisli `Float32Array` VBO + `InstancedMesh` bellek/VRAM
+  iyileştirmeleri, JSONL replay oynatıcı/kaydırıcı, saf-sensör AI rakipler ve telemetri dışa aktarma.
+- **Semantik durum makinesi:** DUR 3 sn + cooldown (`sign_priority` tarafından bastırılmaz),
+  yaya/kırmızı-sarı-yeşil ışık yönetimi, yaya geçidi hız sınırı, otoyol giriş/çıkış, geçiş üstünlüğü,
+  park ve yaw-takip eden girilmez.
+- **16 baytlık ESP32 UART paketi:** CRC-16/CCITT-FALSE, 16 sektörlük açık koridor maskesi,
+  `write_timeout=0.02`, ardışık hata algılama, hız-sınırlı yeniden bağlanma ve çıkışta `send_safe_stop()`.
+- **Paketleme, CI & Kapsamlı `pytest` paketi:** `pyproject.toml` + CI iş akışı, Windows/CUDA, gerçekçi
+  fizik, yarışma hakemi, AI rakip sürüşü, SLAM/AMCL, Sim-to-Real, görülmemiş prosedürel pistler, CRC,
+  füzyon/BEV/seri port, algılama optimizasyonları, Web/HUD, başlatıcı arayüzü ve köprü testleri.
 
 ## Kurulum
 
@@ -104,8 +114,11 @@ py -3.10 -m venv .venv
 .\run_windows.ps1 autodrive-live
 .\run_windows.ps1 donkey-live --scene roboracingleague_1
 .\run_windows.ps1 f1tenth-live --map Spielberg --rivals 1 --slam-racing
+.\run_windows.ps1 ros2 --mode autodrive --race-phase qualification --self-test
 .\run_windows.ps1 web
 .\run_windows.ps1 competition --quick --use-onnx
+.\run_windows.ps1 benchmark --frames 100
+.\run_windows.ps1 sim-suite --sim benchmark --frames 100
 .\run_windows.ps1 unseen-tracks --quick
 .\run_windows.ps1 sim-to-real --json
 .\run_windows.ps1 test
@@ -114,13 +127,17 @@ py -3.10 -m venv .venv
 ```
 
 ```cmd
-:: Komut İstemi (CMD) eşdeğeri
+:: Komut İstemi (CMD) eşdeğeri (virgül, '=' ve tırnaklı yollar birebir korunur)
 run_windows.bat launcher
 run_windows.bat doctor
 run_windows.bat install-sims --all
 run_windows.bat autodrive-live
 run_windows.bat donkey-live --scene roboracingleague_1
 run_windows.bat f1tenth-live --map Spielberg --rivals 1
+run_windows.bat ros2 --mode autodrive --race-phase qualification --self-test
+run_windows.bat benchmark --frames 100
+run_windows.bat sim-suite --sim benchmark --frames 100
+run_windows.bat competition --profiles bfmc_smart_city,carolo_cup --quick --use-onnx
 run_windows.bat unseen-tracks --quick
 run_windows.bat sim-to-real --json
 ```
@@ -128,9 +145,11 @@ run_windows.bat sim-to-real --json
 ### Grafik Başlatıcı (`launcher_gui.py` / `START_LAUNCHER.bat`)
 
 Tek pencereden tüm simülatörleri ve test araçlarını yöneten Dark Motorsport Tkinter arayüzü:
-- **F1TENTH Gym:** Pist/rakip seçimi, `--headless` ve 2-fazlı **`--slam-racing`** kutucuğu (varsayılan kapalı).
-- **Pygame + OpenCV GUI:** Profil/gerçekçilik seçimi, `--pure-onnx`, `--strict-sensor-only` ve isteğe bağlı **`--record-telemetry`** JSONL kayıt yolu.
+- **DonkeyCar / AutoDRIVE / F1TENTH Gym:** Tümünde isteğe bağlı **`--record-telemetry`** JSONL dosya seçici, AutoDRIVE için **`--no-graphics`**, F1TENTH için **`--oracle-rival`** ve 2-fazlı **`--slam-racing`** (varsayılan kapalı).
+- **ROS 2 Node (`ros2` sekmesi):** `--mode` (`autodrive`/`f1tenth`), `--race-phase` (`qualification`/`time_attack`), `--autodrive-ns` (`roboracer_1`/`f1tenth_1`), `--max-speed`, `--use-sim-time`, `--self-test` ve `--record-telemetry`.
+- **Pygame + OpenCV GUI:** Profil/gerçekçilik seçimi, `--pure-onnx`, `--strict-sensor-only` ve dosya seçicili **`--record-telemetry`**.
 - **Test & Doğrulama:** `doctor`, `test`, `full_verify`, `competition`, `eval`, `visual_eval`, **`unseen_tracks`**, **`sim_to_real`** ve `install_sims` tek tık hazır düğmeleri.
+- **Canlı Konsol & Güvenli Durdurma:** `ALL`/`INFO`/`WARN`/`ERROR` seviye filtre hapları, metin arama kutusu, oto-kaydırma duraklat/devam düğmesi, **`Logu Dışa Aktar`** kaydı, toplu ekleme (batch insert) ve telemetri/seri duruşun temiz yazılması için zarif süreç ağacı sonlandırma.
 
 ### Linux / Genel Kurulum
 
@@ -149,13 +168,21 @@ kütüphaneleri sanal ortamda yoksa `core_racing_brain.py` bunları sessizce atl
 # Pygame + OpenCV dashboard (kanonik model config'ten okunur)
 python main.py
 
-# Avrupa yarışma profili, gerçekçi fizik ve saf ONNX / saf sensör / JSONL telemetri kaydı
+# Avrupa yarışma profili, gerçekçi fizik ve saf ONNX / saf sensör / JSONL telemetri kaydı & tekrar oynatma
 python main.py --profile bfmc_smart_city --realism realistic --pure-onnx
 python main.py --profile roboracer_f1tenth --realism realistic --strict-sensor-only
 python main.py --profile carolo_cup --realism realistic --record-telemetry logs/carolo.jsonl
+python main.py --replay-telemetry logs/carolo.jsonl
 
-# F1TENTH Gym 2-fazlı SLAM keşif + optimize yarış çizgisi
-python f1tenth_gym_runner.py --map Spielberg --rivals 1 --slam-racing
+# Telemetri özeti ve HTML anomali raporu (telemetry_recorder.py)
+python telemetry_recorder.py logs/carolo.jsonl --html-out eval_outputs/telemetry_report.html
+
+# ROS 2 evrensel düğüm (AutoDRIVE qualification/time_attack veya F1TENTH)
+python ros2_online_race_node.py --mode autodrive --race-phase qualification --autodrive-ns roboracer_1 --use-sim-time
+python ros2_online_race_node.py --mode f1tenth --race-phase time_attack --self-test
+
+# F1TENTH Gym 2-fazlı SLAM keşif + optimize yarış çizgisi (çok-rakipli saf LiDAR)
+python f1tenth_gym_runner.py --map Spielberg --rivals 2 --slam-racing
 
 # Farklı model / güven eşiği
 python main.py --model models/best_detector.onnx --conf 0.40
@@ -163,7 +190,7 @@ python main.py --model models/best_detector.onnx --conf 0.40
 # Gerçek ESP32 UART çıkışı (Linux: /dev/ttyUSB0, Windows: COM3)
 python main.py --serial-port /dev/ttyUSB0
 
-# Three.js WebGL 3B test ortamı (30 Hz GPU ONNX katmanı, Hakem HUD, saf-sensör AI rakipler ve JSONL indirme)
+# Three.js WebGL 3B test ortamı (HTTP/1.1 ikili JPEG 30 Hz GPU ONNX, Hakem HUD, saf-sensör AI rakipler, replay)
 python run_web.py
 # http://localhost:8080/web/
 ```
@@ -336,20 +363,21 @@ rc_autonomous_sim/
 ├── fusion_and_controller.py  # YOLO, füzyon, FTG, durum makinesi, UART
 ├── perception_tracker.py     # TemporalDetectionTracker, AsyncInferenceWorker, LidarRivalTracker
 ├── slam_mapper.py            # OccupancyGridMapper, likelihood-cache ParticleFilterLocalizer, optimize_raceline_and_speed
-├── telemetry_recorder.py     # JSONL telemetri kaydedici, tekrar oynatma ve özetleyici
+├── telemetry_recorder.py     # JSONL telemetri kaydedici, tekrar oynatma, özet ve CLI/HTML anomali raporu
 ├── sim_to_real_harness.py    # SensorLatencyBuffer, corrupt_lidar_scan, servo lag, DynamicSlipEstimator
 ├── track_and_physics.py      # Pist, gerçekçi Ackermann fiziği, çarpışma, vektörlü LiDAR, AIRivalDriver
 ├── competition_env.py        # Avrupa 1:10 yarışma profilleri, CompetitionReferee, DomainRandomizer
 ├── camera_3d_renderer.py     # 640x640 87° HFOV Z-sıralı/depth-buffer 3B kamera
 ├── asset_generator.py        # Prosedürel doku/sprite üretimi
-├── launcher_gui.py           # Dark Motorsport Tkinter Grafik Başlatıcı (--slam-racing, araçlar)
+├── launcher_gui.py           # Dark Motorsport Tkinter Başlatıcı (ros2, telemetri seçici, konsol filtresi/dışa aktarım)
 ├── START_LAUNCHER.bat        # Windows masaüstü / çift tıklamalı başlatıcı
-├── main.py                   # Pygame + OpenCV dashboard (--profile/--realism/--pure-onnx/--strict-sensor-only/--record-telemetry)
-├── run_web.py                # Three.js WebGL sunucusu (30 Hz ONNX + Hakem HUD + saf-sensör AI rakipler + JSONL)
-├── run_windows.ps1           # Windows PowerShell tek komutluk başlatıcı
-├── run_windows.bat           # Windows CMD tek komutluk başlatıcı
+├── main.py                   # Pygame + OpenCV dashboard (--profile/--realism/--pure-onnx/--strict-sensor-only/--record-telemetry/--replay-telemetry)
+├── run_web.py                # Three.js WebGL sunucusu (HTTP/1.1 ikili JPEG ONNX + CSRF koruması + Hakem HUD + replay)
+├── run_windows.ps1           # Windows PowerShell tek komutluk başlatıcı (ros2/benchmark/sim-suite dahil)
+├── run_windows.bat           # Windows CMD tek komutluk başlatıcı (virgül/'='/tırnak koruyan EXTRA_ARGS)
+├── pyproject.toml            # Python proje meta verisi, Ruff / Pytest yapılandırması
 ├── requirements-windows.txt  # Windows Python 3.10 + CUDA 12 onnxruntime-gpu bağımlılıkları
-├── ros2_online_race_node.py  # AutoDRIVE / F1TENTH ROS 2 düğümü (0.30s LiDAR watchdog + saf LiDAR rakip takibi)
+├── ros2_online_race_node.py  # AutoDRIVE / F1TENTH ROS 2 düğümü (--race-phase/--autodrive-ns/--use-sim-time + 0.30s watchdog)
 ├── f1tenth_gym_runner.py     # Resmi F1TENTH Gym koşucusu (--slam-racing 2-fazlı keşif/yarış + AI rakipler)
 ├── donkey_online_client.py   # DonkeyCar TCP 9091 istemcisi
 ├── autodrive_direct_bridge.py # AutoDRIVE Socket.IO 4567 doğrudan köprü

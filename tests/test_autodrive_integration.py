@@ -1,5 +1,4 @@
 import base64
-import socket
 import threading
 from socketserver import ThreadingMixIn
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
@@ -36,8 +35,13 @@ def _jpeg_b64() -> str:
     return base64.b64encode(buffer.tobytes()).decode("ascii")
 
 
-def test_bridge_receives_telemetry_and_sends_commands():
-    server = socketio.Server(async_mode="threading", cors_allowed_origins="*")
+def test_bridge_receives_telemetry_and_sends_commands(free_tcp_port: int):
+    server = socketio.Server(
+        async_mode="threading",
+        cors_allowed_origins="*",
+        ping_interval=1,
+        ping_timeout=2,
+    )
     app = socketio.WSGIApp(server)
     received = threading.Event()
     commands = []
@@ -54,25 +58,35 @@ def test_bridge_receives_telemetry_and_sends_commands():
         commands.append(payload)
         received.set()
 
-    probe = socket.socket()
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
-
     httpd = make_server(
-        "127.0.0.1", port, app, server_class=_ThreadingWSGIServer, handler_class=_QuietHandler
+        "127.0.0.1",
+        free_tcp_port,
+        app,
+        server_class=_ThreadingWSGIServer,
+        handler_class=_QuietHandler,
     )
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
 
-    bridge = AutoDriveDirectBridge(host="127.0.0.1", port=port, show_hud=False, compute_hz=1000.0)
+    bridge = AutoDriveDirectBridge(
+        host="127.0.0.1",
+        port=free_tcp_port,
+        show_hud=False,
+        compute_hz=1000.0,
+    )
+    if getattr(bridge.brain, "detector", None) is not None and hasattr(
+        bridge.brain.detector, "skip_warmup"
+    ):
+        bridge.brain.detector.skip_warmup = True
+
     try:
         bridge.connect(timeout_sec=5.0, transports=["polling"])
         bridge.run(max_frames=1)
         assert received.wait(10.0), "Köprü control_command göndermedi"
     finally:
-        bridge.stop()
         httpd.shutdown()
+        bridge.stop()
+        httpd.server_close()
         thread.join(timeout=3.0)
 
     assert commands, "control_command payload boş"

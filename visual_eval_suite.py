@@ -48,7 +48,7 @@ from core_racing_brain import (
 from fusion_and_controller import SensorFusionAndController, YOLOInferenceEngine
 from headless_eval import _crossed_start_line, spawn_default_race_obstacles
 from sim_hud import OpenCVHUD
-from track_and_physics import AckermannVehicle, LiDAR2D, Obstacle, RaceTrack
+from track_and_physics import AckermannVehicle, LiDAR2D, Obstacle, RaceTrack, RealismConfig
 
 DEFAULT_OUT_DIR = os.path.join(PROJECT_ROOT, "eval_outputs", "visual_eval")
 
@@ -615,6 +615,23 @@ def _check_obstacle_collision(
     return False, 0.0
 
 
+def _resolve_realism_bundle(cfg: Dict[str, Any], realism: str) -> Tuple[RealismConfig, np.random.Generator]:
+    mode = str(realism or "ideal").strip().lower()
+    if mode not in ("ideal", "realistic"):
+        raise ValueError(f"Unsupported realism '{realism}'. Must be 'ideal' or 'realistic'.")
+    rcfg = RealismConfig.from_config(cfg)
+    rcfg.mode = mode
+    return rcfg, np.random.default_rng(42)
+
+
+def _update_obstacles(obstacles: Sequence[Obstacle], dt: float, track: RaceTrack, ego_vehicle: AckermannVehicle) -> None:
+    for obs in obstacles:
+        try:
+            obs.update(dt, track, obstacles=obstacles, ego_vehicle=ego_vehicle)
+        except TypeError:
+            obs.update(dt, track)
+
+
 def _run_fusion_or_bev_env(
     env_name: str,
     cfg: Dict[str, Any],
@@ -622,6 +639,8 @@ def _run_fusion_or_bev_env(
     quick: bool,
     white_line_mode: bool,
     out_dir: str,
+    realism: str = "ideal",
+    pure_onnx: bool = False,
 ) -> Dict[str, Any]:
     from camera_3d_renderer import Camera3DRenderer
 
@@ -631,9 +650,10 @@ def _run_fusion_or_bev_env(
     max_seconds = (45.0 if quick else (65.0 if white_line_mode else 60.0))
     max_steps = int(max_seconds / dt) + 1
 
+    realism_cfg, rng = _resolve_realism_bundle(cfg, realism)
     track = RaceTrack(cfg=cfg)
-    vehicle = AckermannVehicle(x=3.5, y=2.2, heading=0.0, cfg=cfg)
-    lidar = LiDAR2D(cfg=cfg)
+    vehicle = AckermannVehicle(x=3.5, y=2.2, heading=0.0, cfg=cfg, realism=realism_cfg)
+    lidar = LiDAR2D(cfg=cfg, realism=realism_cfg)
     renderer = Camera3DRenderer(cfg=cfg)
     obstacles = spawn_default_race_obstacles(track)
     controller = SensorFusionAndController(fx=renderer.fx, cx=renderer.cx, cfg=cfg)
@@ -652,13 +672,18 @@ def _run_fusion_or_bev_env(
     snapshot_every = 8
 
     while steps < max_steps and sim_time < max_seconds:
-        for obs in obstacles:
-            obs.update(dt, track)
+        _update_obstacles(obstacles, dt, track, vehicle)
         active_obstacles = [
             obs for obs in obstacles if not (white_line_mode and obs.cls_id == 2)
         ]
         ranges, _, _ = lidar.scan(
-            vehicle.x, vehicle.y, vehicle.heading, track.wall_segments, active_obstacles
+            vehicle.x,
+            vehicle.y,
+            vehicle.heading,
+            track.wall_segments,
+            active_obstacles,
+            realism=realism_cfg,
+            rng=rng,
         )
         cam_frame_bgr, projected_boxes = renderer.render(
             vehicle.x,
@@ -667,8 +692,13 @@ def _run_fusion_or_bev_env(
             track,
             active_obstacles,
             white_line_mode=white_line_mode,
+            realism=realism_cfg,
+            rng=rng,
+            speed_mps=vehicle.speed,
+            yaw_rate_rps=vehicle.yaw_rate_rps,
+            pitch_offset_deg=vehicle.camera_pitch_offset_deg,
         )
-        dets = yolo_engine.detect(cam_frame_bgr, projected_boxes)
+        dets = yolo_engine.detect(cam_frame_bgr, projected_boxes, pure_onnx=bool(pure_onnx))
         fused_objects = controller.fuse_camera_lidar(dets, ranges, apply_tracking=True)
         telemetry = controller.update_controller(
             dt=dt,
@@ -682,7 +712,7 @@ def _run_fusion_or_bev_env(
             white_line_mode=white_line_mode,
         )
         prev_wall_col = int(vehicle.collision_count)
-        vehicle.update(dt, track)
+        vehicle.update(dt, track, obstacles=active_obstacles)
         wall_hit = int(vehicle.collision_count) > prev_wall_col
         obs_hit, obs_cooldown = _check_obstacle_collision(
             vehicle, active_obstacles, obs_cooldown, dt
@@ -789,6 +819,8 @@ def _run_core_camera_or_ros2_env(
     quick: bool,
     enrich_gt: bool,
     out_dir: str,
+    realism: str = "ideal",
+    pure_onnx: bool = False,
 ) -> Dict[str, Any]:
     from camera_3d_renderer import Camera3DRenderer
 
@@ -798,9 +830,10 @@ def _run_core_camera_or_ros2_env(
     max_seconds = 45.0 if quick else 60.0
     max_steps = int(max_seconds / dt) + 1
 
+    realism_cfg, rng = _resolve_realism_bundle(cfg, realism)
     track = RaceTrack(cfg=cfg)
-    vehicle = AckermannVehicle(x=3.5, y=2.2, heading=0.0, cfg=cfg)
-    lidar = LiDAR2D(cfg=cfg)
+    vehicle = AckermannVehicle(x=3.5, y=2.2, heading=0.0, cfg=cfg, realism=realism_cfg)
+    lidar = LiDAR2D(cfg=cfg, realism=realism_cfg)
     renderer = Camera3DRenderer(cfg=cfg)
     obstacles = spawn_default_race_obstacles(track)
     brain = CoreRacingBrain(cfg=cfg, async_inference=False)
@@ -820,13 +853,28 @@ def _run_core_camera_or_ros2_env(
 
     try:
         while steps < max_steps and sim_time < max_seconds:
-            for obs in obstacles:
-                obs.update(dt, track)
+            _update_obstacles(obstacles, dt, track, vehicle)
+            active_obstacles = list(obstacles)
             ranges, _, _ = lidar.scan(
-                vehicle.x, vehicle.y, vehicle.heading, track.wall_segments, obstacles
+                vehicle.x,
+                vehicle.y,
+                vehicle.heading,
+                track.wall_segments,
+                active_obstacles,
+                realism=realism_cfg,
+                rng=rng,
             )
             cam_frame_bgr, gt_raw = renderer.render(
-                vehicle.x, vehicle.y, vehicle.heading, track, obstacles
+                vehicle.x,
+                vehicle.y,
+                vehicle.heading,
+                track,
+                active_obstacles,
+                realism=realism_cfg,
+                rng=rng,
+                speed_mps=vehicle.speed,
+                yaw_rate_rps=vehicle.yaw_rate_rps,
+                pitch_offset_deg=vehicle.camera_pitch_offset_deg,
             )
             ctrl = brain.compute_lidar_camera_control(
                 ranges=ranges,
@@ -836,7 +884,7 @@ def _run_core_camera_or_ros2_env(
                 camera_frame_bgr=cam_frame_bgr,
                 dt=dt,
             )
-            if enrich_gt and gt_raw:
+            if enrich_gt and not pure_onnx and gt_raw:
                 fx, uc = renderer.fx, renderer.cx
                 for (u1, v1, u2, v2, cid, _obj_id, dist_m) in gt_raw:
                     if not any(abs(d.x1 - u1) < 40 and d.cls_id == cid for d in ctrl.detections):
@@ -863,7 +911,7 @@ def _run_core_camera_or_ros2_env(
             vehicle.emergency_brake = bool(ctrl.emergency_brake)
 
             prev_wall_col = int(vehicle.collision_count)
-            vehicle.update(dt, track)
+            vehicle.update(dt, track, obstacles=active_obstacles)
             wall_hit = int(vehicle.collision_count) > prev_wall_col
             obs_hit, obs_cooldown = _check_obstacle_collision(
                 vehicle, obstacles, obs_cooldown, dt
@@ -1101,6 +1149,7 @@ def _run_autodrive_socketio_env(
     hud: OpenCVHUD,
     quick: bool,
     out_dir: str,
+    realism: str = "ideal",
 ) -> Dict[str, Any]:
     import socketio
     from autodrive_direct_bridge import STEER_TOPIC, THROTTLE_TOPIC, AutoDriveDirectBridge
@@ -1110,14 +1159,20 @@ def _run_autodrive_socketio_env(
     dt = 0.025
     max_frames = 220 if quick else 560
 
+    realism_cfg, rng = _resolve_realism_bundle(cfg, realism)
     track = RaceTrack(cfg=cfg)
-    vehicle = AckermannVehicle(x=3.5, y=2.2, heading=0.0, cfg=cfg)
-    lidar = LiDAR2D(fov_deg=270.0, num_rays=1080, max_range=12.0, cfg=cfg)
+    vehicle = AckermannVehicle(x=3.5, y=2.2, heading=0.0, cfg=cfg, realism=realism_cfg)
+    lidar = LiDAR2D(fov_deg=270.0, num_rays=1080, max_range=12.0, cfg=cfg, realism=realism_cfg)
     renderer = Camera3DRenderer(cfg=cfg)
     obstacles = spawn_default_race_obstacles(track)
     recorder = _TrajectoryRecorder(track, vehicle.width)
 
-    sio_server = socketio.Server(async_mode="threading", cors_allowed_origins="*")
+    sio_server = socketio.Server(
+        async_mode="threading",
+        cors_allowed_origins="*",
+        ping_interval=1,
+        ping_timeout=2,
+    )
     app = socketio.WSGIApp(sio_server)
 
     state = {
@@ -1139,10 +1194,25 @@ def _run_autodrive_socketio_env(
 
     def _emit_sensors():
         ranges, _, _ = lidar.scan(
-            vehicle.x, vehicle.y, vehicle.heading, track.wall_segments, obstacles
+            vehicle.x,
+            vehicle.y,
+            vehicle.heading,
+            track.wall_segments,
+            obstacles,
+            realism=realism_cfg,
+            rng=rng,
         )
         frame_bgr, _ = renderer.render(
-            vehicle.x, vehicle.y, vehicle.heading, track, obstacles
+            vehicle.x,
+            vehicle.y,
+            vehicle.heading,
+            track,
+            obstacles,
+            realism=realism_cfg,
+            rng=rng,
+            speed_mps=vehicle.speed,
+            yaw_rate_rps=vehicle.yaw_rate_rps,
+            pitch_offset_deg=vehicle.camera_pitch_offset_deg,
         )
         _, jpg_buf = cv2.imencode(".jpg", frame_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
         b64_img = base64.b64encode(jpg_buf).decode("ascii")
@@ -1177,12 +1247,11 @@ def _run_autodrive_socketio_env(
             # CoreRacingBrain maps v_target / 6.5 * 0.50 -> throttle_norm
             vehicle.target_speed = float(min(6.5, max(0.0, throttle_norm * 13.0)))
 
-        for obs in obstacles:
-            obs.update(dt, track)
+        _update_obstacles(obstacles, dt, track, vehicle)
 
         with state_lock:
             prev_wall_col = int(vehicle.collision_count)
-            vehicle.update(dt, track)
+            vehicle.update(dt, track, obstacles=obstacles)
             wall_hit = int(vehicle.collision_count) > prev_wall_col
             obs_hit, state["obs_cooldown"] = _check_obstacle_collision(
                 vehicle, obstacles, state["obs_cooldown"], dt
@@ -1304,8 +1373,14 @@ def _run_autodrive_socketio_env(
 def run_visual_eval_suite(
     quick: bool = False,
     out_dir: Optional[str] = None,
+    realism: str = "ideal",
+    pure_onnx: bool = False,
 ) -> Dict[str, Any]:
     """Run all 6 visual racing environments, save 1920x1080 diagnostic PNGs, and return report."""
+    realism_mode = str(realism or "ideal").strip().lower()
+    if realism_mode not in ("ideal", "realistic"):
+        raise ValueError(f"Unsupported realism '{realism}'. Must be 'ideal' or 'realistic'.")
+
     target_dir = os.path.abspath(out_dir or DEFAULT_OUT_DIR)
     os.makedirs(target_dir, exist_ok=True)
     cfg = load_config()
@@ -1316,12 +1391,12 @@ def run_visual_eval_suite(
     images: Dict[str, str] = {}
 
     runners = (
-        ("fusion_camera_onnx", lambda: _run_fusion_or_bev_env("fusion_camera_onnx", cfg, hud, quick, False, target_dir)),
-        ("core_camera_onnx", lambda: _run_core_camera_or_ros2_env("core_camera_onnx", cfg, hud, quick, False, target_dir)),
-        ("bev_white_line_onnx", lambda: _run_fusion_or_bev_env("bev_white_line_onnx", cfg, hud, quick, True, target_dir)),
+        ("fusion_camera_onnx", lambda: _run_fusion_or_bev_env("fusion_camera_onnx", cfg, hud, quick, False, target_dir, realism=realism_mode, pure_onnx=bool(pure_onnx))),
+        ("core_camera_onnx", lambda: _run_core_camera_or_ros2_env("core_camera_onnx", cfg, hud, quick, False, target_dir, realism=realism_mode, pure_onnx=bool(pure_onnx))),
+        ("bev_white_line_onnx", lambda: _run_fusion_or_bev_env("bev_white_line_onnx", cfg, hud, quick, True, target_dir, realism=realism_mode, pure_onnx=bool(pure_onnx))),
         ("donkey_tcp_9091", lambda: _run_donkey_tcp_env(cfg, hud, quick, target_dir)),
-        ("autodrive_socketio_4567", lambda: _run_autodrive_socketio_env(cfg, hud, quick, target_dir)),
-        ("ros2_emulation", lambda: _run_core_camera_or_ros2_env("ros2_emulation", cfg, hud, quick, True, target_dir)),
+        ("autodrive_socketio_4567", lambda: _run_autodrive_socketio_env(cfg, hud, quick, target_dir, realism=realism_mode)),
+        ("ros2_emulation", lambda: _run_core_camera_or_ros2_env("ros2_emulation", cfg, hud, quick, True, target_dir, realism=realism_mode, pure_onnx=bool(pure_onnx))),
     )
 
     for name, fn in runners:
@@ -1337,6 +1412,8 @@ def run_visual_eval_suite(
     return {
         "ok": overall_ok,
         "quick": bool(quick),
+        "realism": realism_mode,
+        "pure_onnx": bool(pure_onnx),
         "out_dir": target_dir,
         "duration_sec": round(time.perf_counter() - started, 3),
         "images": images,
@@ -1349,11 +1426,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Multi-environment visual evaluation suite")
     parser.add_argument("--quick", action="store_true", help="Run shorter laps/frames per environment")
     parser.add_argument("--out-dir", default=DEFAULT_OUT_DIR, help="Directory for 1920x1080 PNG sheets")
+    parser.add_argument("--realism", choices=("ideal", "realistic"), default="ideal", help="Physics/sensor realism mode")
+    parser.add_argument("--pure-onnx", action="store_true", help="Hide projected GT boxes and run pure ONNX inference")
     parser.add_argument("--json", action="store_true", help="Print JSON report")
     parser.add_argument("--json-out", default=None, help="Write JSON report to file")
     args = parser.parse_args(argv)
 
-    report = run_visual_eval_suite(quick=args.quick, out_dir=args.out_dir)
+    report = run_visual_eval_suite(
+        quick=args.quick,
+        out_dir=args.out_dir,
+        realism=args.realism,
+        pure_onnx=args.pure_onnx,
+    )
     if args.json_out:
         out_abs = os.path.abspath(args.json_out)
         os.makedirs(os.path.dirname(out_abs), exist_ok=True)
