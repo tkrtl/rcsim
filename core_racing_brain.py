@@ -20,6 +20,7 @@ Modül: core_racing_brain.py
 import os
 import math
 import time
+import threading
 from dataclasses import dataclass, field, replace
 from typing import List, Tuple, Optional, Dict, Any
 
@@ -37,6 +38,8 @@ from perception_tracker import (
     TemporalDetectionTracker,
     _bbox_iou,
     _classes_compatible,
+    _inspect_traffic_light_hsv_details,
+    letterbox_bgr,
     preload_nvidia_cuda_libs,
     resolve_stage2_classification,
     run_stage1_yolo_onnx,
@@ -118,6 +121,7 @@ class YOLO11nFastDetector:
         iou_thresh: Optional[float] = None,
         hfov_deg: Optional[float] = None,
         cfg: Optional[Dict[str, Any]] = None,
+        skip_warmup: bool = False,
     ):
         cfg = load_config() if cfg is None else cfg
         model_cfg = cfg.get("models", {})
@@ -137,6 +141,7 @@ class YOLO11nFastDetector:
         self.cam_cx = float(cam_cfg.get("cx", self.cam_width / 2.0))
         model_path = model_path or model_cfg.get("detector", "models/best_detector.onnx")
         cls_model_path = cls_model_path or model_cfg.get("classifier", "models/best_sign_cls.onnx")
+        self.skip_warmup = bool(skip_warmup)
 
         self.onnx_session = None
         self.pt_model = None
@@ -144,6 +149,13 @@ class YOLO11nFastDetector:
         self.output_name = ""
         self.input_hw = (768, 768)
         self.stage1_names: Dict[int, str] = dict(TARGET_CLASSES)
+
+        self._infer_lock = threading.Lock()
+        self._io_binding = None
+        self._io_input_ortval = None
+        self._io_output_ortval = None
+        self._cuda_graph_enabled = False
+        self._use_iobinding = False
 
         self.cls_onnx_session = None
         self.cls_pt_model = None
@@ -198,6 +210,63 @@ class YOLO11nFastDetector:
         ref_h_m = CLASS_REF_HEIGHT_M.get(int(cls_id), 0.36)
         return max(0.35, min(12.0, (ref_h_m * float(fx)) / max(8.0, float(box_h))))
 
+    @staticmethod
+    def _has_cuda_provider(providers: List[Any]) -> bool:
+        for p in providers:
+            name = p[0] if isinstance(p, (tuple, list)) and p else p
+            if name == "CUDAExecutionProvider":
+                return True
+        return False
+
+    @staticmethod
+    def _with_cuda_graph_providers(providers: List[Any]) -> List[Any]:
+        out: List[Any] = []
+        for p in providers:
+            if isinstance(p, (tuple, list)) and p:
+                name = p[0]
+                opts = dict(p[1]) if len(p) > 1 and isinstance(p[1], dict) else {}
+                if name == "CUDAExecutionProvider":
+                    opts.setdefault("cudnn_conv_algo_search", "HEURISTIC")
+                    opts.setdefault("do_copy_in_default_stream", "1")
+                    opts["enable_cuda_graph"] = "1"
+                out.append((name, opts) if opts else name)
+            elif p == "CUDAExecutionProvider":
+                out.append(
+                    (
+                        "CUDAExecutionProvider",
+                        {
+                            "enable_cuda_graph": "1",
+                            "cudnn_conv_algo_search": "HEURISTIC",
+                            "do_copy_in_default_stream": "1",
+                        },
+                    )
+                )
+            else:
+                out.append(p)
+        return out
+
+    def _init_persistent_iobinding(self, ort_mod: Any, session: Any, device: str = "cuda") -> bool:
+        """Bind persistent input/output OrtValues for zero-alloc IOBinding (and CUDA Graph) execution."""
+        inp_meta = session.get_inputs()[0]
+        out_meta = session.get_outputs()[0]
+        out_shape = out_meta.shape
+        if not out_shape or not all(isinstance(d, int) and d > 0 for d in out_shape):
+            return False
+
+        in_dummy = np.zeros((1, 3, self.input_hw[0], self.input_hw[1]), dtype=np.float32)
+        out_dummy = np.zeros(tuple(int(d) for d in out_shape), dtype=np.float32)
+        in_ov = ort_mod.OrtValue.ortvalue_from_numpy(in_dummy, device, 0)
+        out_ov = ort_mod.OrtValue.ortvalue_from_numpy(out_dummy, device, 0)
+        io_binding = session.io_binding()
+        io_binding.bind_ortvalue_input(inp_meta.name, in_ov)
+        io_binding.bind_ortvalue_output(out_meta.name, out_ov)
+
+        self._io_input_ortval = in_ov
+        self._io_output_ortval = out_ov
+        self._io_binding = io_binding
+        self._use_iobinding = True
+        return True
+
     def _load_model(self) -> None:
         if not os.path.isfile(self.model_path):
             print(f"[CoreRacingBrain] Uyarı: '{self.model_path}' bulunamadı. Yalnızca LiDAR/BEV Füzyonu çalışacak.")
@@ -205,7 +274,7 @@ class YOLO11nFastDetector:
 
         preload_nvidia_cuda_libs()
         ort_mod = None
-        providers = ["CPUExecutionProvider"]
+        providers: List[Any] = ["CPUExecutionProvider"]
         sess_opts = None
 
         try:
@@ -223,42 +292,100 @@ class YOLO11nFastDetector:
         except Exception:
             ort_mod = None
 
-        # 1. Kademe ONNX Yükleme
+        # 1. Kademe ONNX Yükleme (CUDA Graph + kalıcı IOBinding, güvenli geri dönüşlü)
         if self.model_path.lower().endswith(".onnx") and ort_mod is not None:
             try:
-                self.onnx_session = ort_mod.InferenceSession(self.model_path, sess_options=sess_opts, providers=providers)
-                inp_meta = self.onnx_session.get_inputs()[0]
-                self.input_name = inp_meta.name
-                self.output_name = self.onnx_session.get_outputs()[0].name
+                loaded_ok = False
+                if self._has_cuda_provider(providers):
+                    try:
+                        cg_providers = self._with_cuda_graph_providers(providers)
+                        cg_sess = ort_mod.InferenceSession(
+                            self.model_path, sess_options=sess_opts, providers=cg_providers
+                        )
+                        active_cg = cg_sess.get_providers()
+                        if active_cg and active_cg[0] == "CUDAExecutionProvider":
+                            inp_meta = cg_sess.get_inputs()[0]
+                            self.input_name = inp_meta.name
+                            self.output_name = cg_sess.get_outputs()[0].name
+                            shape = inp_meta.shape
+                            if len(shape) == 4 and isinstance(shape[2], int) and isinstance(shape[3], int):
+                                self.input_hw = (int(shape[2]), int(shape[3]))
+                            if self._init_persistent_iobinding(ort_mod, cg_sess, device="cuda"):
+                                # CUDA Graph etkin oturumda asla session.run() çağrılmaz; yalnızca run_with_iobinding kullanılır
+                                if not self.skip_warmup:
+                                    for _ in range(2):
+                                        cg_sess.run_with_iobinding(self._io_binding)
+                                    t0 = time.perf_counter()
+                                    for _ in range(2):
+                                        cg_sess.run_with_iobinding(self._io_binding)
+                                    self.last_infer_ms = round(((time.perf_counter() - t0) / 2.0) * 1000.0, 2)
+                                else:
+                                    cg_sess.run_with_iobinding(self._io_binding)
+                                self.onnx_session = cg_sess
+                                self._cuda_graph_enabled = True
+                                self.active_provider = "CUDAExecutionProvider"
+                                loaded_ok = True
+                    except Exception:
+                        self._io_binding = None
+                        self._io_input_ortval = None
+                        self._io_output_ortval = None
+                        self._use_iobinding = False
+                        self._cuda_graph_enabled = False
 
-                shape = inp_meta.shape
-                if len(shape) == 4 and isinstance(shape[2], int) and isinstance(shape[3], int):
-                    self.input_hw = (int(shape[2]), int(shape[3]))
+                if not loaded_ok:
+                    self.onnx_session = ort_mod.InferenceSession(
+                        self.model_path, sess_options=sess_opts, providers=providers
+                    )
+                    inp_meta = self.onnx_session.get_inputs()[0]
+                    self.input_name = inp_meta.name
+                    self.output_name = self.onnx_session.get_outputs()[0].name
+
+                    shape = inp_meta.shape
+                    if len(shape) == 4 and isinstance(shape[2], int) and isinstance(shape[3], int):
+                        self.input_hw = (int(shape[2]), int(shape[3]))
+
+                    active = self.onnx_session.get_providers()
+                    self.active_provider = active[0] if active else "CPUExecutionProvider"
+                    bind_dev = "cuda" if self.active_provider == "CUDAExecutionProvider" else "cpu"
+                    bound_io = False
+                    try:
+                        bound_io = self._init_persistent_iobinding(ort_mod, self.onnx_session, device=bind_dev)
+                    except Exception:
+                        bound_io = False
+
+                    dummy = np.zeros((1, 3, self.input_hw[0], self.input_hw[1]), dtype=np.float32)
+                    try:
+                        if not self.skip_warmup:
+                            for _ in range(2):
+                                if bound_io:
+                                    self.onnx_session.run_with_iobinding(self._io_binding)
+                                else:
+                                    self.onnx_session.run([self.output_name], {self.input_name: dummy})
+                            t0 = time.perf_counter()
+                            for _ in range(2):
+                                if bound_io:
+                                    self.onnx_session.run_with_iobinding(self._io_binding)
+                                else:
+                                    self.onnx_session.run([self.output_name], {self.input_name: dummy})
+                            self.last_infer_ms = round(((time.perf_counter() - t0) / 2.0) * 1000.0, 2)
+                    except Exception:
+                        self._io_binding = None
+                        self._io_input_ortval = None
+                        self._io_output_ortval = None
+                        self._use_iobinding = False
+                        self.onnx_session = ort_mod.InferenceSession(
+                            self.model_path, sess_options=sess_opts, providers=["CPUExecutionProvider"]
+                        )
+                        self.active_provider = "CPUExecutionProvider"
 
                 meta_map = self.onnx_session.get_modelmeta().custom_metadata_map or {}
                 if "names" in meta_map:
                     self.stage1_names = _parse_model_names(meta_map["names"], TARGET_CLASSES)
 
-                dummy = np.zeros((1, 3, self.input_hw[0], self.input_hw[1]), dtype=np.float32)
-                try:
-                    for _ in range(2):
-                        self.onnx_session.run([self.output_name], {self.input_name: dummy})
-                    t0 = time.perf_counter()
-                    for _ in range(2):
-                        self.onnx_session.run([self.output_name], {self.input_name: dummy})
-                    self.last_infer_ms = round(((time.perf_counter() - t0) / 2.0) * 1000.0, 2)
-                    active = self.onnx_session.get_providers()
-                    self.active_provider = active[0] if active else "CPUExecutionProvider"
-                except Exception:
-                    self.onnx_session = ort_mod.InferenceSession(
-                        self.model_path, sess_options=sess_opts, providers=["CPUExecutionProvider"]
-                    )
-                    self.active_provider = "CPUExecutionProvider"
-
                 print(
                     f"[CoreRacingBrain] 1. Kademe YOLO11 Yüklendi: {os.path.basename(self.model_path)} "
                     f"({self.input_hw[0]}x{self.input_hw[1]}, {len(self.stage1_names)} sınıf) "
-                    f"| Sağlayıcı: {self.active_provider} | Gecikme: {self.last_infer_ms} ms"
+                    f"| Sağlayıcı: {self.active_provider} | CUDAGraph: {self._cuda_graph_enabled} | Gecikme: {self.last_infer_ms} ms"
                 )
             except Exception as e:
                 print(f"[CoreRacingBrain] 1. Kademe ONNX uyarısı ({e}), Ultralytics deneniyor...")
@@ -292,8 +419,9 @@ class YOLO11nFastDetector:
                     c_meta = self.cls_onnx_session.get_modelmeta().custom_metadata_map or {}
                     if "names" in c_meta:
                         self.stage2_names = _parse_model_names(c_meta["names"], DEFAULT_STAGE2_NAMES)
-                    dummy_cls = np.zeros((1, 3, self.cls_input_hw[0], self.cls_input_hw[1]), dtype=np.float32)
-                    self.cls_onnx_session.run([self.cls_output_name], {self.cls_input_name: dummy_cls})
+                    if not self.skip_warmup:
+                        dummy_cls = np.zeros((1, 3, self.cls_input_hw[0], self.cls_input_hw[1]), dtype=np.float32)
+                        self.cls_onnx_session.run([self.cls_output_name], {self.cls_input_name: dummy_cls})
                     self.has_stage2_cls = True
                     print(
                         f"[CoreRacingBrain] 2. Kademe Sınıflandırıcı Yüklendi: {os.path.basename(self.cls_model_path)} "
@@ -344,6 +472,165 @@ class YOLO11nFastDetector:
         )
         return final_cid, p_final, cls2_name
 
+    @staticmethod
+    def _rescue_tall_pole_traffic_light(
+        frame_bgr: np.ndarray,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        cid: int,
+        conf: float,
+    ) -> Tuple[int, float, str]:
+        """
+        Rescue tall-pole traffic light boxes (h/w > 1.6) misclassified as pedestrian (3) or sign_stop (4)
+        using dark housing + circular HSV lamp checks.
+        """
+        if cid not in (3, 4) or frame_bgr is None or frame_bgr.size == 0:
+            return cid, conf, TARGET_CLASSES.get(cid, f"cls_{cid}")
+        bw = max(1, int(x2) - int(x1))
+        bh = max(1, int(y2) - int(y1))
+        if (bh / float(bw)) <= 1.6:
+            return cid, conf, TARGET_CLASSES.get(cid, f"cls_{cid}")
+        if cid == 4 and conf >= 0.88:
+            return cid, conf, TARGET_CLASSES.get(cid, "sign_stop")
+
+        ih, iw = frame_bgr.shape[:2]
+        cx1, cy1 = max(0, int(x1)), max(0, int(y1))
+        cx2, cy2 = min(iw, int(x2)), min(ih, int(y2))
+        if cx2 - cx1 < 6 or cy2 - cy1 < 10:
+            return cid, conf, TARGET_CLASSES.get(cid, f"cls_{cid}")
+
+        crop = frame_bgr[cy1:cy2, cx1:cx2]
+        ch, cw = crop.shape[:2]
+        upper_h = max(8, int(round(ch * 0.68)))
+        upper_crop = crop[:upper_h, :]
+        hsv_u = cv2.cvtColor(upper_crop, cv2.COLOR_BGR2HSV)
+        dark_housing_frac = float(np.mean(hsv_u[:, :, 2] <= 95))
+        if dark_housing_frac < 0.22:
+            return cid, conf, TARGET_CLASSES.get(cid, f"cls_{cid}")
+
+        lamp_name, top_cnt, second_cnt = _inspect_traffic_light_hsv_details(upper_crop)
+        if lamp_name is None:
+            lamp_name, top_cnt, second_cnt = _inspect_traffic_light_hsv_details(crop)
+        if lamp_name is None or lamp_name not in NAME_TO_CLS_ID:
+            return cid, conf, TARGET_CLASSES.get(cid, f"cls_{cid}")
+
+        # Verify circular bright lamp contour inside housing
+        h_u, s_u, v_u = hsv_u[:, :, 0], hsv_u[:, :, 1], hsv_u[:, :, 2]
+        bright_u = (s_u >= 65) & (v_u >= 110)
+        if lamp_name == "light_red":
+            lamp_mask = (bright_u & ((h_u <= 12) | (h_u >= 165))).astype(np.uint8)
+        elif lamp_name == "light_yellow":
+            lamp_mask = (bright_u & (h_u > 12) & (h_u <= 34)).astype(np.uint8)
+        else:
+            lamp_mask = (bright_u & (h_u >= 36) & (h_u <= 95)).astype(np.uint8)
+
+        contours, _ = cv2.findContours(lamp_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        has_circular_lamp = False
+        for cnt in contours:
+            area = float(cv2.contourArea(cnt))
+            if area < 9.0:
+                continue
+            perim = float(cv2.arcLength(cnt, True))
+            if perim > 1e-4:
+                circularity = (4.0 * math.pi * area) / (perim * perim)
+                if circularity >= 0.42:
+                    has_circular_lamp = True
+                    break
+
+        if not has_circular_lamp and top_cnt < max(24, 3 * second_cnt):
+            return cid, conf, TARGET_CLASSES.get(cid, f"cls_{cid}")
+
+        new_cid = NAME_TO_CLS_ID[lamp_name]
+        return new_cid, max(float(conf), 0.72), TARGET_CLASSES.get(new_cid, lamp_name)
+
+    def _run_stage1_iobinding(self, frame_bgr: np.ndarray) -> Tuple[List[List[Any]], float]:
+        """Run Stage-1 YOLO ONNX via persistent IOBinding + cv2.dnn.blobFromImage."""
+        orig_h, orig_w = frame_bgr.shape[:2]
+        padded, r_scale, (dw, dh) = letterbox_bgr(frame_bgr, self.input_hw)
+        blob = cv2.dnn.blobFromImage(
+            padded,
+            scalefactor=1.0 / 255.0,
+            size=(int(self.input_hw[1]), int(self.input_hw[0])),
+            swapRB=True,
+            crop=False,
+        )
+
+        with self._infer_lock:
+            t0 = time.perf_counter()
+            self._io_input_ortval.update_inplace(blob)
+            self.onnx_session.run_with_iobinding(self._io_binding)
+            outputs = self._io_output_ortval.numpy().copy()
+            infer_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        pred = np.squeeze(outputs)
+        if pred.ndim != 2:
+            return [], infer_ms
+        if pred.shape[0] < pred.shape[1] and pred.shape[0] <= 64:
+            pred = pred.T
+        if pred.shape[1] < 5:
+            return [], infer_ms
+
+        scores_all = pred[:, 4:]
+        cls_ids = np.argmax(scores_all, axis=1)
+        confs = scores_all[np.arange(pred.shape[0]), cls_ids]
+        mask = confs >= float(self.conf_thresh)
+        if not np.any(mask):
+            return [], infer_ms
+
+        filtered_pred = pred[mask]
+        filtered_confs = confs[mask]
+        filtered_cls = cls_ids[mask]
+
+        boxes = []
+        confidences = []
+        class_ids = []
+        min_dim = max(14, int(round(min(orig_h, orig_w) * 0.025)))
+
+        for row, c_val, cid in zip(filtered_pred, filtered_confs, filtered_cls):
+            cid_int = int(cid)
+            raw_name = self.stage1_names.get(cid_int, "")
+            if raw_name in NAME_TO_CLS_ID:
+                cid_int = NAME_TO_CLS_ID[raw_name]
+
+            cx = (float(row[0]) - dw) / r_scale
+            cy = (float(row[1]) - dh) / r_scale
+            bw = float(row[2]) / r_scale
+            bh = float(row[3]) / r_scale
+
+            x1 = int(max(0.0, cx - bw / 2.0))
+            y1 = int(max(0.0, cy - bh / 2.0))
+            x2 = int(min(float(orig_w), cx + bw / 2.0))
+            y2 = int(min(float(orig_h), cy + bh / 2.0))
+            box_w = x2 - x1
+            box_h = y2 - y1
+            if box_w <= 6 or box_h <= 6:
+                continue
+            if cid_int not in (12, 13) and (box_w > orig_w * 0.88 or box_h > orig_h * 0.88):
+                continue
+            if cid_int <= 11 and min(box_w, box_h) < min_dim and (box_w * box_h) < (min_dim * min_dim) and float(c_val) < 0.78:
+                continue
+
+            boxes.append([x1, y1, box_w, box_h])
+            confidences.append(float(c_val))
+            class_ids.append(cid_int)
+
+        if not boxes:
+            return [], infer_ms
+
+        if hasattr(cv2.dnn, "NMSBoxesBatched"):
+            indices = cv2.dnn.NMSBoxesBatched(boxes, confidences, class_ids, float(self.conf_thresh), float(self.iou_thresh))
+        else:
+            indices = cv2.dnn.NMSBoxes(boxes, confidences, float(self.conf_thresh), float(self.iou_thresh))
+
+        raw_dets: List[List[Any]] = []
+        if len(indices) > 0:
+            for idx in np.array(indices).flatten():
+                bx, by, bw, bh = boxes[int(idx)]
+                raw_dets.append([bx, by, bx + bw, by + bh, confidences[int(idx)], class_ids[int(idx)]])
+        return raw_dets, infer_ms
+
     def infer(self, frame_bgr: np.ndarray) -> List[VisualDetection]:
         """
         BGR kamera görüntüsü üzerinde Çift Kademeli (Cascade) 12/14 sınıf çıkarım yapar ve
@@ -359,22 +646,32 @@ class YOLO11nFastDetector:
         t_start = time.perf_counter()
 
         if self.onnx_session is not None:
-            raw_dets, infer_ms = run_stage1_yolo_onnx(
-                onnx_session=self.onnx_session,
-                input_name=self.input_name,
-                output_name=self.output_name,
-                input_hw=self.input_hw,
-                frame_bgr=frame_bgr,
-                conf_thresh=self.conf_thresh,
-                iou_thresh=self.iou_thresh,
-                stage1_names=self.stage1_names,
-                name_to_cls_id=NAME_TO_CLS_ID,
-            )
+            if self._use_iobinding and self._io_binding is not None and self._io_input_ortval is not None:
+                raw_dets, infer_ms = self._run_stage1_iobinding(frame_bgr)
+            else:
+                raw_dets, infer_ms = run_stage1_yolo_onnx(
+                    onnx_session=self.onnx_session,
+                    input_name=self.input_name,
+                    output_name=self.output_name,
+                    input_hw=self.input_hw,
+                    frame_bgr=frame_bgr,
+                    conf_thresh=self.conf_thresh,
+                    iou_thresh=self.iou_thresh,
+                    stage1_names=self.stage1_names,
+                    name_to_cls_id=NAME_TO_CLS_ID,
+                )
             self.last_infer_ms = infer_ms
             for x1, y1, x2, y2, det_conf, det_cid in raw_dets:
                 det_name = TARGET_CLASSES.get(det_cid, f"cls_{det_cid}")
-                if 4 <= det_cid <= 11 or det_cid in (14, 15, 16):
+                is_sign_cls = (4 <= det_cid <= 10) or det_name.startswith("sign_")
+                if is_sign_cls and float(det_conf) >= 0.92:
+                    pass
+                elif 4 <= det_cid <= 11 or det_cid in (14, 15, 16):
                     det_cid, det_conf, det_name = self._verify_stage2(
+                        frame_bgr, x1, y1, x2, y2, det_cid, det_conf
+                    )
+                if det_cid in (3, 4):
+                    det_cid, det_conf, det_name = self._rescue_tall_pole_traffic_light(
                         frame_bgr, x1, y1, x2, y2, det_cid, det_conf
                     )
                 raw_boxes.append((x1, y1, x2, y2, det_conf, det_cid, det_name))
@@ -392,8 +689,15 @@ class YOLO11nFastDetector:
                         cid = NAME_TO_CLS_ID[raw_name]
                     x1, y1, x2, y2 = int(xyxy[0]), int(xyxy[1]), int(xyxy[2]), int(xyxy[3])
                     det_name = TARGET_CLASSES.get(cid, raw_name)
-                    if 4 <= cid <= 11 or cid in (14, 15, 16):
+                    is_sign_cls = (4 <= cid <= 10) or det_name.startswith("sign_")
+                    if is_sign_cls and conf >= 0.92:
+                        pass
+                    elif 4 <= cid <= 11 or cid in (14, 15, 16):
                         cid, conf, det_name = self._verify_stage2(frame_bgr, x1, y1, x2, y2, cid, conf)
+                    if cid in (3, 4):
+                        cid, conf, det_name = self._rescue_tall_pole_traffic_light(
+                            frame_bgr, x1, y1, x2, y2, cid, conf
+                        )
                     raw_boxes.append((x1, y1, x2, y2, conf, cid, det_name))
 
         detections: List[VisualDetection] = []
@@ -453,6 +757,8 @@ class CoreRacingBrain:
         async_inference: Optional[bool] = None,
         cfg: Optional[Dict[str, Any]] = None,
         strict_sensor_only: Optional[bool] = None,
+        detector: Optional[Any] = None,
+        skip_warmup: bool = False,
     ):
         cfg = load_config() if cfg is None else cfg
         model_cfg = cfg.get("models", {})
@@ -460,20 +766,32 @@ class CoreRacingBrain:
         vehicle_cfg = cfg.get("vehicle", {})
         lidar_cfg = cfg.get("lidar", {})
         perc_cfg = cfg.get("perception", {})
+        realism_cfg = cfg.get("realism", {}) or {}
         self.semantics = cfg.get("semantics", {})
         model_path = model_path or model_cfg.get("detector", "models/best_detector.onnx")
         cls_model_path = cls_model_path or model_cfg.get("classifier", "models/best_sign_cls.onnx")
         raw_hfov_deg = hfov_deg
         hfov_deg = float(cfg.get("camera", {}).get("hfov_deg", 87.0) if hfov_deg is None else hfov_deg)
 
-        self.detector = YOLO11nFastDetector(
-            model_path=model_path, cls_model_path=cls_model_path, hfov_deg=raw_hfov_deg, cfg=cfg
-        )
+        if detector is not None:
+            self.detector = detector
+        else:
+            self.detector = YOLO11nFastDetector(
+                model_path=model_path,
+                cls_model_path=cls_model_path,
+                hfov_deg=raw_hfov_deg,
+                cfg=cfg,
+                skip_warmup=skip_warmup,
+            )
         self.bev_tracker = BevWhiteLineTracker(cfg=cfg)
         self.last_bev_info = None
 
         self.car_width_m = float(vehicle_cfg.get("width_m", 0.28) if car_width_m is None else car_width_m)
+        self.car_length_m = max(0.20, float(vehicle_cfg.get("length_m", 0.46)))
         self.wheelbase_m = max(0.15, float(vehicle_cfg.get("wheelbase_m", 0.32)))
+        self.tire_grip_mu = max(0.15, float(realism_cfg.get("tire_grip_mu", 0.85)))
+        self.esc_lag_sec = max(0.0, float(realism_cfg.get("esc_lag_sec", 0.06)))
+        self.servo_latency_sec = max(0.0, float(realism_cfg.get("servo_latency_sec", 0.03)))
         self.safety_margin_m = float(control_cfg.get("safety_margin_m", 0.08) if safety_margin_m is None else safety_margin_m)
         self.disparity_thresh_m = float(control_cfg.get("disparity_thresh_m", 0.30) if disparity_thresh_m is None else disparity_thresh_m)
         self.max_lidar_range_m = float(lidar_cfg.get("max_range_m", 12.0) if max_lidar_range_m is None else max_lidar_range_m)
@@ -490,6 +808,7 @@ class CoreRacingBrain:
         if strict_sensor_only is None:
             strict_sensor_only = bool(control_cfg.get("strict_sensor_only", False))
         self.strict_sensor_only = bool(strict_sensor_only)
+        self.strict_stop_hold = bool(self.semantics.get("strict_stop_hold", False))
 
         # Canli understeer / yanal kayma kestiricisi (sim_to_real_harness dongusel importunu onlemek icin yerel import)
         from sim_to_real_harness import DynamicSlipEstimator
@@ -545,17 +864,24 @@ class CoreRacingBrain:
         self._clock: float = time.monotonic()
         self.stall_Accum_sec: float = 0.0
         self.recovery_remaining_sec: float = 0.0
+        self._recovery_elapsed_sec: float = 0.0
+        self._recovery_yaw_accum: float = 0.0
         self.recovery_cooldown_until: float = 0.0
         self.recovery_steer_sign: float = 1.0
         self.launch_grace_until: float = self._clock + 2.2
         self.last_step_ts: float = self._clock
 
         # Semantik Tabela & Işık Durum Makinesi Değişkenleri
-        self.throttle_max: float = float(control_cfg.get("throttle_max", 0.50))
+        self._default_throttle_max: float = float(control_cfg.get("throttle_max", 0.50))
+        self.throttle_max: float = float(self._default_throttle_max)
         self.stop_hold_until: float = 0.0        # sign_stop: tam 3.0s duruş
-        self.stop_cooldown_until: float = 0.0    # sign_stop: 5.0s cooldown
+        self._stop_hold_remaining: float = 0.0   # strict_stop_hold hız-kapılı kalan süre
+        self.stop_cooldown_until: float = 0.0    # sign_stop: 5.0s / 6.0s cooldown
+        self.stop_approach_active: bool = False
+        self.stop_approach_dist: float = 99.0
         self.red_light_latched: bool = False     # light_red (<2.2m) -> light_green olana kadar acil duruş
         self.red_light_clear_until: float = 0.0
+        self._red_light_stopped_extended: bool = False
         self.ped_clear_until: float = 0.0        # pedestrian histeresis bekleme
         self.ped_creep_until: float = 0.0        # yakın kenar yaya geçiş hız sınırı (<= 0.38 m/s)
         self.crosswalk_slow_until: float = 0.0   # sign_crosswalk / zebra_crossing (<2.5m) -> %40 hız
@@ -564,14 +890,19 @@ class CoreRacingBrain:
         self.no_entry_until: float = 0.0         # sign_no_entry -> girilmez yönü kapat
         self.no_entry_sector: Tuple[float, float] = (0.0, 0.0)
         self.parking_search_active: bool = False
+        self.parking_search_until: float = 0.0
         self.parking_until: float = 0.0
         self.parking_cooldown_until: float = 0.0
+        self._last_vehicle_heading: Optional[float] = None
+        self._last_sem_ts: Optional[float] = None
 
     def reset_launch_grace(self, seconds: float = 2.2) -> None:
-        """Yeni pist yükleme veya sıfırlama sonrası kalkış bekleme süresini yeniler."""
+        """Yeni pist yükleme veya sıfırlama sonrası kalkış bekleme süresini ve tüm semantik kilitleri yeniler."""
         self.launch_grace_until = self._clock + float(seconds)
         self.stall_Accum_sec = 0.0
         self.recovery_remaining_sec = 0.0
+        self._recovery_elapsed_sec = 0.0
+        self._recovery_yaw_accum = 0.0
         self.recovery_cooldown_until = 0.0
         self._donkey_prev_steer = 0.0
         self.prev_cte = 0.0
@@ -585,7 +916,34 @@ class CoreRacingBrain:
         self._prev_base_steer_rad = self.prev_steer_rad
         self._slip_delta_lpf = 0.0
         self._stale_started_ts = None
+        self._last_tracked_detections = None
         self._last_fresh_tracked_detections = None
+        self._last_vehicle_heading = None
+        self._last_sem_ts = None
+
+        self.throttle_max = float(self._default_throttle_max)
+        self.stop_hold_until = 0.0
+        self._stop_hold_remaining = 0.0
+        self.stop_cooldown_until = 0.0
+        self.stop_approach_active = False
+        self.stop_approach_dist = 99.0
+        self.red_light_latched = False
+        self.red_light_clear_until = 0.0
+        self._red_light_stopped_extended = False
+        self.ped_clear_until = 0.0
+        self.ped_creep_until = 0.0
+        self.crosswalk_slow_until = 0.0
+        self.crosswalk_cap_until = 0.0
+        self.priority_until = 0.0
+        self.no_entry_until = 0.0
+        self.no_entry_sector = (0.0, 0.0)
+        self.parking_search_active = False
+        self.parking_search_until = 0.0
+        self.parking_until = 0.0
+        self.parking_cooldown_until = 0.0
+        self.detection_tracker.reset()
+        self.bev_tracker.reset()
+        self.slip_estimator.last_estimate = None
 
     def _infer_frame(self, frame_bgr: np.ndarray) -> List[VisualDetection]:
         """Asenkron iş parçacığının çağırdığı saf çıkarım fonksiyonu."""
@@ -612,28 +970,36 @@ class CoreRacingBrain:
 
         orig_h, orig_w = frame_bgr.shape[:2]
         fx, u_center = self.detector.get_intrinsics(orig_w, orig_h)
+        iou_thresh = self.detection_tracker.iou_threshold
         stable = []
         for track in tracked:
             x1, y1, x2, y2 = track["bbox"]
             t_box = [x1, y1, x2, y2]
             t_cid = int(track["cls_id"])
-            lidar_confirmed = True
+            missed_frames = int(track.get("missed_frames", 0))
+            lidar_confirmed: Optional[bool] = None
             best_iou = -1.0
             for d in detections:
                 if not _classes_compatible(t_cid, int(d.cls_id)):
                     continue
                 iou = _bbox_iou(t_box, [d.x1, d.y1, d.x2, d.y2])
-                if iou > best_iou:
+                if iou >= iou_thresh and iou > best_iou:
                     best_iou = iou
                     lidar_confirmed = bool(getattr(d, "lidar_confirmed", True))
-            if best_iou < self.detection_tracker.iou_threshold and self._last_tracked_detections:
+            if lidar_confirmed is None and self._last_tracked_detections:
+                prev_best = -1.0
                 for prev_d in self._last_tracked_detections:
                     if not _classes_compatible(t_cid, int(prev_d.cls_id)):
                         continue
                     iou = _bbox_iou(t_box, [prev_d.x1, prev_d.y1, prev_d.x2, prev_d.y2])
-                    if iou > best_iou:
-                        best_iou = iou
+                    if iou >= iou_thresh and iou > prev_best:
+                        prev_best = iou
                         lidar_confirmed = bool(getattr(prev_d, "lidar_confirmed", True))
+            if lidar_confirmed is None:
+                # Yaya/engel sınıflarında kaçırılan karede sahte True sızmasını engelle
+                lidar_confirmed = False if (missed_frames > 0 and t_cid in (0, 1, 2, 3, 10)) else True
+            elif missed_frames > 0 and t_cid in (0, 1, 2, 3, 10) and not lidar_confirmed:
+                lidar_confirmed = False
             theta_min = math.atan2(u_center - float(x2), fx)
             theta_max = math.atan2(u_center - float(x1), fx)
             if theta_min > theta_max:
@@ -651,7 +1017,7 @@ class CoreRacingBrain:
                     theta_max=theta_max,
                     theta_center=0.5 * (theta_min + theta_max),
                     est_dist_m=round(float(track["dist_m"]), 2),
-                    lidar_confirmed=lidar_confirmed,
+                    lidar_confirmed=bool(lidar_confirmed),
                 )
             )
         return stable
@@ -671,7 +1037,7 @@ class CoreRacingBrain:
                 in_sector = (angles >= det.theta_min) & (angles <= det.theta_max)
                 if np.any(in_sector):
                     sec_vals = proc_ranges[in_sector]
-                    if det.cls_id in (0, 1, 2, 10):
+                    if det.cls_id in (0, 1, 2, 3, 10):
                         sec_all_min = float(np.min(sec_vals))
                         if (vis_dist_m < 3.5 and sec_all_min > 7.5) or (
                             not getattr(det, "lidar_confirmed", True) and sec_all_min > 7.5
@@ -739,16 +1105,36 @@ class CoreRacingBrain:
         proc_ranges: Optional[np.ndarray] = None,
         angles: Optional[np.ndarray] = None,
         current_speed_mps: float = 0.0,
+        yaw_delta_rad: float = 0.0,
+        dt: Optional[float] = None,
+        strict_stop_hold: Optional[bool] = None,
     ) -> Tuple[bool, bool, float, str]:
         """
         GÖREV 3: Spesifik Tabelalara Göre Semantik Durum Makinesi:
         Döndürür: (is_stop_sign_hold, is_emergency_ped_or_red, speed_multiplier, rule_status_str)
         """
+        if dt is not None:
+            dt_sem = max(0.0, float(dt))
+        elif self._last_sem_ts is not None:
+            dt_sem = max(0.0, float(now) - self._last_sem_ts)
+        else:
+            dt_sem = 0.02
+        self._last_sem_ts = float(now)
+
+        strict_hold = self.strict_stop_hold if strict_stop_hold is None else bool(strict_stop_hold)
+
+        if now < self.no_entry_until and yaw_delta_rad != 0.0:
+            ne_min, ne_max = self.no_entry_sector
+            self.no_entry_sector = (ne_min - float(yaw_delta_rad), ne_max - float(yaw_delta_rad))
+
         ped_emergency = False
         yellow_emergency = False
         saw_ped_corridor = False
+        saw_ped_clear = False
         saw_red_close = False
         saw_green = False
+        self.stop_approach_active = False
+        self.stop_approach_dist = 99.0
         rule_str = ""
         sem = self.semantics
 
@@ -758,19 +1144,34 @@ class CoreRacingBrain:
             dist = det.est_dist_m
             theta_deg = math.degrees(det.theta_center)
 
-            # 1. sign_stop (< 1.8m, ön ±35°): Tam 3.0 saniye dur, ardından 5.0 saniye cooldown uygula
-            if (
-                (cname == "sign_stop" or cid == 4)
-                and dist < float(sem.get("stop_distance_m", 1.8))
-                and abs(theta_deg) < 35.0
-            ):
-                if now >= self.stop_cooldown_until and now >= self.stop_hold_until and now >= self.priority_until:
-                    self.stop_hold_until = now + float(sem.get("stop_hold_sec", 3.0))
-                    self.stop_cooldown_until = self.stop_hold_until + float(sem.get("stop_cooldown_sec", 5.0))
-                rule_str = f"SIGN_STOP ({dist:.2f}m < 1.8m) -> 3.0s DURUS"
+            # 1. sign_stop: sign_priority ASLA sign_stop'u bastıramaz!
+            if cname == "sign_stop" or cid == 4:
+                bearing_gate = 42.0 if strict_hold else 35.0
+                if dist < 2.6 and abs(theta_deg) < bearing_gate:
+                    self.priority_until = 0.0
+                if strict_hold:
+                    if dist < 2.4 and abs(theta_deg) < 42.0:
+                        if now >= self.stop_cooldown_until and now >= self.stop_hold_until:
+                            if dist <= 1.6:
+                                hold_sec = float(sem.get("stop_hold_sec", 3.0))
+                                self._stop_hold_remaining = hold_sec
+                                self.stop_hold_until = now + hold_sec
+                                rule_str = f"SIGN_STOP ({dist:.2f}m <= 1.6m) -> 3.0s DURUS"
+                            else:
+                                self.stop_approach_active = True
+                                self.stop_approach_dist = min(self.stop_approach_dist, dist)
+                                rule_str = f"SIGN_STOP YAKLASIM ({dist:.2f}m < 2.4m) -> YAVASLAMA"
+                elif dist < float(sem.get("stop_distance_m", 1.8)) and abs(theta_deg) < 35.0:
+                    if now >= self.stop_cooldown_until and now >= self.stop_hold_until:
+                        hold_sec = float(sem.get("stop_hold_sec", 3.0))
+                        self.stop_hold_until = now + hold_sec
+                        self.stop_cooldown_until = self.stop_hold_until + float(sem.get("stop_cooldown_sec", 5.0))
+                    rule_str = f"SIGN_STOP ({dist:.2f}m < 1.8m) -> 3.0s DURUS"
 
-            # 2. pedestrian: 3.2m içinde <= 2.4 m/s, 2.4m & |lat| < 0.65m ise yol veriş (yield stop)
-            elif (cname == "pedestrian" or cid == 3):
+            # 2. pedestrian: LiDAR ile doğrulanmamış hayalet yayaları görmezden gel
+            elif cname == "pedestrian" or cid == 3:
+                if not getattr(det, "lidar_confirmed", True):
+                    continue
                 theta = det.theta_center
                 lat_offset = dist * math.sin(theta)
                 long_dist = dist * math.cos(theta)
@@ -783,6 +1184,7 @@ class CoreRacingBrain:
                     self.ped_clear_until = now + 0.35
                     rule_str = f"PEDESTRIAN ({dist:.2f}m, rotada d_lat={lat_offset:+.2f}m) -> YOL VERIS"
                 elif dist < 3.2:
+                    saw_ped_clear = True
                     self.crosswalk_slow_until = max(self.crosswalk_slow_until, now + 0.8)
                     if dist < 1.55 and abs(lat_offset) < 1.15:
                         self.ped_creep_until = max(self.ped_creep_until, now + 0.55)
@@ -795,7 +1197,17 @@ class CoreRacingBrain:
             ):
                 saw_red_close = True
                 self.red_light_latched = True
-                self.red_light_clear_until = now + float(sem.get("red_light_clear_sec", 1.2))
+                is_stopped_now = abs(float(current_speed_mps)) < 0.20
+                clear_sec = (
+                    max(4.5, float(sem.get("red_light_stopped_clear_sec", 4.5)))
+                    if is_stopped_now
+                    else float(sem.get("red_light_clear_sec", 1.2))
+                )
+                if is_stopped_now:
+                    self._red_light_stopped_extended = True
+                    self.red_light_clear_until = max(self.red_light_clear_until, now + clear_sec)
+                else:
+                    self.red_light_clear_until = now + clear_sec
                 rule_str = f"LIGHT_RED ({dist:.2f}m < 2.2m) -> ACIL DURUS"
 
             elif (cname == "light_yellow" or cid == 15) and abs(theta_deg) < 38.0:
@@ -810,6 +1222,7 @@ class CoreRacingBrain:
                 saw_green = True
                 self.red_light_latched = False
                 self.red_light_clear_until = 0.0
+                self._red_light_stopped_extended = False
                 rule_str = "LIGHT_GREEN -> DEVAM"
 
             # 3. sign_crosswalk veya zebra_crossing (< 3.2m: <= 2.4 m/s, < 2.5m: %40 hız)
@@ -836,9 +1249,10 @@ class CoreRacingBrain:
                 self.priority_until = now + float(sem.get("priority_hold_sec", 3.0))
                 rule_str = "SIGN_PRIORITY -> GECIS USTUNLUGU"
 
-            # 7. sign_parking: Uygun park boşluğu bulunduğunda park modunu tetikle
+            # 7. sign_parking: Yalnızca gerçek sağ park cebi boşluğu doğrulandığında park modunu tetikle
             elif (cname == "sign_parking" or cid == 6) and dist < float(sem.get("parking_distance_m", 3.0)) and now >= self.parking_cooldown_until:
                 self.parking_search_active = True
+                self.parking_search_until = now + 2.5
                 rule_str = "SIGN_PARKING -> PARK BOSLUGU ARANIYOR"
 
             # 8. sign_no_entry: Girilmez yönü kapatıp açık koridora yönel
@@ -847,32 +1261,66 @@ class CoreRacingBrain:
                 self.no_entry_sector = (det.theta_min - 0.18, det.theta_max + 0.18)
                 rule_str = "SIGN_NO_ENTRY -> ACIK KORIDORA YONEL"
 
-        if self.red_light_latched and not saw_red_close and not saw_green and now > self.red_light_clear_until:
-            self.red_light_latched = False
+        if self.red_light_latched and not saw_red_close and not saw_green:
+            if abs(float(current_speed_mps)) < 0.20 and not self._red_light_stopped_extended:
+                self.red_light_clear_until = max(self.red_light_clear_until, now + 4.5)
+                self._red_light_stopped_extended = True
+            if now > self.red_light_clear_until:
+                self.red_light_latched = False
+                self._red_light_stopped_extended = False
 
+        if not saw_ped_corridor and saw_ped_clear:
+            self.ped_clear_until = 0.0
         if not saw_ped_corridor and now < self.ped_clear_until:
             ped_emergency = True
             rule_str = f"PEDESTRIAN BEKLEME HISTERESISI ({self.ped_clear_until - now:.1f}s)"
 
-        # Park boşluğu kontrolü
-        if self.parking_search_active and now >= self.parking_until:
-            bay_open = True
-            if proc_ranges is not None and angles is not None:
-                right_mask = (angles >= -math.radians(75.0)) & (angles <= -math.radians(25.0))
-                if np.any(right_mask):
-                    bay_open = float(np.mean(proc_ranges[right_mask])) > float(sem.get("parking_bay_depth_m", 0.95))
-            if bay_open:
-                self.parking_search_active = False
-                self.parking_until = now + float(sem.get("parking_hold_sec", 3.0))
-                self.parking_cooldown_until = self.parking_until + float(sem.get("parking_cooldown_sec", 8.0))
-                rule_str = "SIGN_PARKING -> PARK MODU AKTIF"
+        # strict_stop_hold hız-kapılı (<= 0.15 m/s) 3.0s bekleme sayacı
+        if strict_hold and self._stop_hold_remaining > 0.0:
+            if abs(float(current_speed_mps)) <= 0.15:
+                self._stop_hold_remaining = max(0.0, self._stop_hold_remaining - dt_sem)
+                if self._stop_hold_remaining <= 0.0:
+                    self.stop_hold_until = 0.0
+                    cooldown_sec = float(sem.get("strict_stop_cooldown_sec", 6.0))
+                    self.stop_cooldown_until = now + cooldown_sec
+                else:
+                    self.stop_hold_until = now + self._stop_hold_remaining
+            else:
+                self.stop_hold_until = now + self._stop_hold_remaining
 
-        is_stop_sign_hold = (now < self.stop_hold_until)
+        # Park boşluğu kontrolü: gerçek sağ-cephe cepli boşluk yoksa şerit ortasında durmayı engelle
+        if self.parking_search_active and now >= self.parking_until:
+            if now > self.parking_search_until:
+                self.parking_search_active = False
+            else:
+                bay_open = False
+                if proc_ranges is not None and angles is not None and len(proc_ranges) == len(angles) and len(angles) > 0:
+                    bay_mask = (angles >= -math.radians(80.0)) & (angles <= -math.radians(35.0))
+                    fr_mask = (angles >= -math.radians(30.0)) & (angles <= -math.radians(12.0))
+                    rr_mask = (angles >= -math.radians(120.0)) & (angles <= -math.radians(85.0))
+                    if np.any(bay_mask):
+                        bay_depth = float(np.percentile(proc_ranges[bay_mask], 60))
+                        req_depth = float(sem.get("parking_bay_depth_m", 0.95))
+                        shoulders = []
+                        if np.any(fr_mask):
+                            shoulders.append(float(np.percentile(proc_ranges[fr_mask], 35)))
+                        if np.any(rr_mask):
+                            shoulders.append(float(np.percentile(proc_ranges[rr_mask], 35)))
+                        if bay_depth > req_depth and shoulders and min(shoulders) < 2.5 and bay_depth >= min(shoulders) + 0.38:
+                            bay_open = True
+                if bay_open:
+                    self.parking_search_active = False
+                    self.parking_until = now + float(sem.get("parking_hold_sec", 3.0))
+                    self.parking_cooldown_until = self.parking_until + float(sem.get("parking_cooldown_sec", 8.0))
+                    rule_str = "SIGN_PARKING -> PARK MODU AKTIF"
+
+        is_stop_sign_hold = (now < self.stop_hold_until) or (strict_hold and self._stop_hold_remaining > 0.0)
         is_emergency_ped_or_red = ped_emergency or yellow_emergency or self.red_light_latched
         speed_mult = float(sem.get("crosswalk_speed_multiplier", 0.40)) if (now < self.crosswalk_slow_until) else 1.0
 
         if is_stop_sign_hold:
-            rule_str = f"SIGN_STOP DURUSU ({self.stop_hold_until - now:.1f}s / 3.0s)"
+            rem = self._stop_hold_remaining if (strict_hold and self._stop_hold_remaining > 0.0) else max(0.0, self.stop_hold_until - now)
+            rule_str = f"SIGN_STOP DURUSU ({rem:.1f}s / 3.0s)"
         elif is_emergency_ped_or_red and not rule_str:
             rule_str = "YAYA / KIRMIZI ISIK ACIL DURUS (THROTTLE=0.0)"
 
@@ -976,20 +1424,33 @@ class CoreRacingBrain:
         """Update stuck-recovery FSM and return reverse maneuver ControlOutput when active."""
         if is_intentionally_stopped and self.recovery_remaining_sec > 0.0:
             self.recovery_remaining_sec = 0.0
+            self._recovery_elapsed_sec = 0.0
+            self._recovery_yaw_accum = 0.0
             self.stall_Accum_sec = 0.0
 
         if self.recovery_remaining_sec > 0.0 and not is_intentionally_stopped:
             self.recovery_remaining_sec -= dt
-            if self.recovery_remaining_sec <= 0.0:
+            self._recovery_elapsed_sec += dt
+            front_c_mask = (angles >= -math.radians(15.0)) & (angles <= math.radians(15.0))
+            front_clr = float(np.percentile(proc_ranges[front_c_mask], 20)) if np.any(front_c_mask) else 0.0
+            if (self._recovery_elapsed_sec >= 0.25 and front_clr > 1.35) or self.recovery_remaining_sec <= 0.0:
                 self.recovery_remaining_sec = 0.0
+                self._recovery_elapsed_sec = 0.0
+                self._recovery_yaw_accum = 0.0
                 self.recovery_cooldown_until = now + 1.6
-            self.last_cmd_throttle = -0.45
-            rev_steer = self.recovery_steer_sign * (0.65 * self.max_steer_rad)
+                if self._recovery_elapsed_sec == 0.0 and front_clr > 1.35:
+                    return None
+            if self._recovery_yaw_accum >= math.radians(28.0):
+                rev_steer = 0.0
+            else:
+                rev_steer = self.recovery_steer_sign * (0.55 * self.max_steer_rad)
+                self._recovery_yaw_accum += abs(float(current_speed_mps) / max(0.15, self.wheelbase_m) * math.tan(rev_steer)) * dt
+            self.last_cmd_throttle = -0.42
             return ControlOutput(
                 steering_rad=rev_steer,
                 steering_norm=float(np.clip(rev_steer / self.max_steer_rad, -1.0, 1.0)),
-                target_speed_mps=-1.2,
-                throttle_norm=-0.45,
+                target_speed_mps=-0.85,
+                throttle_norm=-0.42,
                 brake_norm=0.0,
                 ttc_sec=9.9,
                 min_front_dist_m=float(np.min(proc_ranges)),
@@ -1011,17 +1472,19 @@ class CoreRacingBrain:
             self.stall_Accum_sec += dt * (2.0 if scraping_wall else 1.0)
             if self.stall_Accum_sec >= 0.45:
                 self.stall_Accum_sec = 0.0
-                self.recovery_remaining_sec = 0.85
+                self.recovery_remaining_sec = 0.60
+                self._recovery_elapsed_sec = 0.0
+                self._recovery_yaw_accum = 0.0
                 left_mean = float(np.mean(proc_ranges[angles > 0.15])) if np.any(angles > 0.15) else 1.0
                 right_mean = float(np.mean(proc_ranges[angles < -0.15])) if np.any(angles < -0.15) else 1.0
                 self.recovery_steer_sign = -1.0 if left_mean >= right_mean else 1.0
-                self.last_cmd_throttle = -0.45
-                rev_steer = self.recovery_steer_sign * (0.65 * self.max_steer_rad)
+                self.last_cmd_throttle = -0.42
+                rev_steer = self.recovery_steer_sign * (0.55 * self.max_steer_rad)
                 return ControlOutput(
                     steering_rad=rev_steer,
                     steering_norm=float(np.clip(rev_steer / self.max_steer_rad, -1.0, 1.0)),
-                    target_speed_mps=-1.2,
-                    throttle_norm=-0.45,
+                    target_speed_mps=-0.85,
+                    throttle_norm=-0.42,
                     brake_norm=0.0,
                     ttc_sec=9.9,
                     min_front_dist_m=float(np.min(proc_ranges)),
@@ -1248,6 +1711,7 @@ class CoreRacingBrain:
         corridor_bias: float,
         overtake_active: bool,
         overtake_angle: float,
+        d_flank: float = 3.0,
     ) -> Tuple[float, float, bool]:
         """Select primary Follow-The-Gap steering target, passable gap width, and blockade flag."""
         gap_threshold = 1.50
@@ -1277,10 +1741,21 @@ class CoreRacingBrain:
             return raw_steer_rad, passable_width_m, is_blockade
 
         gap_angles = fov_angles[best_start : best_end + 1]
-        gap_depth = float(np.median(gap_slice))
+        gap_depth = min(6.0, float(np.median(gap_slice)))
         gap_span = abs(float(fov_angles[best_end] - fov_angles[best_start]))
         half_span = min(gap_span / 2.0, math.radians(75.0))
-        passable_width_m = min(12.0, 2.0 * gap_depth * math.sin(half_span))
+        if best_start > 0 and best_end < len(fov_ranges) - 1:
+            r_lo = max(0.10, float(fov_ranges[best_start - 1]))
+            r_hi = max(0.10, float(fov_ranges[best_end + 1]))
+            a_lo = float(fov_angles[best_start - 1])
+            a_hi = float(fov_angles[best_end + 1])
+            chord_w = math.hypot(
+                r_hi * math.cos(a_hi) - r_lo * math.cos(a_lo),
+                r_hi * math.sin(a_hi) - r_lo * math.sin(a_lo),
+            )
+            passable_width_m = min(12.0, chord_w)
+        else:
+            passable_width_m = min(12.0, 2.0 * gap_depth * math.sin(half_span))
 
         # Darbogaz ve Ezilme Reddi: 0.78m altindaki gecitlere dalma
         if passable_width_m < 0.78 and d_front_center < 2.0:
@@ -1295,7 +1770,8 @@ class CoreRacingBrain:
 
         ref_target_angle = overtake_angle if overtake_active else 0.5 * self.prev_steer_rad
         angle_pen = 0.22 if overtake_active else 0.18
-        weighted_depths = gap_slice * (1.0 - angle_pen * (np.abs(gap_angles - ref_target_angle) / fov_limit))
+        capped_slice = np.minimum(gap_slice, 6.0)
+        weighted_depths = capped_slice * (1.0 - angle_pen * (np.abs(gap_angles - ref_target_angle) / fov_limit))
         w_max = float(np.max(weighted_depths))
         seed_idx = int(np.argmax(weighted_depths))
         plateau_thresh = 0.94 * w_max
@@ -1312,10 +1788,23 @@ class CoreRacingBrain:
             best_point_angle = float(np.sum(gap_angles[lo : hi + 1] * p_weights) / w_sum)
         else:
             best_point_angle = float(gap_angles[seed_idx])
-        gap_center_angle = 0.5 * (float(gap_angles[0]) + float(gap_angles[-1]))
+
+        c_sq = capped_slice * capped_slice
+        w_center = c_sq * c_sq * c_sq
+        w_center_sum = float(np.sum(w_center))
+        if w_center_sum > 1e-6:
+            gap_center_angle = float(np.sum(gap_angles * w_center) / w_center_sum)
+        else:
+            gap_center_angle = 0.5 * (float(gap_angles[0]) + float(gap_angles[-1]))
         base_gap_steer = 0.60 * best_point_angle + 0.40 * gap_center_angle
+
         bias_eff = corridor_bias
-        if gap_depth > 2.2 and (base_gap_steer * bias_eff < 0.0):
+        if d_flank < 0.55 and abs(d_left - d_right) > 0.05:
+            flank_rep = math.radians(5.0) * ((0.55 - d_flank) / 0.55)
+            bias_eff += flank_rep if d_left > d_right else -flank_rep
+
+        # Yakin ic duvarda (< 0.55m) duvar itmesini asla bastirma
+        if min(d_left, d_right, d_flank) >= 0.55 and gap_depth > 2.2 and (base_gap_steer * bias_eff < 0.0):
             att_t = float(np.clip((abs(base_gap_steer) - math.radians(5.0)) / math.radians(10.0), 0.0, 1.0))
             bias_eff *= (1.0 - 0.70 * att_t)
         raw_steer_rad = base_gap_steer + bias_eff
@@ -1475,7 +1964,7 @@ class CoreRacingBrain:
         r_min: float,
         vehicle: Optional[Any] = None,
     ) -> Tuple[float, float, float]:
-        """Project Ackermann curved trajectory corridor to measure tangent and arc clearance."""
+        """Project Ackermann circular-arc trajectory corridor to measure tangent and arc clearance."""
         corridor_half = math.radians(11.0)
         corridor_mask = (angles >= steer_rad - corridor_half) & (angles <= steer_rad + corridor_half)
         corridor_ranges = proc_ranges[corridor_mask]
@@ -1485,6 +1974,8 @@ class CoreRacingBrain:
         d_curve_open = min(6.0, float(d_corridor))
         if len(proc_ranges) > 0:
             wheelbase_m = max(0.15, float(getattr(vehicle, "L", self.wheelbase_m))) if vehicle is not None else self.wheelbase_m
+            car_len = max(0.20, float(getattr(vehicle, "length", self.car_length_m))) if vehicle is not None else self.car_length_m
+            front_overhang = 0.5 * car_len
             kappa = math.tan(steer_rad) / wheelbase_m
             fwd_pred_mask = (angles >= -math.radians(55.0)) & (angles <= math.radians(55.0))
             if np.any(fwd_pred_mask):
@@ -1492,14 +1983,22 @@ class CoreRacingBrain:
                 a_p = angles[fwd_pred_mask]
                 x_p = r_p * np.cos(a_p)
                 y_p = r_p * np.sin(a_p)
-                y_rel_pred = y_p - 0.5 * kappa * (x_p * x_p)
+                if abs(kappa) > 1e-3:
+                    radius_r = 1.0 / kappa
+                    arc_err = np.abs(np.hypot(x_p, y_p - radius_r) - abs(radius_r))
+                    outer_corner_r = math.hypot(front_overhang, abs(radius_r) + 0.5 * self.car_width_m + 0.04)
+                    overhang_extra = max(0.0, outer_corner_r - (abs(radius_r) + 0.5 * self.car_width_m + 0.04))
+                else:
+                    arc_err = np.abs(y_p - 0.5 * kappa * (x_p * x_p))
+                    overhang_extra = 0.0
+                tube_half_w = 0.5 * self.car_width_m + 0.02 + (overhang_extra if abs(steer_rad) > 0.08 else 0.0)
                 if abs(steer_rad) > 0.06:
-                    in_curve_tube = (x_p > 0.05) & (r_p < 2.2) & (np.abs(y_rel_pred) < 0.22)
+                    in_curve_tube = (x_p > 0.05) & (r_p < 2.2) & (arc_err < tube_half_w)
                     if np.any(in_curve_tube):
                         d_min_corridor = float(np.min(r_p[in_curve_tube]))
                     else:
-                        d_min_corridor = max(cone_min_corridor, 0.75)
-                in_pred_tube = (x_p > 0.15) & (np.abs(y_rel_pred) < 0.30)
+                        d_min_corridor = cone_min_corridor
+                in_pred_tube = (x_p > 0.15) & (arc_err < (0.30 + overhang_extra))
                 if np.any(in_pred_tube):
                     d_curve_open = min(6.0, float(np.min(r_p[in_pred_tube])))
         return d_corridor, d_min_corridor, d_curve_open
@@ -1508,6 +2007,8 @@ class CoreRacingBrain:
     def _compute_adaptive_curve_brake_speed(
         d_curve_open: float,
         corridor_width_m: float,
+        current_speed_mps: float = 0.0,
+        lag_sec: float = 0.0,
     ) -> Optional[float]:
         """
         Compute width-adaptive predictive curve-braking speed limit.
@@ -1520,23 +2021,49 @@ class CoreRacingBrain:
         """
         d_open = float(d_curve_open)
         w = float(corridor_width_m)
+        lag_dist = max(0.0, float(current_speed_mps)) * max(0.0, float(lag_sec))
         if w < 2.40:
             t = float(np.clip((w - 1.20) / 1.20, 0.0, 1.0))
             entry_ramp = float(np.clip((d_open - 1.25) / 0.85, 0.0, 1.0))
             curve_decel = 3.80 - 1.15 * (1.0 - t) * entry_ramp
             curve_margin = 0.55 + 0.22 * (1.0 - t) * entry_ramp
-            trigger_dist = 4.50 + 0.65 * (1.0 - t)
+            trigger_dist = 4.50 + 0.65 * (1.0 - t) + lag_dist
         else:
             t = float(np.clip((w - 2.40) / 1.20, 0.0, 1.0))
             # Preserve full baseline braking margin when an obstacle is closely inside the arc (< 1.95m)
             open_ramp = float(np.clip((d_open - 1.95) / 0.65, 0.0, 1.0))
             curve_decel = 3.80 + 1.20 * t * open_ramp
             curve_margin = 0.55 - 0.10 * t * open_ramp
-            trigger_dist = 4.50 - 0.90 * t
+            trigger_dist = 4.50 - 0.90 * t + lag_dist
 
         if d_open >= trigger_dist:
             return None
-        return math.sqrt(2.0 * curve_decel * max(0.25, d_open - curve_margin))
+        return math.sqrt(2.0 * curve_decel * max(0.25, d_open - curve_margin - lag_dist))
+
+    def _compute_friction_circle_grip_cap(
+        self,
+        steer_rad: float,
+        current_speed_mps: float,
+        v_target_pre_grip: float,
+        dt: float = 0.02,
+        wheelbase_m: Optional[float] = None,
+    ) -> float:
+        """Compute physical lateral tire grip speed cap from friction circle vs mu * g."""
+        wb = max(0.15, float(wheelbase_m if wheelbase_m is not None else self.wheelbase_m))
+        kappa = abs(math.tan(float(steer_rad))) / wb
+        a_total_max = max(1.0, self.tire_grip_mu * 9.81)
+        v_ss = math.sqrt(a_total_max / max(0.05, abs(kappa)))
+        v_eff = min(float(v_target_pre_grip), v_ss)
+        dt_eff = max(0.18, float(dt) + self.esc_lag_sec)
+        if v_eff < current_speed_mps - 0.05:
+            a_lon = min(0.80 * a_total_max, (current_speed_mps - v_eff) / dt_eff)
+        elif v_eff > current_speed_mps + 0.05:
+            a_lon = min(4.5, (v_eff - current_speed_mps) / max(0.20, dt_eff))
+        else:
+            a_lon = 0.0
+        long_sq = min(a_lon * a_lon, 0.70 * a_total_max * a_total_max)
+        a_lat_avail = math.sqrt(max(0.5, a_total_max * a_total_max - long_sq))
+        return math.sqrt(a_lat_avail / max(0.05, abs(kappa)))
 
     def _compute_target_speed_and_pedals(
         self,
@@ -1555,8 +2082,14 @@ class CoreRacingBrain:
         ped_or_red_stop: bool,
         speed_mult: float,
         tail_target_speed: Optional[float],
+        dt: float = 0.02,
+        wheelbase_m: Optional[float] = None,
     ) -> Tuple[float, float, float]:
-        """Compute target speed with curved/flank/semantic caps and convert to throttle/brake commands."""
+        """Compute target speed with curved/flank/grip/semantic caps and convert to throttle/brake commands."""
+        dt_safe = max(0.002, min(0.20, float(dt)))
+        lag_sec = self.esc_lag_sec + dt_safe
+        lag_dist = max(0.0, float(current_speed_mps)) * lag_sec
+
         dist_factor = min(1.0, max(0.20, d_corridor / self.d_lookahead_m))
         steer_factor = math.exp(-self.k_steer * abs(steer_rad))
         highway_scale = min(1.30, self.throttle_max / 0.50)
@@ -1571,19 +2104,24 @@ class CoreRacingBrain:
             v_target = (self.v_min_mps + (effective_vmax - self.v_min_mps) * steer_factor * dist_factor) * speed_mult
             if overtake_active and r_min > 1.15:
                 v_target = max(v_target, min(3.8 * highway_scale, effective_vmax * 0.70))
-            if now < self.priority_until and speed_mult >= 1.0:
+            if now < self.priority_until and speed_mult >= 1.0 and not self.stop_approach_active:
                 p_min = float(self.semantics.get("priority_min_speed_mps", 4.2)) * highway_scale
                 p_curve_floor = p_min * math.exp(-1.55 * abs(steer_rad))
                 p_safe_cap = math.sqrt(2.0 * 2.5 * max(0.14, d_corridor - 0.45))
                 v_target = max(v_target, min(p_curve_floor, p_safe_cap))
 
-        # Kinematik fren mesafesi korumasi (Sikan/viraj girisinde duvara carpmayi engeller)
-        v_brake_cap = math.sqrt(2.0 * 2.8 * max(0.14, d_corridor - 0.42))
+        # Kinematik fren mesafesi korumasi (ESC gecikme mesafesi dahil)
+        v_brake_cap = math.sqrt(2.0 * 3.5 * max(0.10, d_corridor - 0.42 - lag_dist))
         v_target = min(v_target, v_brake_cap)
 
         # Genislige uyumlu kavisli Ackermann koridoru boyunca ongorulu viraj frenlemesi
         if not ped_or_red_stop:
-            v_curve_brake = self._compute_adaptive_curve_brake_speed(d_curve_open, corridor_width_m)
+            v_curve_brake = self._compute_adaptive_curve_brake_speed(
+                d_curve_open,
+                corridor_width_m,
+                current_speed_mps=current_speed_mps,
+                lag_sec=lag_sec,
+            )
             if v_curve_brake is not None:
                 v_target = min(v_target, v_curve_brake)
 
@@ -1594,6 +2132,9 @@ class CoreRacingBrain:
                 flank_speed_cap = min(flank_speed_cap, 2.30)
             v_target = min(v_target, flank_speed_cap)
 
+        if self.stop_approach_active:
+            stop_cap = max(0.75, min(1.50, 1.35 * (self.stop_approach_dist - 1.15)))
+            v_target = min(v_target, stop_cap)
         if now < self.crosswalk_cap_until:
             v_target = min(v_target, 2.4)
         if now < self.ped_creep_until:
@@ -1601,10 +2142,22 @@ class CoreRacingBrain:
         if tail_target_speed is not None:
             v_target = min(v_target, float(tail_target_speed))
 
+        # Fiziksel yanal lastik tutunma ve surtunme dairesi siniri
+        v_grip = self._compute_friction_circle_grip_cap(
+            steer_rad=steer_rad,
+            current_speed_mps=current_speed_mps,
+            v_target_pre_grip=v_target,
+            dt=dt_safe,
+            wheelbase_m=wheelbase_m,
+        )
+        v_target = min(v_target, v_grip)
         v_target = float(np.clip(v_target, 0.0, effective_vmax))
 
         speed_err = v_target - current_speed_mps
-        if v_target < current_speed_mps - 0.35:
+        if v_target <= 0.05 or speed_mult <= 0.0:
+            throttle_norm = 0.0
+            brake_norm = float(np.clip(0.35 + max(0.0, float(current_speed_mps)) / 4.0, 0.35, 0.95))
+        elif v_target < current_speed_mps - 0.35:
             throttle_norm = 0.0
             brake_norm = float(np.clip((current_speed_mps - v_target) / 4.0, 0.15, 0.90))
         else:
@@ -1627,6 +2180,8 @@ class CoreRacingBrain:
         vehicle: Optional[Any] = None,
         obstacles: Optional[List[Any]] = None,
         yaw_rate_rad_s: Optional[float] = None,
+        opponents_rel_xy: Optional[List[Tuple[float, float]]] = None,
+        strict_stop_hold: Optional[bool] = None,
     ) -> ControlOutput:
         """
         2B LiDAR taraması ve opsiyonel RGB kamera görüntüsünü birleştirerek
@@ -1641,6 +2196,19 @@ class CoreRacingBrain:
             self._clock += dt
         self.last_step_ts = wall_now
         now = self._clock
+
+        yaw_delta_rad = 0.0
+        if vehicle is not None and getattr(vehicle, "heading", None) is not None:
+            h_val = float(vehicle.heading)
+            if self._last_vehicle_heading is not None:
+                yaw_delta_rad = (h_val - self._last_vehicle_heading + math.pi) % (2.0 * math.pi) - math.pi
+            self._last_vehicle_heading = h_val
+        elif yaw_rate_rad_s is not None and math.isfinite(float(yaw_rate_rad_s)):
+            yaw_delta_rad = float(yaw_rate_rad_s) * dt
+        elif vehicle is not None and getattr(vehicle, "yaw_rate_rps", None) is not None:
+            yaw_delta_rad = float(vehicle.yaw_rate_rps) * dt
+        else:
+            yaw_delta_rad = (float(current_speed_mps) / self.wheelbase_m) * math.tan(self.prev_steer_rad) * dt
 
         detections, detections_fresh, bev_res = self._run_camera_perception_and_bev(camera_frame_bgr)
 
@@ -1664,10 +2232,16 @@ class CoreRacingBrain:
         dynamic_margin_scale = 1.0
         if camera_frame_bgr is not None:
             if detections_fresh or self._last_tracked_detections is None:
+                had_raw = bool(detections)
                 dynamic_margin_scale = self._fuse_detections_with_lidar(detections, proc_ranges, angles)
                 self._last_tracked_detections = self._apply_temporal_tracking(
                     detections, camera_frame_bgr
                 )
+                if not had_raw and self._last_tracked_detections:
+                    dynamic_margin_scale = max(
+                        dynamic_margin_scale,
+                        self._fuse_detections_with_lidar(self._last_tracked_detections, proc_ranges, angles),
+                    )
                 self._last_fresh_tracked_detections = [replace(d) for d in self._last_tracked_detections]
                 detections = [replace(d) for d in self._last_tracked_detections]
             elif self._last_tracked_detections:
@@ -1680,10 +2254,17 @@ class CoreRacingBrain:
             proc_ranges=proc_ranges,
             angles=angles,
             current_speed_mps=current_speed_mps,
+            yaw_delta_rad=yaw_delta_rad,
+            dt=dt,
+            strict_stop_hold=strict_stop_hold,
         )
 
+        rivals_xy: List[Tuple[float, float]] = []
         if opponent_rel_xy is not None:
-            ox, oy = opponent_rel_xy
+            rivals_xy.append(opponent_rel_xy)
+        if opponents_rel_xy:
+            rivals_xy.extend(opponents_rel_xy)
+        for ox, oy in rivals_xy:
             opp_dist = math.hypot(ox, oy)
             if ox > -0.25 and 0.2 < opp_dist < 5.0:
                 opp_angle = math.atan2(oy, ox)
@@ -1755,6 +2336,7 @@ class CoreRacingBrain:
             corridor_bias=corridor_bias,
             overtake_active=overtake_active,
             overtake_angle=overtake_angle,
+            d_flank=corridor["d_flank"],
         )
 
         raw_steer_rad = self._blend_two_lane_and_bev_steer(
@@ -1794,12 +2376,17 @@ class CoreRacingBrain:
         v_eff = max(0.10, abs(current_speed_mps))
         ttc_sec = d_min_corridor / v_eff
 
+        v_pos = max(0.0, float(current_speed_mps))
+        d_stop = v_pos * (self.esc_lag_sec + dt) + (v_pos * v_pos) / (2.0 * 8.0) + 0.25
+        d_gate = max(0.58, d_stop)
         is_emergency = False
         if ped_or_red_stop:
             is_emergency = True
         elif ttc_sec < self.ttc_brake_sec and current_speed_mps > 0.5:
-            if d_min_corridor < 0.58 or (passable_width_m < 0.55 and d_min_corridor < 0.68):
+            if d_min_corridor < d_gate or (passable_width_m < 0.55 and d_min_corridor < max(0.68, d_stop)):
                 is_emergency = True
+        elif d_min_corridor < 0.27:
+            is_emergency = True
 
         if ped_or_red_stop or stop_sign_hold:
             self.last_cmd_throttle = 0.0
@@ -1811,7 +2398,7 @@ class CoreRacingBrain:
                 brake_norm=0.95,
                 ttc_sec=round(ttc_sec, 2),
                 min_front_dist_m=round(d_min_corridor, 2),
-                emergency_brake=ped_or_red_stop,
+                emergency_brake=bool(ped_or_red_stop or stop_sign_hold or is_emergency),
                 in_recovery=False,
                 status_text=sign_rule_str or "YOLO TABELA / YAYA / KIRMIZI ISIK -> DURUS (THROTTLE=0.0)",
                 detections=detections,
@@ -1849,6 +2436,7 @@ class CoreRacingBrain:
                 detections=detections,
             )
 
+        wb_eff = max(0.15, float(getattr(vehicle, "L", self.wheelbase_m))) if vehicle is not None else self.wheelbase_m
         v_target, throttle_norm, brake_norm = self._compute_target_speed_and_pedals(
             now=now,
             steer_rad=steer_rad,
@@ -1865,6 +2453,8 @@ class CoreRacingBrain:
             ped_or_red_stop=ped_or_red_stop,
             speed_mult=speed_mult,
             tail_target_speed=tail_target_speed,
+            dt=dt,
+            wheelbase_m=wb_eff,
         )
 
         status_msg = sign_rule_str if sign_rule_str else f"FTG + CASCADE YOLO (T_MAX={self.throttle_max:.2f})"
@@ -2144,6 +2734,8 @@ class CoreRacingBrain:
         hit_obstacle: str = "none",
         dt: Optional[float] = None,
         use_cte_rescue: Optional[bool] = None,
+        opponents_rel_xy: Optional[List[Tuple[float, float]]] = None,
+        strict_stop_hold: Optional[bool] = None,
     ) -> ControlOutput:
         """
         MOD 3 (DonkeyCar Virtual Race League / SDSandbox TCP 9091) için:
@@ -2161,20 +2753,33 @@ class CoreRacingBrain:
         self.last_step_ts = wall_now
         now = self._clock
 
+        yaw_delta_rad = (float(current_speed) / self.wheelbase_m) * math.tan(
+            self._donkey_prev_steer * self.max_steer_rad
+        ) * dt
+
         valid_frame = frame_bgr if (frame_bgr is not None and frame_bgr.size > 0) else None
         raw_detections, detections_fresh, bev_res = self._run_camera_perception_and_bev(valid_frame)
 
         has_lidar = (lidar_ranges is not None and len(lidar_ranges) >= 18)
         l_arr = None
         l_angles = None
+        angle_inc_d = 0.02
         if has_lidar:
-            l_arr = np.array(lidar_ranges, dtype=np.float32)
-            invalid_l = ~np.isfinite(l_arr) | (l_arr <= 0.05)
-            l_arr[invalid_l] = self.max_lidar_range_m
-            l_arr = np.clip(l_arr, 0.05, self.max_lidar_range_m)
-            n_rays = len(l_arr)
+            n_rays = len(lidar_ranges)
             half_fov = math.radians(90.0) if n_rays <= 100 else math.radians(135.0)
-            l_angles = np.linspace(-half_fov, half_fov, n_rays, dtype=np.float32)
+            prep_l = self._preprocess_lidar_scan(np.asarray(lidar_ranges, dtype=np.float32), -half_fov, half_fov)
+            if prep_l is not None:
+                l_arr, l_angles, angle_inc_d = prep_l
+            else:
+                has_lidar = False
+
+        if has_lidar and opponents_rel_xy:
+            for ox, oy in opponents_rel_xy:
+                opp_dist = math.hypot(ox, oy)
+                if ox > -0.25 and 0.2 < opp_dist < 5.0:
+                    opp_angle = math.atan2(oy, ox)
+                    opp_sector = np.abs(l_angles - opp_angle) < math.atan2(0.28, opp_dist)
+                    l_arr[opp_sector] = np.minimum(l_arr[opp_sector], opp_dist)
 
         if valid_frame is None:
             self.last_bev_info = None
@@ -2207,6 +2812,9 @@ class CoreRacingBrain:
             proc_ranges=l_arr,
             angles=l_angles,
             current_speed_mps=current_speed,
+            yaw_delta_rad=yaw_delta_rad,
+            dt=dt,
+            strict_stop_hold=strict_stop_hold,
         )
 
         if ped_or_red_stop or stop_sign_hold:
@@ -2219,7 +2827,7 @@ class CoreRacingBrain:
                 brake_norm=1.0,
                 ttc_sec=1.0,
                 min_front_dist_m=1.0,
-                emergency_brake=ped_or_red_stop,
+                emergency_brake=bool(ped_or_red_stop or stop_sign_hold),
                 in_recovery=False,
                 status_text=sign_rule_str or "DONKEY TABELA/YAYA DURUS (THROTTLE=0.0)",
                 detections=detections,
@@ -2266,10 +2874,10 @@ class CoreRacingBrain:
         has_hit = bool(hit_obstacle and hit_obstacle != "none")
         if (
             now >= self.recovery_cooldown_until
-            and (has_hit or ((not in_launch_grace) and self.last_cmd_throttle > 0.08 and abs(current_speed) < 0.04))
+            and (has_hit or ((not in_launch_grace) and self.last_cmd_throttle > 0.08 and abs(current_speed) < 0.20))
         ):
             self.stall_Accum_sec += dt
-            if self.stall_Accum_sec >= 1.2 or has_hit:
+            if self.stall_Accum_sec >= 0.6 or has_hit:
                 self.stall_Accum_sec = 0.0
                 self.recovery_remaining_sec = 1.0
                 if use_cte:
@@ -2351,12 +2959,13 @@ class CoreRacingBrain:
                 turn_severity = abs(base_steer) * 28.0
                 status_nav = "SAF GORU ASFALT KURTARMA"
 
+        dt_d = max(0.005, min(0.20, float(dt)))
         if not self._donkey_has_prev_step:
             self._donkey_turn_sev_lpf = turn_severity
-        elif turn_severity > self._donkey_turn_sev_lpf:
-            self._donkey_turn_sev_lpf = 0.65 * turn_severity + 0.35 * self._donkey_turn_sev_lpf
         else:
-            self._donkey_turn_sev_lpf = 0.22 * turn_severity + 0.78 * self._donkey_turn_sev_lpf
+            tau_sev = 0.048 if turn_severity > self._donkey_turn_sev_lpf else 0.20
+            alpha_sev = 1.0 - math.exp(-dt_d / tau_sev)
+            self._donkey_turn_sev_lpf += alpha_sev * (turn_severity - self._donkey_turn_sev_lpf)
         turn_severity = self._donkey_turn_sev_lpf
 
         lidar_steer_donkey = 0.0
@@ -2367,7 +2976,7 @@ class CoreRacingBrain:
         max_open_front_donkey = 5.0
         if has_lidar:
             n_rays = len(l_arr)
-            angle_inc_d = max(1e-3, abs(float(l_angles[1] - l_angles[0])))
+            angle_inc_d = max(1e-3, float(angle_inc_d))
             mid = n_rays // 2
             span = max(3, n_rays // 9)
             min_lidar_front = float(np.min(l_arr[max(0, mid - span) : min(n_rays, mid + span + 1)]))
@@ -2423,7 +3032,7 @@ class CoreRacingBrain:
                     else:
                         best_ang = float(f_a[int(np.argmax(f_r))])
                 bias_eff_d = corridor_bias_d
-                if max_open_front_donkey > 2.2 and abs(best_ang) > math.radians(9.0) and (best_ang * bias_eff_d < 0.0):
+                if min(d_left_d, d_right_d) >= 0.55 and max_open_front_donkey > 2.2 and abs(best_ang) > math.radians(9.0) and (best_ang * bias_eff_d < 0.0):
                     bias_eff_d *= 0.30
                 lidar_steer_donkey = float(np.clip((best_ang + bias_eff_d) / max(0.20, self.max_steer_rad), -1.0, 1.0))
             else:
@@ -2462,22 +3071,27 @@ class CoreRacingBrain:
             base_steer = (1.0 - w_cte) * base_steer + w_cte * cte_pull
             status_nav = "BEV + CTE PIST KURTARMA"
 
-        avoid_steer = 0.0
+        max_repel_neg = 0.0
+        max_repel_pos = 0.0
         min_est_dist = min_lidar_front
         for det in detections:
-            if has_lidar and det.cls_id in (0, 1, 2, 10) and not getattr(det, "lidar_confirmed", True):
+            if has_lidar and det.cls_id in (0, 1, 2, 3, 10) and not getattr(det, "lidar_confirmed", True):
                 continue
-            if det.cls_id in (0, 1, 2, 3, 10):
+            lat_off = det.est_dist_m * math.sin(det.theta_center)
+            fwd_off = det.est_dist_m * math.cos(det.theta_center)
+            if det.cls_id in (0, 1, 2, 3, 10) and fwd_off > 0.0 and abs(lat_off) < 0.85:
                 min_est_dist = min(min_est_dist, det.est_dist_m)
-            if det.cls_id in (0, 1, 2, 10) and det.est_dist_m < 4.5:
-                repel_mag = max(0.20, min(0.90, (4.5 - det.est_dist_m) / 3.8))
+            if det.cls_id in (0, 1, 2, 10) and det.est_dist_m < 4.5 and fwd_off > 0.0 and abs(lat_off) < 0.85:
+                lat_overlap = float(np.clip((0.85 - abs(lat_off)) / 0.45, 0.25, 1.0))
+                repel_mag = max(0.20, min(0.90, (4.5 - det.est_dist_m) / 3.8)) * lat_overlap
                 if det.cls_id in (0, 10):
                     repel_mag *= 1.30
                 # theta_center >= 0 sol tarafta -> sağa (-) kaç; < 0 sağ tarafta -> sola (+) kaç
                 if det.theta_center >= 0:
-                    avoid_steer -= repel_mag
+                    max_repel_neg = max(max_repel_neg, repel_mag)
                 else:
-                    avoid_steer += repel_mag
+                    max_repel_pos = max(max_repel_pos, repel_mag)
+        avoid_steer = float(np.clip(max_repel_pos - max_repel_neg, -1.0, 1.0))
 
         # LiDAR boşluk yönü aktifse kameranın zıt yöne itip direksiyonu sıfırlamasını engelle
         if has_lidar and lidar_weight >= 0.35 and abs(lidar_steer_donkey) > 0.08:
@@ -2490,7 +3104,7 @@ class CoreRacingBrain:
         combined_steer = (1.0 - lidar_weight) * base_steer + lidar_weight * lidar_steer_donkey + avoid_steer
         raw_donkey_steer = float(np.clip(combined_steer, -1.0, 1.0))
 
-        dt_d = max(0.01, min(0.20, float(dt)))
+        dt_steer = max(0.01, min(0.20, float(dt)))
         if not self._donkey_has_prev_step:
             cold_scale = 0.75 if lidar_weight > 0.35 else 0.55
             donkey_steer = float(np.clip(cold_scale * raw_donkey_steer, -1.0, 1.0))
@@ -2499,9 +3113,9 @@ class CoreRacingBrain:
             if (lidar_weight > 0.35) or (use_cte and abs(cte) > 2.3):
                 urgency = 1.0
             tau_d = 0.085 - 0.040 * urgency
-            alpha_d = 1.0 - math.exp(-dt_d / tau_d)
+            alpha_d = 1.0 - math.exp(-dt_steer / tau_d)
             donkey_steer = alpha_d * raw_donkey_steer + (1.0 - alpha_d) * self._donkey_prev_steer
-            max_delta_d = (3.2 + 2.2 * urgency) * dt_d
+            max_delta_d = (3.2 + 2.2 * urgency) * dt_steer
             delta_d = donkey_steer - self._donkey_prev_steer
             if abs(delta_d) > max_delta_d:
                 donkey_steer = self._donkey_prev_steer + math.copysign(max_delta_d, delta_d)
@@ -2510,7 +3124,9 @@ class CoreRacingBrain:
         self._donkey_has_prev_step = True
 
         ttc_sec = min_est_dist / max(0.1, abs(current_speed))
-        path_blocked = (min_est_dist < 0.42) or (max_open_front_donkey < 0.95 and min_est_dist < 0.95)
+        v_pos_d = max(0.0, float(current_speed))
+        d_stop_d = v_pos_d * (self.esc_lag_sec + dt_steer) + (v_pos_d * v_pos_d) / (2.0 * 8.0) + 0.25
+        path_blocked = (min_est_dist < max(0.42, d_stop_d)) or (max_open_front_donkey < 0.95 and min_est_dist < max(0.95, d_stop_d))
         if path_blocked and ttc_sec < self.ttc_brake_sec and abs(current_speed) > 0.5:
             self.last_cmd_throttle = 0.0
             return ControlOutput(
@@ -2528,22 +3144,43 @@ class CoreRacingBrain:
             )
 
         highway_scale = min(1.30, self.throttle_max / 0.50)
-        target_spd = (1.35 + (2.85 - 1.35) * math.exp(-0.060 * turn_severity)) * highway_scale * speed_mult
-        if now < self.priority_until and speed_mult >= 1.0:
+        effective_vmax_d = self.v_max_mps * highway_scale
+        v_straight_donkey = min(self.v_max_mps, max(2.85, 0.72 * self.v_max_mps)) if vis_conf > 0.5 else min(self.v_max_mps, 2.85)
+        v_low_donkey = min(1.35, 0.5 * v_straight_donkey)
+        target_spd = (v_low_donkey + (v_straight_donkey - v_low_donkey) * math.exp(-0.060 * turn_severity)) * highway_scale * speed_mult
+        if now < self.priority_until and speed_mult >= 1.0 and not self.stop_approach_active:
             p_min = float(self.semantics.get("priority_min_speed_mps", 4.2)) * highway_scale
             p_curve_floor = p_min * math.exp(-1.55 * abs(donkey_steer * self.max_steer_rad))
-            target_spd = max(target_spd, min(p_curve_floor, self.v_max_mps * highway_scale))
+            target_spd = max(target_spd, min(p_curve_floor, effective_vmax_d))
 
-        # Kutu ve yan engel hız regülasyonu + kinematik fren koruması
+        # Kutu ve yan engel hız regülasyonu + kinematik fren koruması (ESC gecikmeli)
+        lag_dist_d = v_pos_d * (self.esc_lag_sec + dt_steer)
         if has_lidar:
-            target_spd = min(target_spd, math.sqrt(2.0 * 2.6 * max(0.15, min_lidar_front - 0.38)))
+            target_spd = min(target_spd, math.sqrt(2.0 * 3.2 * max(0.10, min_lidar_front - 0.38 - lag_dist_d)))
         if has_lidar and (min_side_dist < 0.70 or min_est_dist < 1.35):
             flank_cap = min(2.10 * highway_scale, 1.40 + 0.85 * max(0.0, min_est_dist - 0.40))
             target_spd = min(target_spd, flank_cap)
+        if self.stop_approach_active:
+            stop_cap = max(0.75, min(1.50, 1.35 * (self.stop_approach_dist - 1.15)))
+            target_spd = min(target_spd, stop_cap)
+        if now < self.crosswalk_cap_until:
+            target_spd = min(target_spd, 2.4)
+        if now < self.ped_creep_until:
+            target_spd = min(target_spd, 0.38)
+
+        v_grip_d = self._compute_friction_circle_grip_cap(
+            steer_rad=donkey_steer * self.max_steer_rad,
+            current_speed_mps=current_speed,
+            v_target_pre_grip=target_spd,
+            dt=dt_steer,
+        )
+        target_spd = float(np.clip(min(target_spd, v_grip_d), 0.0, effective_vmax_d))
 
         speed_err = target_spd - current_speed
-
-        if speed_err < -0.35:
+        if target_spd <= 0.05 or speed_mult <= 0.0:
+            throttle = 0.0
+            brake = float(np.clip(0.35 + max(0.0, float(current_speed)) * 0.35, 0.35, 0.95))
+        elif speed_err < -0.35:
             # Fren sırasında gaz kesinlikle kapalı olmalıdır (throttle=0.0)
             throttle = 0.0
             brake = min(0.60, abs(speed_err) * 0.45)
@@ -2595,7 +3232,7 @@ class CoreRacingBrain:
             elif not is_open and cur_start is not None:
                 end_idx = i - 1
                 length = i - cur_start
-                mean_depth = float(np.mean(ranges[cur_start:i]))
+                mean_depth = float(np.mean(np.minimum(ranges[cur_start:i], 6.0)))
                 score = length * (0.6 + 0.4 * mean_depth)
                 if use_ref:
                     mid_ang = 0.5 * (float(angles[cur_start]) + float(angles[end_idx]))
@@ -2609,7 +3246,7 @@ class CoreRacingBrain:
         if cur_start is not None:
             end_idx = len(open_mask) - 1
             length = len(open_mask) - cur_start
-            mean_depth = float(np.mean(ranges[cur_start:]))
+            mean_depth = float(np.mean(np.minimum(ranges[cur_start:], 6.0)))
             score = length * (0.6 + 0.4 * mean_depth)
             if use_ref:
                 mid_ang = 0.5 * (float(angles[cur_start]) + float(angles[end_idx]))
