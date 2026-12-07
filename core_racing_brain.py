@@ -1178,7 +1178,9 @@ class CoreRacingBrain:
                 if dist < 3.2:
                     self.crosswalk_cap_until = max(self.crosswalk_cap_until, now + 1.2)
                 ped_stop_dist = max(2.4, float(sem.get("pedestrian_stop_distance_m", 2.2)))
-                if dist < ped_stop_dist and abs(lat_offset) < 0.65 and long_dist > 0.05:
+                if dist < 1.95 and abs(lat_offset) < 1.35:
+                    self.ped_creep_until = max(self.ped_creep_until, now + 0.95)
+                if dist < ped_stop_dist and abs(lat_offset) < 0.72 and long_dist > 0.05:
                     saw_ped_corridor = True
                     ped_emergency = True
                     self.ped_clear_until = now + 0.35
@@ -1186,8 +1188,6 @@ class CoreRacingBrain:
                 elif dist < 3.2:
                     saw_ped_clear = True
                     self.crosswalk_slow_until = max(self.crosswalk_slow_until, now + 0.8)
-                    if dist < 1.55 and abs(lat_offset) < 1.15:
-                        self.ped_creep_until = max(self.ped_creep_until, now + 0.55)
                     rule_str = f"PEDESTRIAN ({dist:.2f}m, kenarda d_lat={lat_offset:+.2f}m) -> TEMKINLI GECIS"
 
             elif (

@@ -11,13 +11,14 @@ import ast
 import math
 import time
 import shutil
-import struct
 import subprocess
 from typing import Optional
 import numpy as np
 import cv2
 
 from config import get_preferred_onnx_providers, load_config
+from hardware.esp32_serial import ESP32SerialBridge, calculate_crc16_ccitt
+from perception_modules.bev_lane_tracker import BevWhiteLineTracker
 from perception_tracker import (
     TemporalDetectionTracker,
     _inspect_traffic_light_hsv_details,
@@ -153,22 +154,6 @@ CLASS_COLORS = {
     15: (20, 215, 255),   # light_yellow: Sarı Işık
     16: (40, 245, 60),    # light_green: Yeşil Işık
 }
-
-
-def calculate_crc16_ccitt(data: bytes) -> int:
-    """
-    CRC-16/CCITT-FALSE Hesaplama:
-    Polinom: 0x1021, Başlangıç: 0xFFFF, No Reflect, Final XOR: 0x0000
-    """
-    crc = 0xFFFF
-    for byte in data:
-        crc ^= (byte << 8)
-        for _ in range(8):
-            if crc & 0x8000:
-                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
-            else:
-                crc = (crc << 1) & 0xFFFF
-    return crc
 
 
 def _parse_model_names(raw_names, fallback_dict):
@@ -469,6 +454,9 @@ class YOLOInferenceEngine:
             return det_cls, det_conf
 
         lamp_name, top_cnt, second_cnt = _inspect_traffic_light_hsv_details(head_crop)
+        if lamp_name not in NAME_TO_CLS_ID:
+            full_crop = frame_bgr[cy1:cy2, cx1:cx2]
+            lamp_name, top_cnt, second_cnt = _inspect_traffic_light_hsv_details(full_crop)
         if lamp_name in NAME_TO_CLS_ID and top_cnt >= 16 and top_cnt >= max(24, 2 * second_cnt):
             return NAME_TO_CLS_ID[lamp_name], max(float(det_conf), 0.75)
         return det_cls, det_conf
@@ -813,356 +801,6 @@ class YOLOInferenceEngine:
         return detections
 
 
-class BevWhiteLineTracker:
-    """
-    Duba Olmayan Pistler İçin Kuşbakışı (BEV IPM) Beyaz/Sarı Şerit Takipçisi:
-    - Kamera görüntüsünün alt yarısını cv2.getPerspectiveTransform ile Kuşbakışı (Bird's-Eye-View) düzleme çevirir.
-    - HLS renk uzayında Beyaz/Sarı maskesi + Sobel kenar filtresi + 9 Kayan Pencere (Sliding Window)
-      ile sol ve sağ şeritlere 2. derece polinom (np.polyfit) uydurur.
-    - Tek Çizgi Kurtarma: Keskin virajda tek bir beyaz çizgi görünüyorsa, görünen çizgiyi şerit
-      genişliğinin yarısı kadar (±W_lane / 2) merkeze öteleyerek sanal orta hattı korur.
-    """
-    def __init__(self, bev_w=320, bev_h=240, nwindows=9, margin=36, minpix=22, nominal_lane_width_px=190.0, cfg=None):
-        self.bev_w = bev_w
-        self.bev_h = bev_h
-        self.nwindows = nwindows
-        self.margin = margin
-        self.minpix = minpix
-        self.lane_width_px = nominal_lane_width_px
-        self.cfg = cfg
-        track_cfg = (load_config() if cfg is None else cfg).get("track", {})
-        self.lane_width_m = float(track_cfg.get("lane_width_m", 2.4))
-        self._cached_src_hw = None
-        self.M = None
-        self.Minv = None
-        self.last_debug_bev = None
-        self._prev_bev_steer: float = 0.0
-        self._bev_miss_count: int = 0
-        self._has_bev_prev: bool = False
-        create_clahe = getattr(cv2, "createCLAHE", None)
-        self._clahe = create_clahe(clipLimit=2.2, tileGridSize=(8, 8)) if callable(create_clahe) else None
-        self._horiz_morph_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (31, 1))
-
-    def reset(self):
-        self.last_debug_bev = None
-        self._prev_bev_steer = 0.0
-        self._bev_miss_count = 0
-        self._has_bev_prev = False
-
-    def _invalid_result(self, bev_vis=None):
-        self._bev_miss_count += 1
-        if self._bev_miss_count >= 3:
-            self._prev_bev_steer = 0.0
-            self._has_bev_prev = False
-        return {
-            "valid": False,
-            "steer_rad": 0.0,
-            "lat_err_m": 0.0,
-            "heading_err_rad": 0.0,
-            "mode": "NO_LINE",
-            "left_fit": None,
-            "right_fit": None,
-            "center_fit": None,
-            "bev_vis": bev_vis,
-        }
-
-    def _ensure_ipm_matrices(self, img_h, img_w):
-        if self._cached_src_hw == (img_h, img_w) and self.M is not None:
-            return
-        self._cached_src_hw = (img_h, img_w)
-        # Kamera görüntüsünün alt yarısındaki yamuk (trapezoid) bölge -> BEV dikdörtgen düzlemi
-        y_top = float(img_h) * 0.50
-        y_bot = float(img_h) * 0.94
-        src_pts = np.float32([
-            [img_w * 0.34, y_top],  # Üst Sol
-            [img_w * 0.66, y_top],  # Üst Sağ
-            [img_w * 0.98, y_bot],  # Alt Sağ
-            [img_w * 0.02, y_bot],  # Alt Sol
-        ])
-        dst_pad = self.bev_w * 0.20
-        dst_pts = np.float32([
-            [dst_pad, 0.0],
-            [self.bev_w - dst_pad, 0.0],
-            [self.bev_w - dst_pad, float(self.bev_h)],
-            [dst_pad, float(self.bev_h)],
-        ])
-        self.M = cv2.getPerspectiveTransform(src_pts, dst_pts)
-        self.Minv = cv2.getPerspectiveTransform(dst_pts, src_pts)
-
-    @staticmethod
-    def _scaled_sobel_x(lum: np.ndarray, min_grad: float = 1e-5) -> np.ndarray:
-        """L kanalı üzerinde normalize edilmiş mutlak Sobel X dikey kenar yanıtı döndürür."""
-        sobelx = np.abs(cv2.Sobel(lum, cv2.CV_64F, 1, 0, ksize=3))
-        max_s = float(np.max(sobelx))
-        if max_s > min_grad:
-            return np.uint8(255.0 * sobelx / max_s)
-        return np.zeros_like(lum)
-
-    def _compute_hls_sobel_mask(self, bev_bgr):
-        """
-        Satır bazlı 1B yatay morfolojik top-hat + yerel kutu-bulanıklaştırma (L - box_blur(L, (31, 1)))
-        arka plan çıkarmasıyla gölge kenarlarını ve parlama şeritlerini bastırarak Beyaz/Sarı şerit maskesi üretir.
-        """
-        hls = cv2.cvtColor(bev_bgr, cv2.COLOR_BGR2HLS)
-        H = hls[:, :, 0]
-        L = hls[:, :, 1]
-        S = hls[:, :, 2]
-
-        L_f = L.astype(np.float32)
-        local_bg = cv2.boxFilter(L_f, -1, (31, 1), borderType=cv2.BORDER_REPLICATE)
-        local_diff = L_f - local_bg
-        tophat_1d = cv2.morphologyEx(L, cv2.MORPH_TOPHAT, self._horiz_morph_kernel)
-        s_tophat_1d = cv2.morphologyEx(S, cv2.MORPH_TOPHAT, self._horiz_morph_kernel)
-
-        # Beyaz şerit: dar parlak sırt (tophat + yerel arka plan farkı; diyagonal gölge/parlama basamakları ~0 kalır)
-        white_mask = (tophat_1d >= 16) & (local_diff >= 10.0) & (L >= 65) & ((S <= 105) | (tophat_1d >= 36))
-        # Sarı şerit: HLS sarı renk + dar şerit top-hat sırtı
-        yellow_mask = (H >= 12) & (H <= 42) & (S >= 65) & (L >= 65) & ((tophat_1d >= 10) | (s_tophat_1d >= 18))
-
-        combined = np.zeros_like(L, dtype=np.uint8)
-        combined[white_mask | yellow_mask] = 255
-
-        # Zorlu aydınlatma uyarlaması: karanlık iç mekan (mean_L < 85) veya düşük kontrastlı parlama (p95 - p15 < 55)
-        if self._clahe is not None and L.size > 0:
-            w_bev = L.shape[1]
-            x0 = int(w_bev * 0.20)
-            x1 = max(x0 + 1, int(w_bev * 0.80))
-            roi_L = L[:, x0:x1]
-            mean_L = float(np.mean(roi_L))
-            p5_L, p15_L, p50_L, p95_L, p_hi_L = [
-                float(v) for v in np.percentile(roi_L, (5.0, 15.0, 50.0, 95.0, 99.5))
-            ]
-            has_signal = (p_hi_L - p5_L) >= 22.0 and max(p_hi_L - p50_L, p95_L - p15_L) >= 20.0
-            if has_signal and (mean_L < 85.0 or (p95_L - p15_L) < 55.0):
-                span = max(32.0, p_hi_L - p5_L)
-                L_stretch = np.clip((L_f - p5_L) * (255.0 / span), 0.0, 255.0).astype(np.uint8)
-                L_eq = self._clahe.apply(L_stretch)
-                L_eq_f = L_eq.astype(np.float32)
-                eq_diff = L_eq_f - cv2.boxFilter(L_eq_f, -1, (31, 1), borderType=cv2.BORDER_REPLICATE)
-                eq_tophat = cv2.morphologyEx(L_eq, cv2.MORPH_TOPHAT, self._horiz_morph_kernel)
-                adaptive_white = (eq_tophat >= 24) & (eq_diff >= 14.0) & (L_eq >= 120) & (L >= 35) & (S <= 115)
-                combined[adaptive_white] = 255
-
-        return combined
-
-    def _suppress_horizontal_crossings(self, binary: np.ndarray) -> np.ndarray:
-        """Zebra geçitlerini ve dur çizgilerini (> %35 şerit doluluğu veya >= 4 şerit) bastırıp dikey şeridi korur."""
-        fill_thresh = max(32, int(round(0.35 * max(90.0, self.lane_width_px))))
-        row_counts = np.sum(binary > 0, axis=1)
-        high_fill = row_counts > fill_thresh
-        if np.any(high_fill):
-            binary[high_fill, :] = 0
-
-        candidate_rows = np.where((row_counts >= 16) & (~high_fill))[0]
-        for y in candidate_rows:
-            xs = np.where(binary[y] > 0)[0]
-            if len(xs) < 16:
-                continue
-            splits = np.where(np.diff(xs) > 3)[0] + 1
-            n_wide = sum(1 for seg in np.split(xs, splits) if len(seg) >= 4)
-            if n_wide >= 4:
-                binary[y, :] = 0
-        return binary
-
-    @staticmethod
-    def _normal_offset_center_fit(single_fit: np.ndarray, offset_sign: float, lane_width_px: float, bev_h: int) -> np.ndarray:
-        """Keskin virajlarda yatay yerine eğri normali boyunca ±0.5*W*hypot(1, dx/dy) merkez ötelemesi uygular."""
-        y_samples = np.linspace(0.0, float(max(1, bev_h - 1)), 16, dtype=np.float64)
-        dx_dy = 2.0 * float(single_fit[0]) * y_samples + float(single_fit[1])
-        x_center = np.polyval(single_fit, y_samples) + float(offset_sign) * 0.5 * float(lane_width_px) * np.hypot(1.0, dx_dy)
-        return np.polyfit(y_samples, x_center, 2)
-
-    def process_frame(self, frame_bgr, max_steer_rad=0.4538, speed_mps: float = 2.0):
-        """
-        Kamera karesinden BEV IPM şerit takibi yapar.
-        Döndürür: dict {
-            "valid": bool,
-            "steer_rad": float,
-            "lat_err_m": float,
-            "heading_err_rad": float,
-            "mode": str ("BOTH_LINES" | "SINGLE_LEFT_RECOVERY" | "SINGLE_RIGHT_RECOVERY" | "NO_LINE"),
-            "left_fit": np.ndarray | None,
-            "right_fit": np.ndarray | None,
-            "center_fit": np.ndarray | None,
-            "bev_vis": np.ndarray (BGR debug görüntüsü)
-        }
-        """
-        if frame_bgr is None or frame_bgr.size == 0:
-            return self._invalid_result()
-
-        img_h, img_w = frame_bgr.shape[:2]
-        self._ensure_ipm_matrices(img_h, img_w)
-
-        # 1. Kuşbakışı (Bird's-Eye-View) Perspektif Dönüşümü
-        bev_bgr = cv2.warpPerspective(
-            frame_bgr, self.M, (self.bev_w, self.bev_h), flags=cv2.INTER_LINEAR
-        )
-
-        # 2. Satır Bazlı Top-Hat / Yerel Arka Plan Çıkarma + Zebra/Dur Çizgisi Bastırma
-        binary = self._suppress_horizontal_crossings(self._compute_hls_sobel_mask(bev_bgr))
-        bev_vis = cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)
-
-        # 3. Alt Yarı Histogramı ve 9 Kayan Pencere (Sliding Window) Başlangıç Noktaları
-        histogram = np.sum(binary[self.bev_h // 2 :, :] > 0, axis=0)
-        midpoint = self.bev_w // 2
-        leftx_base = int(np.argmax(histogram[:midpoint]))
-        rightx_base = int(np.argmax(histogram[midpoint:])) + midpoint
-
-        left_peak = int(histogram[leftx_base])
-        right_peak = int(histogram[rightx_base])
-
-        window_height = self.bev_h // self.nwindows
-        nonzero = binary.nonzero()
-        nonzeroy = np.array(nonzero[0])
-        nonzerox = np.array(nonzero[1])
-
-        leftx_current = leftx_base
-        rightx_current = rightx_base
-
-        left_lane_inds = []
-        right_lane_inds = []
-
-        track_left = left_peak >= 8
-        track_right = right_peak >= 8
-
-        for window in range(self.nwindows):
-            win_y_low = self.bev_h - (window + 1) * window_height
-            win_y_high = self.bev_h - window * window_height
-
-            if track_left:
-                win_xleft_low = max(0, leftx_current - self.margin)
-                win_xleft_high = min(self.bev_w, leftx_current + self.margin)
-                cv2.rectangle(bev_vis, (win_xleft_low, win_y_low), (win_xleft_high, win_y_high), (0, 255, 0), 1)
-                good_left_inds = (
-                    (nonzeroy >= win_y_low)
-                    & (nonzeroy < win_y_high)
-                    & (nonzerox >= win_xleft_low)
-                    & (nonzerox < win_xleft_high)
-                ).nonzero()[0]
-                left_lane_inds.append(good_left_inds)
-                if len(good_left_inds) > self.minpix:
-                    leftx_current = int(np.mean(nonzerox[good_left_inds]))
-
-            if track_right:
-                win_xright_low = max(0, rightx_current - self.margin)
-                win_xright_high = min(self.bev_w, rightx_current + self.margin)
-                cv2.rectangle(bev_vis, (win_xright_low, win_y_low), (win_xright_high, win_y_high), (0, 200, 255), 1)
-                good_right_inds = (
-                    (nonzeroy >= win_y_low)
-                    & (nonzeroy < win_y_high)
-                    & (nonzerox >= win_xright_low)
-                    & (nonzerox < win_xright_high)
-                ).nonzero()[0]
-                right_lane_inds.append(good_right_inds)
-                if len(good_right_inds) > self.minpix:
-                    rightx_current = int(np.mean(nonzerox[good_right_inds]))
-
-        left_lane_inds = np.concatenate(left_lane_inds) if left_lane_inds else np.array([], dtype=np.int64)
-        right_lane_inds = np.concatenate(right_lane_inds) if right_lane_inds else np.array([], dtype=np.int64)
-
-        left_fit = None
-        right_fit = None
-
-        # 4. Sol ve Sağ Şeritlere 2. Derece Polinom (np.polyfit) Uydurma
-        if len(left_lane_inds) >= 35:
-            leftx = nonzerox[left_lane_inds]
-            lefty = nonzeroy[left_lane_inds]
-            if np.ptp(lefty) >= 20:
-                left_fit = np.polyfit(lefty, leftx, 2)
-                bev_vis[lefty, leftx] = [255, 90, 50]
-
-        if len(right_lane_inds) >= 35:
-            rightx = nonzerox[right_lane_inds]
-            righty = nonzeroy[right_lane_inds]
-            if np.ptp(righty) >= 20:
-                right_fit = np.polyfit(righty, rightx, 2)
-                bev_vis[righty, rightx] = [50, 90, 255]
-
-        # 5. Tek Çizgi Kurtarma (Eğri Normali Boyunca ±0.5*W*hypot(1, dx/dy) Merkeze Öteleme)
-        y_eval = float(self.bev_h * 0.75)
-
-        if left_fit is not None and right_fit is not None:
-            xl_eval = np.polyval(left_fit, y_eval)
-            xr_eval = np.polyval(right_fit, y_eval)
-            est_w = xr_eval - xl_eval
-            if 60.0 < est_w < 380.0:
-                self.lane_width_px = 0.85 * self.lane_width_px + 0.15 * float(est_w)
-                center_fit = 0.5 * (left_fit + right_fit)
-                mode = "BOTH_LINES"
-            else:
-                # İki polinom birbirine çok yakın veya kesişiyorsa daha güçlü olanı normal öteleme ile kullan
-                if len(left_lane_inds) >= len(right_lane_inds):
-                    center_fit = self._normal_offset_center_fit(left_fit, +1.0, self.lane_width_px, self.bev_h)
-                    mode = "SINGLE_LEFT_RECOVERY"
-                else:
-                    center_fit = self._normal_offset_center_fit(right_fit, -1.0, self.lane_width_px, self.bev_h)
-                    mode = "SINGLE_RIGHT_RECOVERY"
-        elif left_fit is not None:
-            # Sadece sol çizgi görünüyor -> eğri normali boyunca +W/2 sağa (merkeze) ötele
-            center_fit = self._normal_offset_center_fit(left_fit, +1.0, self.lane_width_px, self.bev_h)
-            mode = "SINGLE_LEFT_RECOVERY"
-        elif right_fit is not None:
-            # Sadece sağ çizgi görünüyor -> eğri normali boyunca -W/2 sola (merkeze) ötele
-            center_fit = self._normal_offset_center_fit(right_fit, -1.0, self.lane_width_px, self.bev_h)
-            mode = "SINGLE_RIGHT_RECOVERY"
-        else:
-            self.last_debug_bev = bev_vis
-            return self._invalid_result(bev_vis=bev_vis)
-
-        # Görselleştirme eğrilerini çiz
-        ploty = np.linspace(0, self.bev_h - 1, self.bev_h // 4, dtype=np.float32)
-        if left_fit is not None:
-            pts_l = np.stack([np.clip(np.polyval(left_fit, ploty), 0, self.bev_w - 1), ploty], axis=1).astype(np.int32)
-            cv2.polylines(bev_vis, [pts_l], False, (255, 200, 0), 2)
-        if right_fit is not None:
-            pts_r = np.stack([np.clip(np.polyval(right_fit, ploty), 0, self.bev_w - 1), ploty], axis=1).astype(np.int32)
-            cv2.polylines(bev_vis, [pts_r], False, (0, 200, 255), 2)
-
-        pts_c = np.stack([np.clip(np.polyval(center_fit, ploty), 0, self.bev_w - 1), ploty], axis=1).astype(np.int32)
-        cv2.polylines(bev_vis, [pts_c], False, (50, 255, 80), 2)
-
-        # 6. Sanal Orta Hattan Dinamik Lookahead + Hız-Normalize Stanley Direksiyon Hesabı
-        m_per_px = self.lane_width_m / max(90.0, self.lane_width_px)
-        dx_dy_near = 2.0 * float(center_fit[0]) * y_eval + float(center_fit[1])
-        kappa_px = abs(2.0 * float(center_fit[0])) / max(1.0, (1.0 + dx_dy_near * dx_dy_near) ** 1.5)
-        kappa_m = kappa_px / max(1e-4, m_per_px)
-        v_eff = max(1.0, abs(float(speed_mps)))
-        ld_m = float(np.clip(0.95 + 0.28 * abs(float(speed_mps)) - 0.32 * min(1.5, kappa_m), 0.70, 2.40))
-        y_look = float(np.clip(y_eval - (ld_m / max(1e-4, m_per_px)), self.bev_h * 0.16, self.bev_h * 0.55))
-
-        x_near = float(np.polyval(center_fit, y_eval))
-        x_far = float(np.polyval(center_fit, y_look))
-        car_center_x = self.bev_w / 2.0
-
-        # Sol pozitif (+), Sağ negatif (-)
-        lat_err_m = (car_center_x - x_near) * m_per_px
-        dx_px = x_near - x_far
-        dy_px = max(20.0, y_eval - y_look)
-        heading_err_rad = math.atan2(dx_px, dy_px)
-
-        stanley_lat = math.atan2(0.85 * lat_err_m, v_eff)
-        raw_steer = 0.65 * heading_err_rad + stanley_lat
-        steer_rad = float(np.clip(raw_steer, -max_steer_rad, max_steer_rad))
-        if self._bev_miss_count == 0 and self._has_bev_prev:
-            steer_rad = 0.55 * steer_rad + 0.45 * self._prev_bev_steer
-        self._has_bev_prev = True
-        self._bev_miss_count = 0
-        self._prev_bev_steer = steer_rad
-        self.last_debug_bev = bev_vis
-
-        return {
-            "valid": True,
-            "steer_rad": steer_rad,
-            "lat_err_m": round(float(lat_err_m), 3),
-            "heading_err_rad": round(float(heading_err_rad), 3),
-            "mode": mode,
-            "left_fit": left_fit,
-            "right_fit": right_fit,
-            "center_fit": center_fit,
-            "bev_vis": bev_vis,
-        }
-
-
 class SensorFusionAndController:
     """
     Kamera + 2B LiDAR Açısal Füzyon, Kuşbakışı BEV Beyaz Şerit Takipçisi ve
@@ -1262,15 +900,51 @@ class SensorFusionAndController:
         # Çalışma zamanı durum değişkenlerini sıfırla
         self.reset()
 
-        # Seri Port Bağlantısı
-        self.serial_port = serial_port
-        self.serial_conn = None
-        self.serial_connected = False
-        self.serial_error = ""
-        self._serial_write_errors = 0
-        self._last_serial_reconnect_ts = -10.0
-        self._serial_reconnect_cooldown_sec = 2.0
-        self._init_serial()
+        # Seri Port Bağlantısı (ESP32SerialBridge üzerinden geriye dönük uyumlu köprü)
+        self.serial_bridge = ESP32SerialBridge(
+            serial_port=serial_port,
+            time_provider=lambda: time,
+        )
+
+    @property
+    def serial_port(self):
+        return self.serial_bridge.serial_port
+
+    @serial_port.setter
+    def serial_port(self, value):
+        self.serial_bridge.serial_port = value
+
+    @property
+    def serial_conn(self):
+        return self.serial_bridge.serial_conn
+
+    @serial_conn.setter
+    def serial_conn(self, value):
+        self.serial_bridge.serial_conn = value
+
+    @property
+    def serial_connected(self):
+        return self.serial_bridge.serial_connected
+
+    @serial_connected.setter
+    def serial_connected(self, value):
+        self.serial_bridge.serial_connected = bool(value)
+
+    @property
+    def serial_error(self):
+        return self.serial_bridge.serial_error
+
+    @serial_error.setter
+    def serial_error(self, value):
+        self.serial_bridge.serial_error = value
+
+    @property
+    def seq_id(self):
+        return self.serial_bridge.seq_id
+
+    @seq_id.setter
+    def seq_id(self, value):
+        self.serial_bridge.seq_id = int(value)
 
     def reset(self):
         """Tüm semantik durum makinesi sayaçlarını, kilitleri, izleyiciyi, kurtarma ve park durumlarını sıfırlar."""
@@ -1289,6 +963,9 @@ class SensorFusionAndController:
         self.pedestrian_stop_active = False
         self.pedestrian_clear_timer = 0.0
         self.pedestrian_creep_timer = 0.0
+        self._ped_last_rel_xy = None
+        self._ped_track_ttl = 0.0
+        self._ped_avoid_bias = 0.0
 
         self.crosswalk_slow_timer = 0.0
         self.crosswalk_cap_timer = 0.0
@@ -1327,7 +1004,8 @@ class SensorFusionAndController:
         self._last_vehicle_heading = None
 
         self.active_sign_rule = f"NORMAL SURUS (THROTTLE_MAX={self.throttle_max:.2f})"
-        self.seq_id = 0
+        if hasattr(self, "serial_bridge"):
+            self.serial_bridge.seq_id = 0
 
     def _angles_for_scan(self, lidar_ranges) -> np.ndarray:
         """LiDAR tarama uzunluğu varsayılan ışın sayısından farklıysa dinamik açı dizisi üretir."""
@@ -1382,22 +1060,7 @@ class SensorFusionAndController:
             track_meta["safe_corner_speed"] = float(cl_info.get("safe_corner_speed", track_meta.get("safe_corner_speed", 4.5)))
 
     def _init_serial(self):
-        if self.serial_port and str(self.serial_port).lower() != "none":
-            try:
-                import serial
-                self.serial_conn = serial.Serial(
-                    self.serial_port, baudrate=115200, timeout=0.01, write_timeout=0.02
-                )
-                self.serial_connected = True
-                self.serial_error = ""
-                self._serial_write_errors = 0
-                print(f"[+] ESP32 Seri Port Bağlandı: {self.serial_port}")
-            except Exception as e:
-                print(f"[!] Seri port açılamadı ({self.serial_port}): {e}. Simülasyon modunda devam ediliyor.")
-                self.serial_conn = None
-                self.serial_connected = False
-                self.serial_error = str(e)
-                self._last_serial_reconnect_ts = time.monotonic()
+        self.serial_bridge.init_serial()
 
     def fuse_camera_lidar(self, detections, lidar_ranges, apply_tracking=True):
         """
@@ -1418,14 +1081,15 @@ class SensorFusionAndController:
             mask = (angles >= min(theta_min, theta_max) - 0.02) & \
                    (angles <= max(theta_min, theta_max) + 0.02) if len(angles) > 0 else np.array([], dtype=bool)
 
-            # Kalibreli sınıfa duyarlı perspektif mesafe tahmini (direk+panel tabelalar ~0.52m, ışıklar ~0.52m)
+            # Kalibreli sınıfa duyarlı perspektif mesafe tahmini (direk+panel tabelalar ~0.52m, yalnız panel ~0.27m)
             box_h = max(8.0, float(v2 - v1))
+            box_w = max(4.0, float(u2 - u1))
             if cls_id in (11, 14, 15, 16):
                 ref_h_m = 0.52
             elif cls_id == 3:
-                ref_h_m = 0.42
+                ref_h_m = 0.72
             elif 4 <= cls_id <= 10:
-                ref_h_m = 0.52
+                ref_h_m = 0.27 if (box_h / box_w) < 1.35 else 0.52
             elif cls_id == 0:
                 ref_h_m = 0.22
             elif cls_id == 1:
@@ -1441,7 +1105,10 @@ class SensorFusionAndController:
             if len(sub_ranges) > 0 and cls_id not in (12, 13):
                 valid = sub_ranges[sub_ranges < 11.5]
                 if len(valid) > 0:
-                    d_min_m = float(np.percentile(valid, 20))
+                    if cls_id >= 4:
+                        d_min_m = float(np.min(valid))
+                    else:
+                        d_min_m = float(np.percentile(valid, 20))
                 else:
                     d_min_m = float(np.min(sub_ranges))
 
@@ -1456,7 +1123,7 @@ class SensorFusionAndController:
                     d_min_m = vis_dist_m
                 elif cls_id >= 4 and vis_dist_m >= 2.2 and d_min_m < 0.62 * vis_dist_m:
                     d_min_m = vis_dist_m
-                elif cls_id == 3 and vis_dist_m >= 2.8 and d_min_m < 0.35 * vis_dist_m:
+                elif cls_id == 3 and vis_dist_m >= 2.5 and d_min_m < 0.55 * vis_dist_m:
                     d_min_m = vis_dist_m
                 elif box_h < 28.0 and vis_dist_m > 3.5 and d_min_m < 0.45 * vis_dist_m:
                     d_min_m = vis_dist_m
@@ -2325,6 +1992,18 @@ class SensorFusionAndController:
             self.pedestrian_clear_timer = max(0.0, self.pedestrian_clear_timer - dt)
         if self.pedestrian_creep_timer > 0.0:
             self.pedestrian_creep_timer = max(0.0, self.pedestrian_creep_timer - dt)
+        if self._ped_track_ttl > 0.0:
+            self._ped_track_ttl = max(0.0, self._ped_track_ttl - dt)
+            if self._ped_track_ttl <= 0.0 or self._ped_last_rel_xy is None:
+                self._ped_last_rel_xy = None
+                self._ped_avoid_bias = 0.0
+            else:
+                px, py = self._ped_last_rel_xy
+                px -= float(current_speed or 0.0) * dt
+                if yaw_delta_rad != 0.0:
+                    c_y, s_y = math.cos(-yaw_delta_rad), math.sin(-yaw_delta_rad)
+                    px, py = px * c_y - py * s_y, px * s_y + py * c_y
+                self._ped_last_rel_xy = (px, py)
 
         self.pedestrian_stop_active = False
         self.yellow_light_stop_active = False
@@ -2366,16 +2045,26 @@ class SensorFusionAndController:
                         self.active_sign_rule = f"SIGN_STOP ({dist:.2f}m < 1.8m) -> 3.0s DURUS"
                         print(f"[*] SIGN_STOP ALGILANDI ({dist:.2f}m)! Tam 3.0 sn duruş başlatıldı.")
 
-            # 2. pedestrian: 3.2m içinde hız <= 2.4 m/s, 2.4m & |lat| < 0.65m ise yol veriş (0.35s histeresis)
-            elif (cname == "pedestrian" or cid == 3):
+            # 2. pedestrian: 3.2m içinde hız <= 2.4 m/s, 2.4m & |lat| < 0.72m ise yol veriş (0.35s histeresis)
+            # Yakın/yan geçişte (< 1.95m, |lat| < 1.35m) pedestrian_creep_timer >= 0.85s ile hız <= 0.40 m/s
+            if (cname == "pedestrian" or cid == 3):
                 theta_rad = math.radians(theta_deg)
                 lat_offset = dist * math.sin(theta_rad)
                 long_dist = dist * math.cos(theta_rad)
                 if dist < 3.2:
                     self.crosswalk_cap_timer = max(self.crosswalk_cap_timer, 1.2)
+                if dist < 2.6:
+                    self._ped_last_rel_xy = (long_dist, lat_offset)
+                    self._ped_track_ttl = 5.0
+                    if abs(lat_offset) >= 0.35 and long_dist > 0.25:
+                        self._ped_avoid_bias = -math.copysign(0.22, lat_offset)
+                    else:
+                        self._ped_avoid_bias = 0.0
+                if dist < 1.95 and abs(lat_offset) < 1.35:
+                    self.pedestrian_creep_timer = max(self.pedestrian_creep_timer, 0.90)
 
                 ped_stop_dist = max(2.4, float(self.semantics.get("pedestrian_stop_distance_m", 2.2)))
-                if dist < ped_stop_dist and abs(lat_offset) < 0.65 and long_dist > 0.05:
+                if dist < ped_stop_dist and abs(lat_offset) < 0.72 and long_dist > 0.05:
                     saw_pedestrian_in_corridor = True
                     self.pedestrian_stop_active = True
                     self.pedestrian_clear_timer = 0.35
@@ -2383,8 +2072,6 @@ class SensorFusionAndController:
                 elif dist < 3.2:
                     saw_pedestrian_clear = True
                     self.crosswalk_slow_timer = max(self.crosswalk_slow_timer, 0.8)
-                    if strict_stop_hold and dist < 1.55 and abs(lat_offset) < 1.15:
-                        self.pedestrian_creep_timer = max(self.pedestrian_creep_timer, 0.55)
                     self.active_sign_rule = f"YAYA GECISI TEMKINLI ({dist:.2f}m, kenarda d_lat={lat_offset:+.2f}m)"
 
             elif (cname == "light_red" or cid == 14) and dist < self.semantics.get("red_light_stop_distance_m", 2.2) and abs(theta_deg) < 38.0:
@@ -2482,6 +2169,53 @@ class SensorFusionAndController:
         if not saw_pedestrian_in_corridor and self.pedestrian_clear_timer > 0.0:
             self.pedestrian_stop_active = True
             self.active_sign_rule = f"YAYA BEKLEME HISTERESISI ({self.pedestrian_clear_timer:.2f}s)"
+        if self.pedestrian_stop_active and self.pedestrian_creep_timer > 0.0:
+            self.pedestrian_creep_timer = min(0.95, self.pedestrian_creep_timer + dt)
+        if (not saw_pedestrian_in_corridor) and (self._ped_last_rel_xy is not None) and (self._ped_track_ttl > 0.0):
+            px, py = self._ped_last_rel_xy
+            r_pred = math.hypot(px, py)
+            if px < -1.25 or r_pred > 2.4:
+                self._ped_last_rel_xy = None
+                self._ped_track_ttl = 0.0
+                self._ped_avoid_bias = 0.0
+            else:
+                lidar_matched = False
+                if lidar_ranges is not None and len(lidar_ranges) > 0:
+                    angles_p = self._angles_for_scan(lidar_ranges)
+                    pred_ang = math.atan2(py, px)
+                    ang_win = math.radians(24.0)
+                    ang_mask = (angles_p >= pred_ang - ang_win) & (angles_p <= pred_ang + ang_win)
+                    if np.any(ang_mask):
+                        sub_r = np.asarray(lidar_ranges, dtype=np.float32)[ang_mask]
+                        sub_a = angles_p[ang_mask]
+                        match = np.abs(sub_r - r_pred) <= 0.45
+                        if np.any(match):
+                            sub_r_m = sub_r[match]
+                            sub_a_m = sub_a[match]
+                            idx_best = int(np.argmin(sub_r_m))
+                            r_hit = float(sub_r_m[idx_best])
+                            a_hit = float(sub_a_m[idx_best])
+                            px = r_hit * math.cos(a_hit)
+                            py = r_hit * math.sin(a_hit)
+                            self._ped_last_rel_xy = (px, py)
+                            r_pred = r_hit
+                            lidar_matched = True
+                            if abs(py) >= 0.35 and px > -0.35:
+                                self._ped_avoid_bias = -math.copysign(0.22, py)
+                            elif px <= -0.35:
+                                self._ped_avoid_bias = 0.0
+                if lidar_matched:
+                    if px > 0.02 and abs(py) < 0.72 and r_pred < 1.45:
+                        saw_pedestrian_in_corridor = True
+                        self.pedestrian_stop_active = True
+                        self.pedestrian_clear_timer = 0.35
+                        self.active_sign_rule = f"YAYA LIDAR KORIDOR ({r_pred:.2f}m, d_lat={py:+.2f}m)"
+                    elif abs(py) >= 0.72 and r_pred < 2.4:
+                        self.pedestrian_clear_timer = 0.0
+                        self.pedestrian_stop_active = False
+                        self.active_sign_rule = f"YAYA LIDAR KENAR ({r_pred:.2f}m, d_lat={py:+.2f}m)"
+                if r_pred <= 1.30 and abs(py) <= 1.25:
+                    self.pedestrian_creep_timer = max(self.pedestrian_creep_timer, 0.35)
 
         # sign_stop 3.0 saniye sayaç yönetimi
         if self.is_stopped_for_sign:
@@ -2884,8 +2618,8 @@ class SensorFusionAndController:
                         camera_frame_bgr, max_steer_rad=vehicle.max_steer
                     )
                 if bev_info["valid"]:
-                    f_clr_mask = (angles >= -math.radians(32.0)) & (angles <= math.radians(32.0))
-                    min_front_any = float(np.percentile(lidar_arr[f_clr_mask], 10)) if np.any(f_clr_mask) else 5.0
+                    f_clr_mask = (angles >= -math.radians(24.0)) & (angles <= math.radians(24.0))
+                    min_front_any = float(np.percentile(lidar_arr[f_clr_mask], 3)) if np.any(f_clr_mask) else 5.0
                     side_clr = min(track_meta.get("d_left_m", 1.2), track_meta.get("d_right_m", 1.2))
                     bev_wall_scale = float(np.clip((side_clr - 0.35) / 0.40, 0.0, 1.0))
                     single_line_unsafe = (
@@ -2893,7 +2627,11 @@ class SensorFusionAndController:
                         and (min_front_any < 2.4 or (bev_info["steer_rad"] * raw_steer < 0.0))
                     )
                     is_two_lane_track = bool(track_eff is not None and getattr(track_eff, "is_two_lane", False))
-                    if single_line_unsafe or (is_two_lane_track and track_meta.get("two_lane_has_blocker", False)):
+                    if (
+                        single_line_unsafe
+                        or (self.pedestrian_creep_timer > 0.0 and self._ped_avoid_bias != 0.0)
+                        or (is_two_lane_track and track_meta.get("two_lane_has_blocker", False))
+                    ):
                         bev_weight = 0.0
                     else:
                         bev_weight = 0.58 * float(np.clip((min_front_any - 1.05) / 1.55, 0.0, 1.0)) * bev_wall_scale
@@ -2907,6 +2645,11 @@ class SensorFusionAndController:
                                 vehicle.max_steer,
                             )
                         )
+            if self.pedestrian_creep_timer > 0.0 and not self.pedestrian_stop_active and self._ped_avoid_bias != 0.0:
+                side_clr = track_meta.get("d_left_m", 1.2) if self._ped_avoid_bias > 0.0 else track_meta.get("d_right_m", 1.2)
+                if side_clr > 0.58:
+                    bias_scale = float(np.clip((side_clr - 0.58) / 0.28, 0.0, 1.0))
+                    raw_steer = float(np.clip(raw_steer + bias_scale * self._ped_avoid_bias, -vehicle.max_steer, vehicle.max_steer))
 
             # Tek aşamalı slew/EMA filtreleme + canlı yanal kayma (slip) telafisi
             base_steer = self._filter_and_slew_steer(
@@ -2997,7 +2740,10 @@ class SensorFusionAndController:
 
             # Acil frenleme: Hıza uyumlu durma mesafesi ve yönelinen koridor açıklığı tabanlı TTC
             emergency_brake = False
+            close_brake_thresh = 0.36 if white_line_mode else (0.24 if self.wall_recovery_cooldown_sec > 0.0 else 0.30)
             if hazard_emergency_stop:
+                emergency_brake = True
+            elif min_corridor_dist < close_brake_thresh and (white_line_mode or vehicle.speed > 0.35):
                 emergency_brake = True
             elif ttc < self.ttc_threshold and vehicle.speed > 0.5:
                 if min_corridor_dist < stop_gate or (
@@ -3026,9 +2772,19 @@ class SensorFusionAndController:
             ):
                 p_min = float(self.semantics.get("priority_min_speed_mps", 4.2)) * min(1.30, self.throttle_max / 0.50)
                 p_curve_floor = p_min * math.exp(-1.55 * abs(t_steer))
-                p_safe_cap = math.sqrt(2.0 * 2.5 * max(0.14, min_corridor_dist - 0.45))
+                p_front_mask = (angles >= -math.radians(24.0)) & (angles <= math.radians(24.0))
+                p_front_24 = float(np.percentile(lidar_arr[p_front_mask], 5)) if np.any(p_front_mask) else 6.0
+                p_clear_dist = min(min_corridor_dist, d_curve_open, p_front_24)
+                p_safe_cap = math.sqrt(2.0 * 2.5 * max(0.14, p_clear_dist - 0.50))
+                curve_brake_cap = self._compute_adaptive_curve_brake_speed(
+                    d_curve_open, track_meta.get("passable_width_m", 1.8)
+                )
+                if curve_brake_cap is not None:
+                    p_safe_cap = min(p_safe_cap, curve_brake_cap)
                 if track_eff is not None and track_meta.get("is_approaching_curve", False):
                     p_safe_cap = min(p_safe_cap, float(track_meta.get("safe_corner_speed", 4.5)) * 0.82)
+                if min_b_dist < 1.35 or overtake_active:
+                    p_safe_cap = min(p_safe_cap, t_speed)
                 t_speed = max(t_speed, min(p_curve_floor, p_safe_cap))
 
             if self.wall_recovery_cooldown_sec > 0.0:
@@ -3040,8 +2796,8 @@ class SensorFusionAndController:
                 self.wall_recovery_yaw_accum = 0.0
                 left_fwd_mask = (angles >= math.radians(15.0)) & (angles <= math.radians(75.0))
                 right_fwd_mask = (angles >= -math.radians(75.0)) & (angles <= -math.radians(15.0))
-                l_open = float(np.mean(lidar_arr[left_fwd_mask])) if np.any(left_fwd_mask) else 1.0
-                r_open = float(np.mean(lidar_arr[right_fwd_mask])) if np.any(right_fwd_mask) else 1.0
+                l_open = float(np.percentile(lidar_arr[left_fwd_mask], 25)) if np.any(left_fwd_mask) else 1.0
+                r_open = float(np.percentile(lidar_arr[right_fwd_mask], 25)) if np.any(right_fwd_mask) else 1.0
                 # Geri giderken önü daha açık olan tarafa dönmek için ters direksiyon işareti
                 self.wall_recovery_steer_sign = -1.0 if l_open >= r_open else 1.0
                 vehicle.emergency_brake = False
@@ -3193,98 +2949,22 @@ class SensorFusionAndController:
 
     def send_safe_stop(self):
         """ESP32'ye sıfır hız + acil fren (AA 55 başlıklı) güvenli duruş paketi gönderir."""
-        return self._build_esp32_packet(
-            is_autonomous=False,
-            has_obstacle=False,
-            emergency_brake=True,
-            target_speed=0.0,
-            steer=0.0,
-            min_dist_m=0.0,
-            obs_angle_deg=0.0,
-            sector_mask=0,
-        )
+        return self.serial_bridge.send_safe_stop()
 
     def close(self):
         """Kapanışta güvenli duruş paketi gönderir ve seri portu temiz biçimde kapatır."""
-        if self.serial_conn is not None:
-            try:
-                self.send_safe_stop()
-            except Exception:
-                pass
-            if self.serial_conn is not None:
-                try:
-                    self.serial_conn.close()
-                except Exception:
-                    pass
-                self.serial_conn = None
-        self.serial_connected = False
+        self.serial_bridge.close()
 
     def _build_esp32_packet(self, is_autonomous, has_obstacle, emergency_brake,
                             target_speed, steer, min_dist_m, obs_angle_deg, sector_mask):
-        """
-        C-Struct Biçiminde 16-Baytlık Binary Paket Üretir:
-        <BBBhhHhHB (telde ilk iki bayt 0xAA 0x55 senkron başlığı) + <H (CRC16)
-        """
-        header_hi = 0xAA
-        header_lo = 0x55
-        mode_flags = 0
-        if is_autonomous:
-            mode_flags |= (1 << 0)
-        if has_obstacle:
-            mode_flags |= (1 << 1)
-        if emergency_brake:
-            mode_flags |= (1 << 2)
-        if steer > math.radians(8.0):
-            mode_flags |= (1 << 3)
-        elif steer < -math.radians(8.0):
-            mode_flags |= (1 << 4)
-
-        target_speed_mms = int(max(-32768, min(32767, target_speed * 1000)))
-        steering_mrad = int(max(-32768, min(32767, steer * 1000)))
-        min_obstacle_dist_mm = int(max(0, min(65535, min_dist_m * 1000)))
-        obstacle_angle_decideg = int(max(-32768, min(32767, obs_angle_deg * 10.0)))
-
-        self.seq_id = (self.seq_id + 1) & 0xFF
-
-        payload = struct.pack(
-            "<BBBhhHhHB",
-            header_hi,
-            header_lo,
-            mode_flags,
-            target_speed_mms,
-            steering_mrad,
-            min_obstacle_dist_mm,
-            obstacle_angle_decideg,
-            sector_mask,
-            self.seq_id,
+        """ESP32SerialBridge üzerinden 16-baytlık AA 55 UART paketini üretir ve gönderir."""
+        return self.serial_bridge.build_packet(
+            is_autonomous=is_autonomous,
+            has_obstacle=has_obstacle,
+            emergency_brake=emergency_brake,
+            target_speed=target_speed,
+            steer=steer,
+            min_dist_m=min_dist_m,
+            obs_angle_deg=obs_angle_deg,
+            sector_mask=sector_mask,
         )
-
-        crc = calculate_crc16_ccitt(payload)
-        packet = payload + struct.pack("<H", crc)
-
-        if self.serial_conn is None and self.serial_port and str(self.serial_port).lower() != "none":
-            now = time.monotonic()
-            if (now - self._last_serial_reconnect_ts) >= self._serial_reconnect_cooldown_sec:
-                self._last_serial_reconnect_ts = now
-                self._init_serial()
-
-        if self.serial_conn is not None:
-            try:
-                self.serial_conn.write(packet)
-                self._serial_write_errors = 0
-                self.serial_connected = True
-                self.serial_error = ""
-            except Exception as e:
-                self._serial_write_errors += 1
-                self.serial_error = str(e)
-                if self._serial_write_errors >= 3:
-                    try:
-                        self.serial_conn.close()
-                    except Exception:
-                        pass
-                    self.serial_conn = None
-                    self.serial_connected = False
-                    self._last_serial_reconnect_ts = time.monotonic()
-
-        hex_str = " ".join(f"{b:02X}" for b in packet)
-        return packet, hex_str
