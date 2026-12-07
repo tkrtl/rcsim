@@ -21,7 +21,69 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
-from config import get_preferred_onnx_providers
+from config import resolve_path
+
+
+def get_preferred_onnx_providers(
+    ort_module: Any,
+    enable_trt: bool = False,
+    trt_cache_dir: Optional[str] = None,
+) -> List[Any]:
+    """
+    Kullanılabilir en hızlı ONNX Runtime execution provider sırasını döndürür.
+    `enable_trt=True` (veya `RC_SIM_ENABLE_TRT=1`) ve `TensorrtExecutionProvider`
+    mevcutsa FP16 + motor önbelleğini (`.trt_cache`) yapılandırır.
+    """
+    if ort_module is None:
+        return ["CPUExecutionProvider"]
+    try:
+        avail = list(ort_module.get_available_providers())
+    except Exception:
+        return ["CPUExecutionProvider"]
+
+    use_trt = bool(enable_trt) or os.environ.get("RC_SIM_ENABLE_TRT", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+    providers: List[Any] = []
+    if use_trt and "TensorrtExecutionProvider" in avail:
+        if trt_cache_dir:
+            cache_path = resolve_path(str(trt_cache_dir))
+        else:
+            cache_path = str(Path(__file__).resolve().parent / ".trt_cache")
+        try:
+            os.makedirs(cache_path, exist_ok=True)
+        except OSError:
+            pass
+        providers.append(
+            (
+                "TensorrtExecutionProvider",
+                {
+                    "trt_fp16_enable": True,
+                    "trt_engine_cache_enable": True,
+                    "trt_engine_cache_path": cache_path,
+                },
+            )
+        )
+
+    if "CUDAExecutionProvider" in avail:
+        providers.append(
+            (
+                "CUDAExecutionProvider",
+                {
+                    "cudnn_conv_algo_search": "HEURISTIC",
+                    "do_copy_in_default_stream": "1",
+                },
+            )
+        )
+    if "DmlExecutionProvider" in avail:
+        providers.append("DmlExecutionProvider")
+    if "CPUExecutionProvider" in avail or not providers:
+        providers.append("CPUExecutionProvider")
+    return providers
 
 # Windows AddDllDirectory tanıtıcıları GC tarafından toplanırsa DLL arama yolu
 # kaldırıldığı için modül düzeyinde tutulur.
@@ -1411,6 +1473,155 @@ class _IOBindingSessionAdapter:
             return [self._out_ov.numpy().copy()]
 
 
+def _provider_name(entry: Any) -> str:
+    return entry[0] if isinstance(entry, tuple) else str(entry)
+
+
+def _create_onnx_session_with_fallback(
+    ort_mod: Any,
+    onnx_path: str,
+    enable_cuda_graph: bool = True,
+    enable_trt: bool = False,
+    trt_cache_dir: Optional[str] = None,
+    sess_options: Optional[Any] = None,
+    build_bundle_fn: Optional[Any] = None,
+) -> Tuple[Any, Dict[str, Any]]:
+    """
+    TensorRT FP16 (+ motor önbelleği) -> CUDA Graph -> Standart CUDA -> CPU sırasıyla
+    ONNX Runtime oturumu kurar. `nvinfer*.dll` eksikliğinde ORT'nin sessizce CPU'ya
+    düşmesini yakalayıp CUDAExecutionProvider (+ CUDA Graph)'a güvenli geri dönüş yapar.
+    """
+    base_providers = get_preferred_onnx_providers(
+        ort_mod, enable_trt=enable_trt, trt_cache_dir=trt_cache_dir
+    )
+    try:
+        avail = set(ort_mod.get_available_providers())
+    except Exception:
+        avail = set()
+    has_cuda = "CUDAExecutionProvider" in avail
+    trt_requested = any(_provider_name(p) == "TensorrtExecutionProvider" for p in base_providers)
+
+    attempts: List[Tuple[List[Any], str, bool]] = []
+    if trt_requested:
+        attempts.append((base_providers, "trt", False))
+    if enable_cuda_graph and has_cuda:
+        cg_providers: List[Any] = [
+            (
+                "CUDAExecutionProvider",
+                {
+                    "cudnn_conv_algo_search": "HEURISTIC",
+                    "do_copy_in_default_stream": "1",
+                    "enable_cuda_graph": "1",
+                },
+            ),
+            "CPUExecutionProvider",
+        ]
+        attempts.append((cg_providers, "cuda_graph", True))
+    if has_cuda:
+        non_trt_providers = [
+            p for p in base_providers if _provider_name(p) != "TensorrtExecutionProvider"
+        ]
+        if non_trt_providers:
+            attempts.append((non_trt_providers, "cuda", False))
+    elif not trt_requested and base_providers != ["CPUExecutionProvider"]:
+        attempts.append((base_providers, "other", False))
+    attempts.append((["CPUExecutionProvider"], "cpu", False))
+
+    fallback_reasons: List[str] = []
+    last_exc: Optional[Exception] = None
+
+    for providers, kind, is_cg in attempts:
+        try:
+            opts = sess_options
+            if opts is None:
+                opts = ort_mod.SessionOptions()
+                opts.graph_optimization_level = ort_mod.GraphOptimizationLevel.ORT_ENABLE_ALL
+                opts.intra_op_num_threads = max(1, min(4, (os.cpu_count() or 4) // 2))
+
+            sess = ort_mod.InferenceSession(onnx_path, sess_options=opts, providers=providers)
+            active_provs = list(sess.get_providers()) if hasattr(sess, "get_providers") else []
+            primary = active_provs[0] if active_provs else "CPUExecutionProvider"
+
+            if kind == "trt" and "TensorrtExecutionProvider" not in active_provs:
+                msg = (
+                    f"TensorrtExecutionProvider failed to initialize "
+                    f"(ORT fell back to {active_provs}); falling back to CUDAExecutionProvider"
+                )
+                fallback_reasons.append(msg)
+                continue
+            if is_cg and "CUDAExecutionProvider" not in active_provs:
+                msg = f"CUDAExecutionProvider not active for CUDA graph (active={active_provs})"
+                fallback_reasons.append(msg)
+                continue
+            if kind == "cuda" and "CUDAExecutionProvider" not in active_provs:
+                msg = f"CUDAExecutionProvider not active (active={active_provs})"
+                fallback_reasons.append(msg)
+                continue
+
+            fallback_reason = "; ".join(fallback_reasons) if fallback_reasons else None
+            meta: Dict[str, Any] = {
+                "provider": primary,
+                "providers": active_provs,
+                "cuda_graph": bool(is_cg),
+                "trt_attempted": bool(trt_requested),
+                "fallback_reason": fallback_reason,
+            }
+
+            if build_bundle_fn is not None:
+                bundle = build_bundle_fn(sess, meta, is_cg)
+                return bundle, meta
+            return sess, meta
+        except Exception as exc:
+            last_exc = exc
+            fallback_reasons.append(f"{kind} failed: {type(exc).__name__}: {exc}")
+            continue
+
+    raise RuntimeError(f"ONNX oturumu başlatılamadı ({onnx_path}): {last_exc}")
+
+
+def load_onnx_session_with_cuda(
+    onnx_path: str,
+    enable_cuda_graph: bool = True,
+    enable_trt: bool = False,
+    trt_cache_dir: Optional[str] = None,
+    sess_options: Optional[Any] = None,
+    ort_module: Optional[Any] = None,
+    return_metadata: bool = False,
+) -> Any:
+    """
+    ONNX Runtime oturumunu TRT (isteğe bağlı) -> CUDA Graph -> CUDA -> CPU geri dönüş
+    zinciriyle yükler. Varsayılan olarak `InferenceSession` döndürür (`provider_info` ekli);
+    `return_metadata=True` ise `(session, metadata)` döndürür.
+    """
+    preload_nvidia_cuda_libs()
+    ort_mod = ort_module
+    if ort_mod is None:
+        import onnxruntime as ort
+
+        ort_mod = ort
+    if hasattr(ort_mod, "preload_dlls"):
+        try:
+            ort_mod.preload_dlls()
+        except Exception:
+            pass
+
+    sess, meta = _create_onnx_session_with_fallback(
+        ort_mod=ort_mod,
+        onnx_path=str(onnx_path),
+        enable_cuda_graph=enable_cuda_graph,
+        enable_trt=enable_trt,
+        trt_cache_dir=trt_cache_dir,
+        sess_options=sess_options,
+    )
+    try:
+        sess.provider_info = meta
+    except Exception:
+        pass
+    if return_metadata:
+        return sess, meta
+    return sess
+
+
 class ONNXCascadeRunner:
     """
     Ön-tahsisli letterbox tamponu, `cv2.dnn.blobFromImage`, kalıcı GPU `OrtValue` +
@@ -1460,6 +1671,8 @@ class ONNXCascadeRunner:
         self.active_provider: str = "CPUExecutionProvider"
         self.cuda_graph_active: bool = False
         self.cls_cuda_graph_active: bool = False
+        self.fallback_reason: Optional[str] = None
+        self.cls_fallback_reason: Optional[str] = None
         self.has_stage2_cls: bool = False
         self.last_infer_ms: float = 0.0
         self.last_cls_ms: float = 0.0
@@ -1500,82 +1713,31 @@ class ONNXCascadeRunner:
         Tek bir ONNX modeli için Session + opsiyonel persistent GPU OrtValue + IOBinding kurar.
         `enable_cuda_graph='1'` etkinken ısınma dahil asla düz `session.run()` çağırmaz.
         """
-        base_providers = get_preferred_onnx_providers(
-            ort_mod, enable_trt=allow_trt, trt_cache_dir=self.trt_cache_dir
-        )
-        avail = set(ort_mod.get_available_providers())
-        has_cuda = "CUDAExecutionProvider" in avail
+        sess_opts = self._build_session_options(ort_mod)
 
-        attempts: List[Tuple[list, bool]] = []
-        if allow_cuda_graph and has_cuda and not allow_trt:
-            cg_providers = [
-                (
-                    "CUDAExecutionProvider",
-                    {
-                        "cudnn_conv_algo_search": "HEURISTIC",
-                        "do_copy_in_default_stream": "1",
-                        "enable_cuda_graph": "1",
-                    },
-                ),
-                "CPUExecutionProvider",
-            ]
-            attempts.append((cg_providers, True))
-        attempts.append((base_providers, False))
-        if base_providers != ["CPUExecutionProvider"]:
-            attempts.append((["CPUExecutionProvider"], False))
+        def _build_bundle(sess: Any, meta: Dict[str, Any], is_cg: bool) -> Dict[str, Any]:
+            inp_meta = sess.get_inputs()[0]
+            out_meta = sess.get_outputs()[0]
+            inp_name = inp_meta.name
+            out_name = out_meta.name
+            in_shape = self._static_shape(inp_meta.shape, default_in_shape)
+            out_shape = self._static_shape(out_meta.shape, default_out_shape)
+            primary = meta["provider"]
 
-        last_exc: Optional[Exception] = None
-        for providers, is_cg in attempts:
-            try:
-                sess_opts = self._build_session_options(ort_mod)
-                sess = ort_mod.InferenceSession(onnx_path, sess_options=sess_opts, providers=providers)
-                inp_meta = sess.get_inputs()[0]
-                out_meta = sess.get_outputs()[0]
-                inp_name = inp_meta.name
-                out_name = out_meta.name
-                in_shape = self._static_shape(inp_meta.shape, default_in_shape)
-                out_shape = self._static_shape(out_meta.shape, default_out_shape)
-
-                active_provs = sess.get_providers()
-                primary = active_provs[0] if active_provs else "CPUExecutionProvider"
-                if is_cg and "CUDA" not in primary:
-                    raise RuntimeError("CUDAExecutionProvider not active for CUDA graph")
-
-                use_cuda_iob = "CUDA" in primary
-                if use_cuda_iob:
-                    inp_ov = ort_mod.OrtValue.ortvalue_from_shape_and_type(
-                        list(in_shape), np.float32, "cuda", 0
-                    )
-                    out_ov = ort_mod.OrtValue.ortvalue_from_shape_and_type(
-                        list(out_shape), np.float32, "cuda", 0
-                    )
-                    iob = sess.io_binding()
-                    iob.bind_ortvalue_input(inp_name, inp_ov)
-                    iob.bind_ortvalue_output(out_name, out_ov)
-                    inp_ov.update_inplace(np.zeros(in_shape, dtype=np.float32))
-                    sess.run_with_iobinding(iob)
-                    sess.run_with_iobinding(iob)
-                    return {
-                        "session": sess,
-                        "input_name": inp_name,
-                        "output_name": out_name,
-                        "in_shape": in_shape,
-                        "out_shape": out_shape,
-                        "primary_provider": primary,
-                        "use_iobinding": True,
-                        "cuda_graph": is_cg,
-                        "inp_ov": inp_ov,
-                        "out_ov": out_ov,
-                        "iobinding": iob,
-                        "lock": threading.Lock(),
-                    }
-
-                if is_cg:
-                    # Güvenlik kilidi: enable_cuda_graph='1' oturumunda düz session.run() asla çağrılmaz
-                    raise RuntimeError("CUDA graph requires CUDA IOBinding")
-
-                dummy = np.zeros(in_shape, dtype=np.float32)
-                sess.run([out_name], {inp_name: dummy})
+            use_cuda_iob = "CUDA" in primary
+            if use_cuda_iob:
+                inp_ov = ort_mod.OrtValue.ortvalue_from_shape_and_type(
+                    list(in_shape), np.float32, "cuda", 0
+                )
+                out_ov = ort_mod.OrtValue.ortvalue_from_shape_and_type(
+                    list(out_shape), np.float32, "cuda", 0
+                )
+                iob = sess.io_binding()
+                iob.bind_ortvalue_input(inp_name, inp_ov)
+                iob.bind_ortvalue_output(out_name, out_ov)
+                inp_ov.update_inplace(np.zeros(in_shape, dtype=np.float32))
+                sess.run_with_iobinding(iob)
+                sess.run_with_iobinding(iob)
                 return {
                     "session": sess,
                     "input_name": inp_name,
@@ -1583,18 +1745,47 @@ class ONNXCascadeRunner:
                     "in_shape": in_shape,
                     "out_shape": out_shape,
                     "primary_provider": primary,
-                    "use_iobinding": False,
-                    "cuda_graph": False,
-                    "inp_ov": None,
-                    "out_ov": None,
-                    "iobinding": None,
+                    "use_iobinding": True,
+                    "cuda_graph": is_cg,
+                    "fallback_reason": meta.get("fallback_reason"),
+                    "inp_ov": inp_ov,
+                    "out_ov": out_ov,
+                    "iobinding": iob,
                     "lock": threading.Lock(),
                 }
-            except Exception as exc:
-                last_exc = exc
-                continue
 
-        raise RuntimeError(f"ONNX oturumu başlatılamadı ({onnx_path}): {last_exc}")
+            if is_cg:
+                # Güvenlik kilidi: enable_cuda_graph='1' oturumunda düz session.run() asla çağrılmaz
+                raise RuntimeError("CUDA graph requires CUDA IOBinding")
+
+            dummy = np.zeros(in_shape, dtype=np.float32)
+            sess.run([out_name], {inp_name: dummy})
+            return {
+                "session": sess,
+                "input_name": inp_name,
+                "output_name": out_name,
+                "in_shape": in_shape,
+                "out_shape": out_shape,
+                "primary_provider": primary,
+                "use_iobinding": False,
+                "cuda_graph": False,
+                "fallback_reason": meta.get("fallback_reason"),
+                "inp_ov": None,
+                "out_ov": None,
+                "iobinding": None,
+                "lock": threading.Lock(),
+            }
+
+        bundle, _meta = _create_onnx_session_with_fallback(
+            ort_mod=ort_mod,
+            onnx_path=onnx_path,
+            enable_cuda_graph=allow_cuda_graph,
+            enable_trt=allow_trt,
+            trt_cache_dir=self.trt_cache_dir,
+            sess_options=sess_opts,
+            build_bundle_fn=_build_bundle,
+        )
+        return bundle
 
     def _provider_cache_key(self, ort_mod: Any) -> str:
         provs = get_preferred_onnx_providers(
@@ -1668,6 +1859,7 @@ class ONNXCascadeRunner:
         self.input_hw = (int(det_bundle["in_shape"][2]), int(det_bundle["in_shape"][3]))
         self.active_provider = det_bundle["primary_provider"]
         self.cuda_graph_active = bool(det_bundle["cuda_graph"])
+        self.fallback_reason = det_bundle.get("fallback_reason")
 
         meta_map = self.onnx_session.get_modelmeta().custom_metadata_map or {}
         if "names" in meta_map:
@@ -1680,6 +1872,7 @@ class ONNXCascadeRunner:
             self.cls_output_name = cls_bundle["output_name"]
             self.cls_input_hw = (int(cls_bundle["in_shape"][2]), int(cls_bundle["in_shape"][3]))
             self.cls_cuda_graph_active = bool(cls_bundle["cuda_graph"])
+            self.cls_fallback_reason = cls_bundle.get("fallback_reason")
             self.has_stage2_cls = True
             c_meta = self.cls_onnx_session.get_modelmeta().custom_metadata_map or {}
             if "names" in c_meta:
@@ -1846,3 +2039,196 @@ class ONNXCascadeRunner:
                 self.last_cls_ms = cls_ms
             results.append([x1, y1, x2, y2, det_conf, det_cls])
         return results
+
+
+def benchmark_onnx_providers(
+    model_path: str,
+    cls_model_path: Optional[str] = None,
+    include_trt: bool = True,
+    iters: int = 20,
+    warmup: int = 5,
+) -> Dict[str, Any]:
+    """
+    ONNX Runtime sağlayıcılarını (CUDA Graph + IOBinding, Standart CUDA ve isteğe bağlı
+    TensorRT FP16) karşılaştırır; JSON serileştirilebilir yapılandırılmış metrikler döndürür.
+    """
+    preload_nvidia_cuda_libs()
+    try:
+        import onnxruntime as ort
+
+        avail_providers = list(ort.get_available_providers())
+    except Exception as exc:
+        return {
+            "model_path": str(model_path),
+            "cls_model_path": str(cls_model_path) if cls_model_path else None,
+            "iters": int(iters),
+            "available_providers": [],
+            "trt_available_in_ort": False,
+            "trt_active": False,
+            "results": [],
+            "fallback_reason": f"onnxruntime unavailable: {type(exc).__name__}: {exc}",
+        }
+
+    if not model_path or not os.path.isfile(model_path):
+        return {
+            "model_path": str(model_path),
+            "cls_model_path": str(cls_model_path) if cls_model_path else None,
+            "iters": int(iters),
+            "available_providers": avail_providers,
+            "trt_available_in_ort": "TensorrtExecutionProvider" in avail_providers,
+            "trt_active": False,
+            "results": [],
+            "fallback_reason": f"Model not found: {model_path}",
+        }
+
+    n_iters = max(1, int(iters))
+    n_warmup = max(1, int(warmup))
+    frame = np.full((640, 640, 3), 90, dtype=np.uint8)
+    frame[180:300, 270:370] = (30, 30, 220)
+
+    configs: List[Tuple[str, str, Dict[str, Any]]] = [
+        (
+            "cuda_graph_iobinding",
+            "CUDAExecutionProvider",
+            {"enable_cuda_graph": True, "enable_trt": False},
+        ),
+        (
+            "cuda_standard_iobinding",
+            "CUDAExecutionProvider",
+            {"enable_cuda_graph": False, "enable_trt": False},
+        ),
+    ]
+    if include_trt:
+        configs.append(
+            (
+                "tensorrt_fp16",
+                "TensorrtExecutionProvider",
+                {"enable_cuda_graph": True, "enable_trt": True},
+            )
+        )
+
+    results: List[Dict[str, Any]] = []
+    for label, requested_provider, opts in configs:
+        try:
+            runner = ONNXCascadeRunner(
+                model_path=model_path,
+                cls_model_path=cls_model_path,
+                use_session_cache=False,
+                **opts,
+            )
+            if runner.onnx_session is None:
+                results.append(
+                    {
+                        "label": label,
+                        "requested_provider": requested_provider,
+                        "provider": None,
+                        "cuda_graph": False,
+                        "trt_active": False,
+                        "mean_ms": None,
+                        "fallback_reason": "ONNX session failed to initialize",
+                    }
+                )
+                continue
+
+            for _ in range(n_warmup):
+                runner.run_stage1(frame)
+
+            latencies_ms: List[float] = []
+            for _ in range(n_iters):
+                t0 = time.perf_counter()
+                runner.run_stage1(frame)
+                latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+
+            arr = np.asarray(latencies_ms, dtype=np.float64)
+            mean_ms = float(np.mean(arr))
+
+            cls_mean_ms: Optional[float] = None
+            if runner.has_stage2_cls:
+                cls_sess = (
+                    runner._cls_adapter
+                    if runner._cls_adapter is not None
+                    else runner.cls_onnx_session
+                )
+                if cls_sess is not None:
+                    for _ in range(n_warmup):
+                        resolve_stage2_classification(
+                            frame_bgr=frame,
+                            x1=270,
+                            y1=180,
+                            x2=370,
+                            y2=300,
+                            stage1_cls_id=4,
+                            stage1_conf=0.80,
+                            cls_onnx_session=cls_sess,
+                            cls_pt_model=None,
+                            cls_input_name=runner.cls_input_name,
+                            cls_output_name=runner.cls_output_name,
+                            cls_input_hw=runner.cls_input_hw,
+                            stage2_names=runner.stage2_names,
+                            target_classes=runner.target_classes,
+                            name_to_cls_id=runner.name_to_cls_id,
+                        )
+                    cls_lat: List[float] = []
+                    for _ in range(n_iters):
+                        tc0 = time.perf_counter()
+                        resolve_stage2_classification(
+                            frame_bgr=frame,
+                            x1=270,
+                            y1=180,
+                            x2=370,
+                            y2=300,
+                            stage1_cls_id=4,
+                            stage1_conf=0.80,
+                            cls_onnx_session=cls_sess,
+                            cls_pt_model=None,
+                            cls_input_name=runner.cls_input_name,
+                            cls_output_name=runner.cls_output_name,
+                            cls_input_hw=runner.cls_input_hw,
+                            stage2_names=runner.stage2_names,
+                            target_classes=runner.target_classes,
+                            name_to_cls_id=runner.name_to_cls_id,
+                        )
+                        cls_lat.append((time.perf_counter() - tc0) * 1000.0)
+                    cls_mean_ms = round(float(np.mean(cls_lat)), 3)
+
+            results.append(
+                {
+                    "label": label,
+                    "requested_provider": requested_provider,
+                    "provider": str(runner.active_provider),
+                    "cuda_graph": bool(runner.cuda_graph_active),
+                    "trt_active": bool(runner.active_provider == "TensorrtExecutionProvider"),
+                    "has_stage2_cls": bool(runner.has_stage2_cls),
+                    "cls_cuda_graph": bool(runner.cls_cuda_graph_active),
+                    "mean_ms": round(mean_ms, 3),
+                    "p50_ms": round(float(np.percentile(arr, 50.0)), 3),
+                    "p95_ms": round(float(np.percentile(arr, 95.0)), 3),
+                    "min_ms": round(float(np.min(arr)), 3),
+                    "max_ms": round(float(np.max(arr)), 3),
+                    "fps": round(1000.0 / mean_ms, 1) if mean_ms > 0.0 else 0.0,
+                    "cls_mean_ms": cls_mean_ms,
+                    "fallback_reason": runner.fallback_reason,
+                }
+            )
+        except Exception as exc:
+            results.append(
+                {
+                    "label": label,
+                    "requested_provider": requested_provider,
+                    "provider": None,
+                    "cuda_graph": False,
+                    "trt_active": False,
+                    "mean_ms": None,
+                    "fallback_reason": f"{type(exc).__name__}: {exc}",
+                }
+            )
+
+    return {
+        "model_path": str(model_path),
+        "cls_model_path": str(cls_model_path) if cls_model_path else None,
+        "iters": n_iters,
+        "available_providers": avail_providers,
+        "trt_available_in_ort": "TensorrtExecutionProvider" in avail_providers,
+        "trt_active": bool(any(r.get("trt_active") for r in results)),
+        "results": results,
+    }

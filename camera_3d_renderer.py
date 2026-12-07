@@ -69,24 +69,53 @@ class Camera3DRenderer:
         self._wall_band_scales = (1.15, 1.0, 0.72)
         self._load_assets()
 
-        # Önbellekler (Optik bozulma LUT, aydınlatma maskeleri, yedek RNG)
+        # Önbellekler (Arka plan şablonları, optik bozulma LUT, aydınlatma maskeleri, gürültü havuzu)
+        self._bg_template_cache = {}
         self._lens_lut_cache = {}
         self._lighting_mask_cache = {}
+        self._realism_buf = None
+        self._noise_buf = None
+        self._noise_pool = None
+        self._noise_pool_std = None
+        self._noise_pool_scaled = None
         self._default_rng = np.random.default_rng()
 
         # Projeksiyon Çıktıları (YOLO ve Füzyon İçin)
         self.projected_boxes = []  # [(u1, v1, u2, v2, cls_id, obj_id, dist_m), ...]
         self._bg_template = self._build_background_template()
 
+    @staticmethod
+    def _cache_get_lru(cache, key):
+        if key not in cache:
+            return None
+        val = cache.pop(key)
+        cache[key] = val
+        return val
+
+    @staticmethod
+    def _cache_put_bounded(cache, key, value, max_entries=64):
+        if key in cache:
+            cache.pop(key)
+        elif len(cache) >= max_entries:
+            cache.pop(next(iter(cache)))
+        cache[key] = value
+        return value
+
     def _build_background_template(self, v_horizon=None):
-        """Sabit tavan/ufuk/asfalt arka plan şablonunu üretir."""
-        bg = np.zeros((self.height, self.width, 3), dtype=np.uint8)
+        """Sabit tavan/ufuk/asfalt arka plan şablonunu önbellekten döndürür veya vektörel üretir."""
         raw_vh = self.v_horizon if v_horizon is None else int(v_horizon)
         v_h = max(100, min(self.height - 100, raw_vh))
-        for y in range(v_h):
-            factor = y / float(v_h)
-            c = int(25 + 35 * factor)
-            bg[y, :] = (c + 5, c, c - 2)
+        cached = self._cache_get_lru(self._bg_template_cache, v_h)
+        if cached is not None:
+            return cached.copy()
+
+        bg = np.zeros((self.height, self.width, 3), dtype=np.uint8)
+        ys_top = np.arange(v_h, dtype=np.float64)
+        c_top = (25.0 + 35.0 * (ys_top / float(v_h))).astype(np.int32)
+        bg[:v_h, :, 0] = (c_top + 5)[:, None]
+        bg[:v_h, :, 1] = c_top[:, None]
+        bg[:v_h, :, 2] = (c_top - 2)[:, None]
+
         for light_x in [self.width // 4, self.width // 2, 3 * self.width // 4]:
             cv2.line(
                 bg,
@@ -97,11 +126,16 @@ class Camera3DRenderer:
                 cv2.LINE_AA,
             )
         cv2.rectangle(bg, (0, v_h - 18), (self.width, v_h), (50, 50, 55), -1)
-        for y in range(v_h, self.height):
-            progress = (y - v_h) / float(self.height - v_h)
-            asphalt_val = int(45 + 35 * (progress ** 1.3))
-            bg[y, :] = (asphalt_val + 2, asphalt_val, asphalt_val - 2)
-        return bg
+
+        ys_bot = np.arange(v_h, self.height, dtype=np.float64)
+        progress = (ys_bot - v_h) / float(self.height - v_h)
+        asphalt_val = (45.0 + 35.0 * np.power(progress, 1.3)).astype(np.int32)
+        bg[v_h:, :, 0] = (asphalt_val + 2)[:, None]
+        bg[v_h:, :, 1] = asphalt_val[:, None]
+        bg[v_h:, :, 2] = (asphalt_val - 2)[:, None]
+
+        self._cache_put_bounded(self._bg_template_cache, v_h, bg, max_entries=64)
+        return bg.copy()
 
     def _load_assets(self):
         """assets/ klasöründeki RGBA sprite ve dokuları Unicode güvenli olarak hafızaya yükler."""
@@ -301,7 +335,13 @@ class Camera3DRenderer:
         eff_pitch_rad = self.pitch_rad + math.radians(float(pitch_offset_deg))
         if abs(pitch_offset_deg) > 1e-4:
             eff_v_horizon = int(self.cy + self.fy * math.tan(eff_pitch_rad))
-            frame = self._build_background_template(v_horizon=eff_v_horizon)
+            v_h = max(100, min(self.height - 100, eff_v_horizon))
+            cached_bg = self._cache_get_lru(self._bg_template_cache, v_h)
+            frame = (
+                cached_bg.copy()
+                if cached_bg is not None
+                else self._build_background_template(v_horizon=v_h)
+            )
         else:
             eff_v_horizon = self.v_horizon
             frame = self._bg_template.copy()
@@ -403,85 +443,173 @@ class Camera3DRenderer:
         if sin_h is None:
             sin_h = math.sin(car_heading)
 
-        all_walls = track.outer_walls + track.inner_walls
-        wall_height = 0.40  # 40 cm bariyer yüksekliği
-        wall_quads = []
-
-        for p1, p2 in all_walls:
-            d1 = math.hypot(p1[0] - car_x, p1[1] - car_y)
-            d2 = math.hypot(p2[0] - car_x, p2[1] - car_y)
-            if min(d1, d2) > 12.5:
-                continue
-
-            x1_cam, z1_cam = self._world_to_cam(p1[0], p1[1], car_x, car_y, cos_h, sin_h)
-            x2_cam, z2_cam = self._world_to_cam(p2[0], p2[1], car_x, car_y, cos_h, sin_h)
-            clipped = self._clip_segment_near_plane(x1_cam, z1_cam, x2_cam, z2_cam, z_near=0.25)
-            if clipped is None:
-                continue
-            (cx1, cz1), (cx2, cz2) = clipped
-
-            u1_b, v1_b, _ = self._project_cam_point(cx1, cz1, 0.0, pitch_rad=pitch_rad)
-            u2_b, v2_b, _ = self._project_cam_point(cx2, cz2, 0.0, pitch_rad=pitch_rad)
-            u1_t, v1_t, _ = self._project_cam_point(cx1, cz1, wall_height, pitch_rad=pitch_rad)
-            u2_t, v2_t, _ = self._project_cam_point(cx2, cz2, wall_height, pitch_rad=pitch_rad)
-
-            if None in (u1_b, u2_b, u1_t, u2_t):
-                continue
-
-            if (
-                max(u1_b, u2_b, u1_t, u2_t) < -100
-                or min(u1_b, u2_b, u1_t, u2_t) > self.width + 100
-            ):
-                continue
-
-            avg_z = 0.5 * (cz1 + cz2)
-            wall_quads.append((avg_z, u1_b, v1_b, cz1, u2_b, v2_b, cz2, u1_t, v1_t, u2_t, v2_t))
-
-        # En uzaktan en yakına sırala (Painter's Algorithm)
-        wall_quads.sort(key=lambda item: item[0], reverse=True)
-
         wall_zbuf = np.full(self.width, np.inf, dtype=np.float32)
-        base_color = np.array([35.0, 45.0, 175.0], dtype=np.float32)
+        all_walls = track.outer_walls + track.inner_walls
+        if not all_walls:
+            return wall_zbuf
+
+        wall_arr = np.asarray(all_walls, dtype=np.float64)
+        p1_a = wall_arr[:, 0, :]
+        p2_a = wall_arr[:, 1, :]
+        d1_sq = (p1_a[:, 0] - car_x) ** 2 + (p1_a[:, 1] - car_y) ** 2
+        d2_sq = (p2_a[:, 0] - car_x) ** 2 + (p2_a[:, 1] - car_y) ** 2
+        near_mask = np.minimum(d1_sq, d2_sq) <= (12.5 * 12.5)
+        if not np.any(near_mask):
+            return wall_zbuf
+
+        p1_a = p1_a[near_mask]
+        p2_a = p2_a[near_mask]
+        dx1 = p1_a[:, 0] - car_x
+        dy1 = p1_a[:, 1] - car_y
+        dx2 = p2_a[:, 0] - car_x
+        dy2 = p2_a[:, 1] - car_y
+
+        z1 = dx1 * cos_h + dy1 * sin_h
+        x1 = dx1 * sin_h - dy1 * cos_h
+        z2 = dx2 * cos_h + dy2 * sin_h
+        x2 = dx2 * sin_h - dy2 * cos_h
+
+        z_near = 0.25
+        keep = ~((z1 <= z_near) & (z2 <= z_near))
+        if not np.any(keep):
+            return wall_zbuf
+        x1, z1, x2, z2 = x1[keep], z1[keep], x2[keep], z2[keep]
+
+        m1 = z1 <= z_near
+        if np.any(m1):
+            t1 = (z_near - z1[m1]) / np.maximum(1e-6, z2[m1] - z1[m1])
+            x1[m1] = x1[m1] + t1 * (x2[m1] - x1[m1])
+            z1[m1] = z_near
+        m2 = z2 <= z_near
+        if np.any(m2):
+            t2 = (z_near - z2[m2]) / np.maximum(1e-6, z1[m2] - z2[m2])
+            x2[m2] = x2[m2] + t2 * (x1[m2] - x2[m2])
+            z2[m2] = z_near
+
+        p_rad = self.pitch_rad if pitch_rad is None else pitch_rad
+        cos_p = math.cos(p_rad)
+        sin_p = math.sin(p_rad)
+        wall_height = 0.40
+
+        dh_b = -self.cam_height
+        dh_t = wall_height - self.cam_height
+        yp_b1 = dh_b * cos_p - z1 * sin_p
+        zp_b1 = dh_b * sin_p + z1 * cos_p
+        yp_b2 = dh_b * cos_p - z2 * sin_p
+        zp_b2 = dh_b * sin_p + z2 * cos_p
+        yp_t1 = dh_t * cos_p - z1 * sin_p
+        zp_t1 = dh_t * sin_p + z1 * cos_p
+        yp_t2 = dh_t * cos_p - z2 * sin_p
+        zp_t2 = dh_t * sin_p + z2 * cos_p
+
+        valid = (zp_b1 > 0.15) & (zp_b2 > 0.15) & (zp_t1 > 0.15) & (zp_t2 > 0.15)
+        if not np.any(valid):
+            return wall_zbuf
+
+        x1, z1 = x1[valid], z1[valid]
+        x2, z2 = x2[valid], z2[valid]
+        zp_b1, yp_b1 = zp_b1[valid], yp_b1[valid]
+        zp_b2, yp_b2 = zp_b2[valid], yp_b2[valid]
+        zp_t1, yp_t1 = zp_t1[valid], yp_t1[valid]
+        zp_t2, yp_t2 = zp_t2[valid], yp_t2[valid]
+
+        u1_b = (self.cx + self.fx * (x1 / zp_b1)).astype(np.int32)
+        v1_b = (self.cy - self.fy * (yp_b1 / zp_b1)).astype(np.int32)
+        u2_b = (self.cx + self.fx * (x2 / zp_b2)).astype(np.int32)
+        v2_b = (self.cy - self.fy * (yp_b2 / zp_b2)).astype(np.int32)
+        u1_t = (self.cx + self.fx * (x1 / zp_t1)).astype(np.int32)
+        v1_t = (self.cy - self.fy * (yp_t1 / zp_t1)).astype(np.int32)
+        u2_t = (self.cx + self.fx * (x2 / zp_t2)).astype(np.int32)
+        v2_t = (self.cy - self.fy * (yp_t2 / zp_t2)).astype(np.int32)
+
+        u_max = np.maximum(np.maximum(u1_b, u2_b), np.maximum(u1_t, u2_t))
+        u_min = np.minimum(np.minimum(u1_b, u2_b), np.minimum(u1_t, u2_t))
+        onscreen = (u_max >= -100) & (u_min <= self.width + 100)
+        if not np.any(onscreen):
+            return wall_zbuf
+
+        avg_z = 0.5 * (z1[onscreen] + z2[onscreen])
+        order = np.argsort(-avg_z)
+
+        avg_z_l = avg_z[order].tolist()
+        u1_bl = u1_b[onscreen][order].tolist()
+        v1_bl = v1_b[onscreen][order].tolist()
+        z1_l = z1[onscreen][order].tolist()
+        u2_bl = u2_b[onscreen][order].tolist()
+        v2_bl = v2_b[onscreen][order].tolist()
+        z2_l = z2[onscreen][order].tolist()
+        u1_tl = u1_t[onscreen][order].tolist()
+        v1_tl = v1_t[onscreen][order].tolist()
+        u2_tl = u2_t[onscreen][order].tolist()
+        v2_tl = v2_t[onscreen][order].tolist()
+
         top_scale, mid_scale, bot_scale = self._wall_band_scales
+        poly_pts = np.empty((4, 2), dtype=np.int32)
+        top_poly = np.empty((4, 2), dtype=np.int32)
+        bot_poly = np.empty((4, 2), dtype=np.int32)
 
-        for avg_z, u1_b, v1_b, z1, u2_b, v2_b, z2, u1_t, v1_t, u2_t, v2_t in wall_quads:
-            fog = max(0.25, min(1.0, 1.0 - (avg_z / 14.0)))
-            mid_col = np.clip(base_color * (fog * mid_scale), 0.0, 255.0).astype(np.uint8).tolist()
-            top_col = np.clip(base_color * (fog * top_scale), 0.0, 255.0).astype(np.uint8).tolist()
-            bot_col = np.clip(base_color * (fog * bot_scale), 0.0, 255.0).astype(np.uint8).tolist()
+        for avg_z_i, u1_bi, v1_bi, z1_i, u2_bi, v2_bi, z2_i, u1_ti, v1_ti, u2_ti, v2_ti in zip(
+            avg_z_l, u1_bl, v1_bl, z1_l, u2_bl, v2_bl, z2_l, u1_tl, v1_tl, u2_tl, v2_tl
+        ):
+            fog = max(0.25, min(1.0, 1.0 - (avg_z_i / 14.0)))
+            s_mid = fog * mid_scale
+            s_top = fog * top_scale
+            s_bot = fog * bot_scale
+            mid_col = (
+                min(255, max(0, int(35.0 * s_mid))),
+                min(255, max(0, int(45.0 * s_mid))),
+                min(255, max(0, int(175.0 * s_mid))),
+            )
+            top_col = (
+                min(255, max(0, int(35.0 * s_top))),
+                min(255, max(0, int(45.0 * s_top))),
+                min(255, max(0, int(175.0 * s_top))),
+            )
+            bot_col = (
+                min(255, max(0, int(35.0 * s_bot))),
+                min(255, max(0, int(45.0 * s_bot))),
+                min(255, max(0, int(175.0 * s_bot))),
+            )
 
-            poly_pts = np.array([[u1_b, v1_b], [u2_b, v2_b], [u2_t, v2_t], [u1_t, v1_t]], np.int32)
+            poly_pts[0] = (u1_bi, v1_bi)
+            poly_pts[1] = (u2_bi, v2_bi)
+            poly_pts[2] = (u2_ti, v2_ti)
+            poly_pts[3] = (u1_ti, v1_ti)
             cv2.fillPoly(frame, [poly_pts], mid_col)
 
-            # Dikey doku / aydınlatma varyasyonu (üst şerit + alt etek gölgesi)
-            u1_hi = int(round(u1_t + 0.28 * (u1_b - u1_t)))
-            v1_hi = int(round(v1_t + 0.28 * (v1_b - v1_t)))
-            u2_hi = int(round(u2_t + 0.28 * (u2_b - u2_t)))
-            v2_hi = int(round(v2_t + 0.28 * (v2_b - v2_t)))
-            top_poly = np.array([[u1_hi, v1_hi], [u2_hi, v2_hi], [u2_t, v2_t], [u1_t, v1_t]], np.int32)
+            u1_hi = int(round(u1_ti + 0.28 * (u1_bi - u1_ti)))
+            v1_hi = int(round(v1_ti + 0.28 * (v1_bi - v1_ti)))
+            u2_hi = int(round(u2_ti + 0.28 * (u2_bi - u2_ti)))
+            v2_hi = int(round(v2_ti + 0.28 * (v2_bi - v2_ti)))
+            top_poly[0] = (u1_hi, v1_hi)
+            top_poly[1] = (u2_hi, v2_hi)
+            top_poly[2] = (u2_ti, v2_ti)
+            top_poly[3] = (u1_ti, v1_ti)
             cv2.fillPoly(frame, [top_poly], top_col)
 
-            u1_lo = int(round(u1_t + 0.75 * (u1_b - u1_t)))
-            v1_lo = int(round(v1_t + 0.75 * (v1_b - v1_t)))
-            u2_lo = int(round(u2_t + 0.75 * (u2_b - u2_t)))
-            v2_lo = int(round(v2_t + 0.75 * (v2_b - v2_t)))
-            bot_poly = np.array([[u1_b, v1_b], [u2_b, v2_b], [u2_lo, v2_lo], [u1_lo, v1_lo]], np.int32)
+            u1_lo = int(round(u1_ti + 0.75 * (u1_bi - u1_ti)))
+            v1_lo = int(round(v1_ti + 0.75 * (v1_bi - v1_ti)))
+            u2_lo = int(round(u2_ti + 0.75 * (u2_bi - u2_ti)))
+            v2_lo = int(round(v2_ti + 0.75 * (v2_bi - v2_ti)))
+            bot_poly[0] = (u1_bi, v1_bi)
+            bot_poly[1] = (u2_bi, v2_bi)
+            bot_poly[2] = (u2_lo, v2_lo)
+            bot_poly[3] = (u1_lo, v1_lo)
             cv2.fillPoly(frame, [bot_poly], bot_col)
 
             cv2.polylines(frame, [poly_pts], True, (20, 20, 25), 1)
 
-            # 1D yatay derinlik tamponunu güncelle (perspektif doğru 1/z interpolasyonu)
-            if u1_b <= u2_b:
-                u_l, z_l = u1_b, z1
-                u_r, z_r = u2_b, z2
+            if u1_bi <= u2_bi:
+                u_l, z_l = u1_bi, z1_i
+                u_r, z_r = u2_bi, z2_i
             else:
-                u_l, z_l = u2_b, z2
-                u_r, z_r = u1_b, z1
+                u_l, z_l = u2_bi, z2_i
+                u_r, z_r = u1_bi, z1_i
 
             if u_r < 0 or u_l >= self.width:
                 continue
-            xs = max(0, int(u_l))
-            xe = min(self.width - 1, int(u_r))
+            xs = 0 if u_l < 0 else u_l
+            xe = (self.width - 1) if u_r >= self.width else u_r
             if xe < xs:
                 continue
             if u_r == u_l:
@@ -489,8 +617,8 @@ class Camera3DRenderer:
                 wall_zbuf[xs : xe + 1] = np.minimum(wall_zbuf[xs : xe + 1], z_val)
             else:
                 cols = np.arange(xs, xe + 1, dtype=np.float32)
-                t = np.clip((cols - float(u_l)) / float(u_r - u_l), 0.0, 1.0)
-                inv_z = (1.0 - t) / max(0.05, float(z_l)) + t / max(0.05, float(z_r))
+                t = (cols - float(u_l)) / float(u_r - u_l)
+                inv_z = (1.0 - t) / max(0.05, z_l) + t / max(0.05, z_r)
                 z_interp = 1.0 / np.maximum(inv_z, 1e-4)
                 wall_zbuf[xs : xe + 1] = np.minimum(wall_zbuf[xs : xe + 1], z_interp)
 
@@ -572,6 +700,87 @@ class Camera3DRenderer:
                 ]
         return []
 
+    def _draw_clipped_ground_segments_batch(
+        self,
+        frame,
+        p1_arr,
+        p2_arr,
+        car_x,
+        car_y,
+        cos_h,
+        sin_h,
+        v_horizon,
+        color,
+        base_width_px,
+        min_thick=2,
+        z_near=0.22,
+    ):
+        """Dünya uzayındaki zemin çizgi segmentlerini toplu/vektörel kırpıp izdüşürerek çizer."""
+        if p1_arr is None or len(p1_arr) == 0:
+            return
+        dx1 = p1_arr[:, 0] - car_x
+        dy1 = p1_arr[:, 1] - car_y
+        dx2 = p2_arr[:, 0] - car_x
+        dy2 = p2_arr[:, 1] - car_y
+
+        z1 = dx1 * cos_h + dy1 * sin_h
+        x1 = dx1 * sin_h - dy1 * cos_h
+        z2 = dx2 * cos_h + dy2 * sin_h
+        x2 = dx2 * sin_h - dy2 * cos_h
+
+        keep = ~((z1 <= z_near) & (z2 <= z_near))
+        if not np.any(keep):
+            return
+        x1, z1, x2, z2 = x1[keep], z1[keep], x2[keep], z2[keep]
+
+        m1 = z1 <= z_near
+        if np.any(m1):
+            t1 = (z_near - z1[m1]) / np.maximum(1e-6, z2[m1] - z1[m1])
+            x1[m1] = x1[m1] + t1 * (x2[m1] - x1[m1])
+            z1[m1] = z_near
+
+        m2 = z2 <= z_near
+        if np.any(m2):
+            t2 = (z_near - z2[m2]) / np.maximum(1e-6, z1[m2] - z2[m2])
+            x2[m2] = x2[m2] + t2 * (x1[m2] - x2[m2])
+            z2[m2] = z_near
+
+        valid = (z1 > 0.2199) & (z2 > 0.2199)
+        if not np.any(valid):
+            return
+        x1, z1, x2, z2 = x1[valid], z1[valid], x2[valid], z2[valid]
+
+        raw_vh = self.v_horizon if v_horizon is None else int(v_horizon)
+        v_h = max(100, min(self.height - 100, raw_vh))
+        span_v = float(self.height - v_h)
+
+        u1 = (self.cx + self.fx * (x1 / z1)).astype(np.int32)
+        v1 = (v_h + span_v * (0.68 / (z1 + 0.46))).astype(np.int32)
+        u2 = (self.cx + self.fx * (x2 / z2)).astype(np.int32)
+        v2 = (v_h + span_v * (0.68 / (z2 + 0.46))).astype(np.int32)
+
+        onscreen = ~(
+            ((u1 < -100) & (u2 < -100))
+            | ((u1 > self.width + 100) & (u2 > self.width + 100))
+        )
+        if not np.any(onscreen):
+            return
+
+        avg_z = 0.5 * (z1[onscreen] + z2[onscreen])
+        thick = np.maximum(
+            int(min_thick),
+            (float(base_width_px) / np.maximum(0.65, avg_z)).astype(np.int32),
+        )
+
+        for u1_i, v1_i, u2_i, v2_i, t_i in zip(
+            u1[onscreen].tolist(),
+            v1[onscreen].tolist(),
+            u2[onscreen].tolist(),
+            v2[onscreen].tolist(),
+            thick.tolist(),
+        ):
+            cv2.line(frame, (u1_i, v1_i), (u2_i, v2_i), color, t_i, cv2.LINE_AA)
+
     def _render_lane_markings(
         self,
         frame,
@@ -595,109 +804,137 @@ class Camera3DRenderer:
         inner_pts = getattr(track, "inner_polygon", [])
         n = len(pts)
 
+        c_arr = np.asarray(pts, dtype=np.float64) if n >= 2 else None
+        c_next = np.roll(c_arr, -1, axis=0) if c_arr is not None else None
+        if c_arr is not None:
+            d1_sq = (c_arr[:, 0] - car_x) ** 2 + (c_arr[:, 1] - car_y) ** 2
+            d2_sq = (c_next[:, 0] - car_x) ** 2 + (c_next[:, 1] - car_y) ** 2
+            keep_center = np.minimum(d1_sq, d2_sq) <= (11.5 * 11.5)
+        else:
+            keep_center = None
+
         # 1. Sol ve Sağ Düz Beyaz Şerit Sınır Çizgileri (BEV IPM Şerit Takipçisi İçin)
-        if len(outer_pts) == n and len(inner_pts) == n:
+        if c_arr is not None and len(outer_pts) == n and len(inner_pts) == n and np.any(keep_center):
             inset = 0.28
             sub_steps = 5
             base_w = 22.0 if white_line_mode else 14.0
-            for i in range(n):
-                c1 = pts[i]
-                c2 = pts[(i + 1) % n]
-                if min(math.hypot(c1[0] - car_x, c1[1] - car_y), math.hypot(c2[0] - car_x, c2[1] - car_y)) > 11.5:
-                    continue
+            c1_k = c_arr[keep_center]
+            c2_k = c_next[keep_center]
+            t0 = np.arange(sub_steps, dtype=np.float64) / float(sub_steps)
+            t1 = np.arange(1, sub_steps + 1, dtype=np.float64) / float(sub_steps)
 
-                for poly in (outer_pts, inner_pts):
-                    b1 = poly[i]
-                    b2 = poly[(i + 1) % n]
-                    lx1 = (1.0 - inset) * b1[0] + inset * c1[0]
-                    ly1 = (1.0 - inset) * b1[1] + inset * c1[1]
-                    lx2 = (1.0 - inset) * b2[0] + inset * c2[0]
-                    ly2 = (1.0 - inset) * b2[1] + inset * c2[1]
+            sp1_parts = []
+            sp2_parts = []
+            for poly in (outer_pts, inner_pts):
+                b_arr = np.asarray(poly, dtype=np.float64)
+                b_next = np.roll(b_arr, -1, axis=0)
+                l1 = (1.0 - inset) * b_arr[keep_center] + inset * c1_k
+                l2 = (1.0 - inset) * b_next[keep_center] + inset * c2_k
+                dl = l2 - l1
+                sp1_parts.append((l1[:, None, :] + dl[:, None, :] * t0[None, :, None]).reshape(-1, 2))
+                sp2_parts.append((l1[:, None, :] + dl[:, None, :] * t1[None, :, None]).reshape(-1, 2))
 
-                    for s in range(sub_steps):
-                        t0 = s / float(sub_steps)
-                        t1 = (s + 1) / float(sub_steps)
-                        sp1 = (lx1 + (lx2 - lx1) * t0, ly1 + (ly2 - ly1) * t0)
-                        sp2 = (lx1 + (lx2 - lx1) * t1, ly1 + (ly2 - ly1) * t1)
-                        self._draw_clipped_ground_segment(
-                            frame,
-                            sp1,
-                            sp2,
-                            car_x,
-                            car_y,
-                            cos_h,
-                            sin_h,
-                            v_horizon,
-                            (248, 250, 252),
-                            base_w,
-                            min_thick=3,
-                        )
+            self._draw_clipped_ground_segments_batch(
+                frame,
+                np.concatenate(sp1_parts, axis=0),
+                np.concatenate(sp2_parts, axis=0),
+                car_x,
+                car_y,
+                cos_h,
+                sin_h,
+                v_horizon,
+                (248, 250, 252),
+                base_w,
+                min_thick=3,
+            )
 
         # 2. Orta Şerit Çizgisi (Kesikli veya Sollama Yasağı İçin Düz Çift Beyaz Çizgi)
-        if not white_line_mode and n >= 2:
+        if not white_line_mode and c_arr is not None and np.any(keep_center):
             dashed_mask = getattr(track, "dashed_segments_mask", None)
             has_mask = dashed_mask is not None and len(dashed_mask) == n
             center_col = (210, 210, 218)
             solid_col = (242, 245, 250)
+            even_mask = (np.arange(n) % 2) == 0
 
-            for i in range(n):
-                p1 = pts[i]
-                p2 = pts[(i + 1) % n]
-                if min(math.hypot(p1[0] - car_x, p1[1] - car_y), math.hypot(p2[0] - car_x, p2[1] - car_y)) > 11.5:
-                    continue
+            if has_mask:
+                d_mask = np.asarray(dashed_mask, dtype=bool)
+                dash_sel = keep_center & d_mask & even_mask
+                solid_sel = keep_center & (~d_mask)
+            else:
+                dash_sel = keep_center & even_mask
+                solid_sel = None
 
-                if has_mask:
-                    is_dashed = bool(dashed_mask[i])
-                    if is_dashed:
-                        if i % 2 == 0:
-                            self._draw_clipped_ground_segment(
-                                frame, p1, p2, car_x, car_y, cos_h, sin_h, v_horizon,
-                                center_col, 10.0, min_thick=2,
-                            )
-                    else:
-                        # Sollama yasak bölgesi: çift düz beyaz çizgi
-                        dx = p2[0] - p1[0]
-                        dy = p2[1] - p1[1]
-                        seg_len = math.hypot(dx, dy) + 1e-6
-                        nx, ny = -dy / seg_len, dx / seg_len
-                        off = 0.042
-                        for sign in (-1.0, 1.0):
-                            sp1 = (p1[0] + sign * off * nx, p1[1] + sign * off * ny)
-                            sp2 = (p2[0] + sign * off * nx, p2[1] + sign * off * ny)
-                            self._draw_clipped_ground_segment(
-                                frame, sp1, sp2, car_x, car_y, cos_h, sin_h, v_horizon,
-                                solid_col, 8.5, min_thick=2,
-                            )
-                else:
-                    if i % 2 == 0:
-                        self._draw_clipped_ground_segment(
-                            frame, p1, p2, car_x, car_y, cos_h, sin_h, v_horizon,
-                            center_col, 10.0, min_thick=2,
-                        )
+            if np.any(dash_sel):
+                self._draw_clipped_ground_segments_batch(
+                    frame,
+                    c_arr[dash_sel],
+                    c_next[dash_sel],
+                    car_x,
+                    car_y,
+                    cos_h,
+                    sin_h,
+                    v_horizon,
+                    center_col,
+                    10.0,
+                    min_thick=2,
+                )
 
-        # 3. Dur Çizgileri (Stop Bars)
-        stop_lines = getattr(track, "stop_lines", None)
-        if stop_lines:
-            for item in stop_lines:
-                for sp1, sp2 in self._extract_segments_from_track_item(item, track):
-                    if min(math.hypot(sp1[0] - car_x, sp1[1] - car_y), math.hypot(sp2[0] - car_x, sp2[1] - car_y)) > 12.0:
-                        continue
-                    self._draw_clipped_ground_segment(
-                        frame, sp1, sp2, car_x, car_y, cos_h, sin_h, v_horizon,
-                        (248, 250, 252), 26.0, min_thick=4,
-                    )
+            if solid_sel is not None and np.any(solid_sel):
+                p1_s = c_arr[solid_sel]
+                p2_s = c_next[solid_sel]
+                delta = p2_s - p1_s
+                seg_len = np.hypot(delta[:, 0], delta[:, 1]) + 1e-6
+                normals = np.stack([-delta[:, 1] / seg_len, delta[:, 0] / seg_len], axis=1)
+                off = 0.042
+                sp1_solid = np.concatenate([p1_s - off * normals, p1_s + off * normals], axis=0)
+                sp2_solid = np.concatenate([p2_s - off * normals, p2_s + off * normals], axis=0)
+                self._draw_clipped_ground_segments_batch(
+                    frame,
+                    sp1_solid,
+                    sp2_solid,
+                    car_x,
+                    car_y,
+                    cos_h,
+                    sin_h,
+                    v_horizon,
+                    solid_col,
+                    8.5,
+                    min_thick=2,
+                )
 
-        # 4. Park Cepleri / Çizgileri (Parking Bays)
-        parking_bays = getattr(track, "parking_bays", None)
-        if parking_bays:
-            for item in parking_bays:
-                for sp1, sp2 in self._extract_segments_from_track_item(item, track):
-                    if min(math.hypot(sp1[0] - car_x, sp1[1] - car_y), math.hypot(sp2[0] - car_x, sp2[1] - car_y)) > 12.0:
-                        continue
-                    self._draw_clipped_ground_segment(
-                        frame, sp1, sp2, car_x, car_y, cos_h, sin_h, v_horizon,
-                        (242, 246, 252), 11.0, min_thick=2,
-                    )
+        # 3. Dur Çizgileri (Stop Bars) ve 4. Park Cepleri / Çizgileri (Parking Bays)
+        for attr_name, color, base_w, min_t in (
+            ("stop_lines", (248, 250, 252), 26.0, 4),
+            ("parking_bays", (242, 246, 252), 11.0, 2),
+        ):
+            items = getattr(track, attr_name, None)
+            if not items:
+                continue
+            segs = []
+            for item in items:
+                segs.extend(self._extract_segments_from_track_item(item, track))
+            if not segs:
+                continue
+            seg_arr = np.asarray(segs, dtype=np.float64)
+            p1_a = seg_arr[:, 0, :]
+            p2_a = seg_arr[:, 1, :]
+            sd1 = (p1_a[:, 0] - car_x) ** 2 + (p1_a[:, 1] - car_y) ** 2
+            sd2 = (p2_a[:, 0] - car_x) ** 2 + (p2_a[:, 1] - car_y) ** 2
+            keep_s = np.minimum(sd1, sd2) <= (12.0 * 12.0)
+            if np.any(keep_s):
+                self._draw_clipped_ground_segments_batch(
+                    frame,
+                    p1_a[keep_s],
+                    p2_a[keep_s],
+                    car_x,
+                    car_y,
+                    cos_h,
+                    sin_h,
+                    v_horizon,
+                    color,
+                    base_w,
+                    min_thick=min_t,
+                )
 
     def _is_occluded_by_wall(self, u1, u2, z_cam, wall_zbuf):
         """Engelin yatay [u1, u2] aralığının >= %80'i duvar arkasındaysa True döndürür."""
@@ -942,11 +1179,12 @@ class Camera3DRenderer:
             ))
 
     def _get_lighting_masks(self, v_horizon):
-        """Aydınlatma ön ayarları için çözünürlük bazlı önbelleklenmiş float32 maskeleri döndürür."""
+        """Aydınlatma ön ayarları için çözünürlük bazlı sınırlı önbelleklenmiş float32 maskeleri döndürür."""
         v_h = max(100, min(self.height - 100, int(v_horizon)))
         key = (self.width, self.height, v_h)
-        if key in self._lighting_mask_cache:
-            return self._lighting_mask_cache[key]
+        cached = self._cache_get_lru(self._lighting_mask_cache, key)
+        if cached is not None:
+            return cached
 
         ys = np.linspace(0.0, 1.0, self.height, dtype=np.float32)[:, None]
         xs = np.linspace(0.0, 1.0, self.width, dtype=np.float32)[None, :]
@@ -970,32 +1208,39 @@ class Camera3DRenderer:
             0.55 * np.exp(-((ys - vh_norm) / 0.28)),
             0.35 * np.exp(-((vh_norm - ys) / 0.35)),
         ).astype(np.float32)[:, :, None]
+        dim_tint = np.array([1.03, 0.99, 0.94], dtype=np.float32).reshape(1, 1, 3)
+        fog_bgr = np.array([205.0, 200.0, 195.0], dtype=np.float32).reshape(1, 1, 3)
+        hw3 = (self.height, self.width, 3)
 
         masks = {
-            "vignette": vignette,
-            "hall_reflect": hall_reflect,
-            "glare_band": glare_band,
+            "vignette": np.broadcast_to(vignette, hw3).copy(),
+            "hall_reflect": np.broadcast_to(hall_reflect, hw3).copy(),
+            "glare_band": np.broadcast_to(glare_band, hw3).copy(),
             "fog_alpha": fog_alpha,
+            "fog_inv_alpha": np.broadcast_to((1.0 - fog_alpha).astype(np.float32), hw3).copy(),
+            "fog_contrib": np.broadcast_to((fog_bgr * fog_alpha).astype(np.float32), hw3).copy(),
+            "dim_scale": (0.62 * vignette * dim_tint).astype(np.float32),
         }
-        self._lighting_mask_cache[key] = masks
-        return masks
+        return self._cache_put_bounded(self._lighting_mask_cache, key, masks, max_entries=64)
 
     def _get_lens_distortion_lut(self, k1):
-        """(W, H, k1) anahtarı ile radyal lens bozulması cv2.remap LUT önbelleği."""
+        """(W, H, k1) anahtarı ile sabit-nokta CV_16SC2 cv2.remap LUT önbelleği."""
         key = (self.width, self.height, round(float(k1), 6))
-        if key in self._lens_lut_cache:
-            return self._lens_lut_cache[key]
+        cached = self._cache_get_lru(self._lens_lut_cache, key)
+        if cached is not None:
+            return cached
 
         grid_y, grid_x = np.mgrid[0 : self.height, 0 : self.width].astype(np.float32)
         xn = (grid_x - float(self.cx)) / max(1.0, float(self.fx))
         yn = (grid_y - float(self.cy)) / max(1.0, float(self.fy))
         r2 = xn * xn + yn * yn
         denom = np.maximum(0.40, 1.0 + float(k1) * r2)
-        map_x = (xn / denom) * float(self.fx) + float(self.cx)
-        map_y = (yn / denom) * float(self.fy) + float(self.cy)
-        lut = (map_x.astype(np.float32), map_y.astype(np.float32))
-        self._lens_lut_cache[key] = lut
-        return lut
+        map_x = ((xn / denom) * float(self.fx) + float(self.cx)).astype(np.float32)
+        map_y = ((yn / denom) * float(self.fy) + float(self.cy)).astype(np.float32)
+        map_16s, map_u16 = cv2.convertMaps(map_x, map_y, cv2.CV_16SC2)
+        return self._cache_put_bounded(
+            self._lens_lut_cache, key, (map_16s, map_u16), max_entries=64
+        )
 
     def _apply_realism_effects(
         self,
@@ -1010,28 +1255,33 @@ class Camera3DRenderer:
         """Aydınlatma ön ayarları, radyal lens bozulması, hareket bulanıklığı ve CMOS gürültüsü uygular."""
         preset = lighting_preset or getattr(realism, "lighting_preset", "daylight_hall") or "daylight_hall"
         masks = self._get_lighting_masks(self.v_horizon if v_horizon is None else v_horizon)
-        frame_f = frame.astype(np.float32)
+
+        if self._realism_buf is None or self._realism_buf.shape != frame.shape:
+            self._realism_buf = np.empty(frame.shape, dtype=np.float32)
+        buf = self._realism_buf
+        np.copyto(buf, frame, casting="unsafe")
 
         if preset == "daylight_hall":
-            frame_f = frame_f * masks["vignette"] + masks["hall_reflect"]
+            cv2.multiply(buf, masks["vignette"], dst=buf)
+            cv2.add(buf, masks["hall_reflect"], dst=buf)
         elif preset == "glare":
-            frame_f = frame_f * 1.05 + masks["glare_band"]
+            cv2.multiply(buf, 1.05, dst=buf)
+            cv2.add(buf, masks["glare_band"], dst=buf)
         elif preset == "dim_indoor":
-            tint = np.array([1.03, 0.99, 0.94], dtype=np.float32).reshape(1, 1, 3)
-            frame_f = frame_f * (0.62 * masks["vignette"] * tint)
+            cv2.multiply(buf, masks["dim_scale"], dst=buf)
         elif preset == "fog":
-            fog_bgr = np.array([205.0, 200.0, 195.0], dtype=np.float32).reshape(1, 1, 3)
-            fa = masks["fog_alpha"]
-            frame_f = frame_f * (1.0 - fa) + fog_bgr * fa
+            cv2.multiply(buf, masks["fog_inv_alpha"], dst=buf)
+            cv2.add(buf, masks["fog_contrib"], dst=buf)
 
-        out = np.clip(frame_f, 0.0, 255.0).astype(np.uint8)
+        np.clip(buf, 0.0, 255.0, out=buf)
+        out = buf.astype(np.uint8)
 
-        # Radyal lens bozulması (önbelleklenmiş remap LUT, küçük tabela detaylarını koruyan yumuşak ölçek)
+        # Radyal lens bozulması (önbelleklenmiş CV_16SC2 sabit-nokta remap LUT)
         k1 = float(getattr(realism, "camera_lens_k1", -0.12))
         effective_k1 = max(-0.045, min(0.045, k1 * 0.35))
         if abs(effective_k1) > 1e-5:
-            map_x, map_y = self._get_lens_distortion_lut(effective_k1)
-            out = cv2.remap(out, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            map_16s, map_u16 = self._get_lens_distortion_lut(effective_k1)
+            out = cv2.remap(out, map_16s, map_u16, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
         # Hız / yaw-rate yönlü hareket bulanıklığı
         if getattr(realism, "camera_motion_blur", True):
@@ -1047,17 +1297,54 @@ class Camera3DRenderer:
                     np.fill_diagonal(kernel, 1.0 / float(ksize))
                 out = cv2.filter2D(out, -1, kernel)
 
-        # CMOS okuma Gauss gürültüsü
+        # CMOS okuma Gauss gürültüsü (önceden üretilmiş float32 gürültü havuzu + deterministik kaydırma)
         noise_std = float(getattr(realism, "camera_noise_std", 0.0))
         if noise_std > 0.0:
             active_rng = rng if rng is not None else self._default_rng
-            if hasattr(active_rng, "standard_normal"):
-                try:
-                    noise = active_rng.standard_normal(out.shape, dtype=np.float32) * noise_std
-                except TypeError:
-                    noise = active_rng.standard_normal(out.shape).astype(np.float32) * noise_std
+            if hasattr(active_rng, "integers"):
+                h, w = out.shape[:2]
+                if self._noise_pool is None or self._noise_pool.shape != out.shape:
+                    pool_rng = np.random.default_rng(20260401)
+                    self._noise_pool = pool_rng.standard_normal(out.shape, dtype=np.float32)
+                    self._noise_pool_std = None
+                    self._noise_pool_scaled = None
+                if self._noise_pool_std != noise_std or self._noise_pool_scaled is None:
+                    self._noise_pool_scaled = self._noise_pool * np.float32(noise_std)
+                    self._noise_pool_std = noise_std
+                if self._noise_buf is None or self._noise_buf.shape != out.shape:
+                    self._noise_buf = np.empty(out.shape, dtype=np.float32)
+                scaled = self._noise_pool_scaled
+                nbuf = self._noise_buf
+                dy = int(active_rng.integers(0, h))
+                dx = int(active_rng.integers(0, w))
+                np.copyto(buf, out, casting="unsafe")
+                if dy > 0 and dx > 0:
+                    nbuf[: h - dy, : w - dx] = scaled[dy:, dx:]
+                    nbuf[: h - dy, w - dx :] = scaled[dy:, :dx]
+                    nbuf[h - dy :, : w - dx] = scaled[:dy, dx:]
+                    nbuf[h - dy :, w - dx :] = scaled[:dy, :dx]
+                elif dy > 0:
+                    nbuf[: h - dy] = scaled[dy:]
+                    nbuf[h - dy :] = scaled[:dy]
+                elif dx > 0:
+                    nbuf[:, : w - dx] = scaled[:, dx:]
+                    nbuf[:, w - dx :] = scaled[:, :dx]
+                else:
+                    np.copyto(nbuf, scaled)
+                cv2.add(buf, nbuf, dst=buf)
+                np.clip(buf, 0.0, 255.0, out=buf)
+                out = buf.astype(np.uint8)
             else:
-                noise = active_rng.normal(0.0, noise_std, size=out.shape).astype(np.float32)
-            out = np.clip(out.astype(np.float32) + noise, 0.0, 255.0).astype(np.uint8)
+                if hasattr(active_rng, "standard_normal"):
+                    try:
+                        noise = active_rng.standard_normal(out.shape, dtype=np.float32) * noise_std
+                    except TypeError:
+                        noise = active_rng.standard_normal(out.shape).astype(np.float32) * noise_std
+                else:
+                    noise = active_rng.normal(0.0, noise_std, size=out.shape).astype(np.float32)
+                np.copyto(buf, out, casting="unsafe")
+                buf += noise
+                np.clip(buf, 0.0, 255.0, out=buf)
+                out = buf.astype(np.uint8)
 
         return out
