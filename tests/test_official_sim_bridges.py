@@ -147,8 +147,10 @@ def test_autodrive_unity_websocket_bridge_roundtrip():
             sock.sendall(req)
 
             resp = b""
-            while b"\r\n\r\n" not in resp:
-                resp += sock.recv(4096)
+            while not resp.endswith(b"\r\n\r\n"):
+                chunk = sock.recv(1)
+                assert chunk, "Connection closed before HTTP 101 header end"
+                resp += chunk
             expected_accept = base64.b64encode(
                 hashlib.sha1((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
             ).decode("ascii")

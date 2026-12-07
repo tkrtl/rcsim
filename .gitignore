@@ -13,6 +13,8 @@ logs/
 *.bak
 web/*.bak
 eval_outputs/
+.trt_cache/
+benchmarks/*.html
 DonkeySimLinux/
 DonkeySimWin/
 AutoDRIVESimWin/

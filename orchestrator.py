@@ -11,12 +11,15 @@ Subcommands:
     benchmark     Run DonkeyCar and AutoDRIVE protocol benchmarks (--frames N)
     unseen-tracks Run procedural Fourier unseen-track pure-LiDAR stress benchmark
     sim-to-real   Run Sim-to-Real latency, noise, servo, and slip stress validation
+    robustness    Run Domain Randomization lighting x tire grip robustness matrix
+    f1tenth-bench Run multi-map F1TENTH Gym LQR vs Pure-Pursuit & Frenet benchmark
     full-verify   Run doctor -> test -> eval -> benchmark end-to-end
     launch        Launch simulator/bridge target (gui, web, donkey, autodrive, ros2, sim-suite)
 """
 
 import argparse
 import contextlib
+from datetime import datetime, timezone
 import importlib
 import json
 import os
@@ -75,8 +78,14 @@ CORE_MODULES = (
     "f1tenth_gym_runner",
     "launcher_gui",
     "scripts.unseen_track_benchmark",
+    "scripts.robustness_matrix",
+    "scripts.multi_map_f1tenth_bench",
     "scripts.install_official_sims",
     "scripts.setup_autodrive",
+    "control_modules.lqr_mpc",
+    "control_modules.frenet_overtake",
+    "hardware.esp32_serial",
+    "perception_modules.bev_lane_tracker",
 )
 
 EXPECTED_ASSETS = (
@@ -405,11 +414,38 @@ def _build_eval_scenarios(quick: bool) -> List[Dict[str, Any]]:
     ]
 
 
+def _resolve_baseline_path(path_arg: str) -> str:
+    """Resolve 'default' or a user-supplied baseline path."""
+    raw = str(path_arg).strip()
+    if raw.lower() == "default":
+        return os.path.join(BASE_DIR, "benchmarks", "baseline.json")
+    abs_cwd = os.path.abspath(raw)
+    if os.path.exists(abs_cwd) or os.path.isabs(raw):
+        return abs_cwd
+    candidate = os.path.join(BASE_DIR, raw)
+    return candidate if os.path.exists(candidate) else abs_cwd
+
+
+def _atomic_write_json(path: str, payload: Dict[str, Any]) -> str:
+    """Atomically write JSON payload to disk, creating parent directories as needed."""
+    out_abs = os.path.abspath(path)
+    out_dir = os.path.dirname(out_abs)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    tmp_path = f"{out_abs}.{os.getpid()}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+    os.replace(tmp_path, out_abs)
+    return out_abs
+
+
 def run_eval_suite(
     quick: bool = False,
     realism: Optional[str] = None,
     use_onnx: bool = False,
     baseline: Optional[str] = None,
+    save_baseline: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run all 5 headless evaluation scenarios and require finished==True and collisions==0."""
     from config import load_config
@@ -461,10 +497,25 @@ def run_eval_suite(
         "duration_sec": round(time.perf_counter() - suite_started, 3),
         "scenarios": results,
     }
+    if save_baseline:
+        save_target = _resolve_baseline_path(save_baseline)
+        baseline_payload = {
+            "schema_version": 1,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "quick": bool(quick),
+            "realism": suite_report["realism"],
+            "use_onnx": bool(use_onnx),
+            "target_laps": suite_report["target_laps"],
+            "scenarios": results,
+        }
+        suite_report["saved_baseline_path"] = _atomic_write_json(save_target, baseline_payload)
+
     if baseline:
-        with open(os.path.abspath(baseline), "r", encoding="utf-8") as b_handle:
+        baseline_path = _resolve_baseline_path(baseline)
+        with open(baseline_path, "r", encoding="utf-8") as b_handle:
             baseline_data = json.load(b_handle)
         comparison = compare_against_baseline(suite_report, baseline_data)
+        suite_report["baseline_path"] = baseline_path
         suite_report["baseline_comparison"] = comparison
         if not comparison["ok"]:
             suite_report["ok"] = False
@@ -801,6 +852,77 @@ def run_sim_to_real_suite(
     }
 
 
+def run_robustness_suite(
+    quick: bool = False,
+    lighting_presets: Optional[Sequence[str]] = None,
+    tire_grip_mus: Optional[Sequence[float]] = None,
+    brains: Optional[Sequence[str]] = None,
+    with_obstacles: bool = False,
+    core_with_camera: bool = False,
+    white_line_mode: Optional[bool] = None,
+    seed: int = 42,
+    html_out: Optional[str] = None,
+    quiet: bool = False,
+) -> Dict[str, Any]:
+    """Run Domain Randomization lighting x tire_grip_mu x brain robustness matrix."""
+    from scripts.robustness_matrix import run_robustness_matrix, write_robustness_html
+
+    report = run_robustness_matrix(
+        quick=quick,
+        lighting_presets=lighting_presets,
+        tire_grip_mus=tire_grip_mus,
+        brains=brains,
+        with_obstacles=with_obstacles,
+        core_with_camera=core_with_camera,
+        white_line_mode=white_line_mode,
+        seed=seed,
+        quiet=quiet,
+    )
+    if html_out:
+        report["html_path"] = write_robustness_html(report, html_out)
+    return report
+
+
+def run_f1tenth_bench_suite(
+    maps: Optional[Sequence[str]] = None,
+    quick: bool = False,
+    max_speed: float = 6.5,
+    seed: int = 42,
+    tune: bool = False,
+    quiet: bool = False,
+) -> Dict[str, Any]:
+    """Run multi-map F1TENTH Gym LQR vs Pure-Pursuit and 2-rival Frenet overtaking benchmark."""
+    from scripts.multi_map_f1tenth_bench import run_benchmark
+
+    started = time.perf_counter()
+    map_list = [str(m) for m in maps] if maps else None
+    redirect_ctx = contextlib.redirect_stdout(sys.stderr) if quiet else contextlib.nullcontext()
+    with redirect_ctx:
+        rep = run_benchmark(
+            maps=map_list,
+            quick=bool(quick),
+            max_speed=float(max_speed),
+            seed=int(seed),
+            tune=bool(tune),
+            verbose=not quiet,
+        )
+    comparisons = list(rep.get("comparisons") or [])
+    rivals = list(rep.get("frenet_rivals") or [])
+    lqr_ok = bool(comparisons) and all(
+        bool((c.get("lqr") or {}).get("ok")) and int((c.get("lqr") or {}).get("collisions", 1)) == 0
+        for c in comparisons
+    )
+    rivals_ok = all(
+        bool(r.get("ok")) and int(r.get("collisions", 1)) == 0
+        for r in rivals
+    )
+    return {
+        **rep,
+        "ok": bool(lqr_ok and rivals_ok),
+        "duration_sec": round(time.perf_counter() - started, 3),
+    }
+
+
 def _run_realistic_eval_gate(quick: bool = False) -> Dict[str, Any]:
     """Run realistic-physics evaluation scenarios that validate fusion and pure-LiDAR stability."""
     from config import load_config
@@ -1085,6 +1207,37 @@ def _print_sim_to_real_summary(report: Dict[str, Any]) -> None:
     print("=" * 78)
 
 
+def _print_robustness_summary(report: Dict[str, Any]) -> None:
+    from scripts.robustness_matrix import print_robustness_summary
+
+    print_robustness_summary(report)
+    if report.get("html_path"):
+        print(f" HTML Heatmap: {report['html_path']}")
+
+
+def _print_f1tenth_bench_summary(report: Dict[str, Any]) -> None:
+    print("=" * 88)
+    print(
+        f" ORCHESTRATOR F1TENTH-BENCH | ok={report['ok']} | quick={report.get('quick')} "
+        f"| maps={report.get('selected_maps')} | {report['duration_sec']}s"
+    )
+    print("-" * 88)
+    for entry in report.get("comparisons", []):
+        lqr = entry.get("lqr") or {}
+        pp = entry.get("pure_pursuit") or {}
+        print(
+            f" [CMP] {entry['map']:<10s} | LQR lap2={lqr.get('lap2_sec')}s col={lqr.get('collisions')} | "
+            f"PP lap2={pp.get('lap2_sec')}s col={pp.get('collisions')} | dLap2={entry.get('lqr_minus_pp_lap2_sec')}s"
+        )
+    for riv in report.get("frenet_rivals", []):
+        status = "PASS" if riv.get("ok") and int(riv.get("collisions", 1)) == 0 else "FAIL"
+        print(
+            f" [{status}] {riv.get('map', ''):<10s} | 2-rival LQR+Frenet | "
+            f"col={riv.get('collisions')} | lap1={riv.get('lap1_sec')}s | lap2={riv.get('lap2_sec')}s"
+        )
+    print("=" * 88)
+
+
 def _write_json_out(path: Optional[str], payload: Dict[str, Any]) -> None:
     if not path:
         return
@@ -1112,7 +1265,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--quick", action="store_true", help="Run 1 lap per scenario")
     p_eval.add_argument("--realism", choices=("ideal", "realistic"), default=None, help="Physics/sensor realism mode")
     p_eval.add_argument("--use-onnx", action="store_true", help="Run pure ONNX inference in camera scenarios")
-    p_eval.add_argument("--baseline", default=None, help="Compare results against baseline JSON file")
+    p_eval.add_argument("--baseline", default=None, help="Compare results against baseline JSON file (or 'default' for benchmarks/baseline.json)")
+    p_eval.add_argument("--save-baseline", default=None, help="Save evaluation scenarios as baseline JSON file (or 'default')")
     p_eval.add_argument("--json", action="store_true", help="Print JSON report")
     p_eval.add_argument("--json-out", default=None, help="Write JSON report to file")
 
@@ -1163,6 +1317,28 @@ def _build_parser() -> argparse.ArgumentParser:
     p_s2r.add_argument("--json", action="store_true", help="Print JSON report")
     p_s2r.add_argument("--json-out", default=None, help="Write JSON report to file")
 
+    p_rob = sub.add_parser("robustness", help="Run Domain Randomization lighting x tire grip robustness matrix")
+    p_rob.add_argument("--quick", action="store_true", help="Fast 4x1x2 CI smoke sweep across all 4 lighting presets")
+    p_rob.add_argument("--lighting", nargs="+", default=None, help="Lighting presets subset")
+    p_rob.add_argument("--mu", nargs="+", type=float, default=None, help="Tire grip mu values")
+    p_rob.add_argument("--brains", nargs="+", default=None, choices=("fusion", "core"), help="Brains to evaluate")
+    p_rob.add_argument("--with-obstacles", action="store_true", help="Include obstacles and traffic signs")
+    p_rob.add_argument("--core-with-camera", action="store_true", help="Enable camera on CoreRacingBrain cells")
+    p_rob.add_argument("--white-line-mode", action="store_true", default=None, help="Force BEV white-line mode for all cells")
+    p_rob.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed")
+    p_rob.add_argument("--html", default=None, help="Write standalone dark-theme HTML heatmap report")
+    p_rob.add_argument("--json", action="store_true", help="Print JSON report")
+    p_rob.add_argument("--json-out", default=None, help="Write JSON report to file")
+
+    p_f1b = sub.add_parser("f1tenth-bench", help="Run multi-map F1TENTH Gym LQR vs Pure-Pursuit & Frenet benchmark")
+    p_f1b.add_argument("--maps", nargs="+", default=None, help="Specific map names to evaluate")
+    p_f1b.add_argument("--quick", action="store_true", help="Fast smoke benchmark on first 2 installed maps")
+    p_f1b.add_argument("--max-speed", type=float, default=6.5, help="Maximum target speed m/s")
+    p_f1b.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed")
+    p_f1b.add_argument("--tune", action="store_true", help="Run deterministic zero-collision LQR parameter sweep")
+    p_f1b.add_argument("--json", action="store_true", help="Print JSON report")
+    p_f1b.add_argument("--json-out", default=None, help="Write JSON report to file")
+
     p_launch = sub.add_parser("launch", help="Launch a simulator or bridge target")
     p_launch.add_argument("target", choices=tuple(LAUNCH_TARGETS.keys()), help="Target entrypoint")
     p_launch.add_argument("extra_args", nargs=argparse.REMAINDER, help="Extra arguments forwarded to target")
@@ -1207,6 +1383,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             eval_kwargs["use_onnx"] = True
         if args.baseline is not None:
             eval_kwargs["baseline"] = args.baseline
+        if args.save_baseline is not None:
+            eval_kwargs["save_baseline"] = args.save_baseline
         with (contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext()):
             report = run_eval_suite(**eval_kwargs)
         _write_json_out(args.json_out, report)
@@ -1318,6 +1496,42 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
             _print_sim_to_real_summary(report)
+        return 0 if report["ok"] else 1
+
+    if args.command == "robustness":
+        report = run_robustness_suite(
+            quick=args.quick,
+            lighting_presets=args.lighting,
+            tire_grip_mus=args.mu,
+            brains=args.brains,
+            with_obstacles=args.with_obstacles,
+            core_with_camera=args.core_with_camera,
+            white_line_mode=args.white_line_mode,
+            seed=args.seed,
+            html_out=args.html,
+            quiet=bool(args.json),
+        )
+        _write_json_out(args.json_out, report)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            _print_robustness_summary(report)
+        return 0 if report["ok"] else 1
+
+    if args.command == "f1tenth-bench":
+        report = run_f1tenth_bench_suite(
+            maps=args.maps,
+            quick=args.quick,
+            max_speed=args.max_speed,
+            seed=args.seed,
+            tune=args.tune,
+            quiet=bool(args.json),
+        )
+        _write_json_out(args.json_out, report)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            _print_f1tenth_bench_summary(report)
         return 0 if report["ok"] else 1
 
     if args.command == "launch":

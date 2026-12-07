@@ -38,6 +38,7 @@ jobs:
           python -m pip install --upgrade pip
           sed 's/^opencv-python/opencv-python-headless/' requirements.txt > /tmp/requirements-ci.txt
           pip install -r /tmp/requirements-ci.txt
+          pip install "pytest-xdist>=3.6.0"
 
       - name: Syntax check (py_compile)
         run: |
@@ -47,10 +48,42 @@ jobs:
             visual_eval_suite.py \
             orchestrator.py \
             run_sim_suite.py \
-            scripts/unseen_track_benchmark.py
+            control_modules/lqr_mpc.py \
+            control_modules/frenet_overtake.py \
+            hardware/esp32_serial.py \
+            perception_modules/bev_lane_tracker.py \
+            scripts/unseen_track_benchmark.py \
+            scripts/multi_map_f1tenth_bench.py \
+            scripts/robustness_matrix.py
 
-      - name: Run fast pytest suite (-m "not slow")
-        run: python -m pytest -m "not slow" -q
+      - name: Static Dockerfile & Compose lint check
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          for name in ("Dockerfile", "Dockerfile.autodrive"):
+              text = Path(name).read_text(encoding="utf-8")
+              for mod_dir in ("control_modules/", "hardware/", "perception_modules/"):
+                  assert mod_dir in text, f"{name} missing COPY for {mod_dir}"
+              assert "opencv-python-headless" in text, f"{name} missing opencv-python-headless"
+              lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+              assert not any(".bashrc" in ln for ln in lines), f"{name} must not mutate ~/.bashrc"
+              assert not any(ln.endswith("opencv-python") or "opencv-python " in ln for ln in lines), f"{name} must not install GUI opencv-python"
+
+          for cmp_name in ("docker-compose.yml", "docker-compose.autodrive.yml"):
+              raw = Path(cmp_name).read_text(encoding="utf-8")
+              assert "gpus:" not in raw, f"{cmp_name} must not use legacy gpus: key"
+              doc = yaml.safe_load(raw)
+              assert "version" not in doc, f"{cmp_name} must omit obsolete version: key"
+          print("Dockerfile & Compose static lint checks passed.")
+          PY
+
+      - name: Run parallel fast pytest suite (-n auto -m "not slow")
+        run: python -m pytest -n auto -m "not slow" -q
+
+      - name: Run Domain Randomization robustness matrix smoke gate
+        run: python scripts/robustness_matrix.py --quick --json
 
       - name: Run protocol benchmark smoke gate
         run: python run_sim_suite.py --sim benchmark --frames 20 --json

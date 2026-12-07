@@ -27,12 +27,15 @@ Tüm modüller bu iki dosyayı `config.yaml` üzerinden okur. Eski `weights/`, `
 
 ## Öne Çıkan Özellikler
 
-- **Asenkron çıkarım ve GPU hızlandırma:** YOLO ayrı bir iş parçacığında çalışır; LiDAR + FTG + kontrol
+- **Asenkron çıkarım, TensorRT FP16 önbelleği & GPU hızlandırma:** YOLO ayrı bir iş parçacığında çalışır; LiDAR + FTG + kontrol
   döngüsü çıkarım gecikmesini beklemez (`perception.async_inference`). `ONNXCascadeRunner` ve
   `YOLOInferenceEngine`, `ORT_ENABLE_ALL`, kalıcı GPU `OrtValue` + **`IOBinding`** + **CUDA Graph**
-  (`enable_cuda_graph='1'`) ve isteğe bağlı FP16 **`TensorrtExecutionProvider`** (`RC_SIM_ENABLE_TRT=1`)
-  ile çıkarımı ~1.5x–3x hızlandırır; Windows 11'de RTX 4060 / CUDA 12 pip wheel DLL'leri (`onnxruntime-gpu`)
-  otomatik yüklenir ve `--pure-onnx` ile GT yedeklemesi kapatılabilir.
+  (`enable_cuda_graph='1'`) ve FP16 **`TensorrtExecutionProvider`** + `.trt_cache/` motor önbelleği
+  (`RC_SIM_ENABLE_TRT=1`, başarısız olursa otomatik CUDA/CPU geri dönüşü) ile çıkarımı hızlandırır;
+  Windows 11'de RTX 4060 / CUDA 12 pip wheel DLL'leri (`onnxruntime-gpu`) otomatik yüklenir ve
+  `--pure-onnx` / `--use-onnx` ile kapalı döngü ONNX doğrulaması yapılır.
+- **Vektörize 3B Kamera Render Motoru (`camera_3d_renderer.py`):** `_draw_clipped_ground_segments_batch`
+  ve sınırlı LRU şablon/maske/LUT önbellekleriyle 640×640 87° HFOV 3B perspektif render hızlandırılmıştır.
 - **Zamansal tespit takibi:** IoU + merkez-mesafe eşleştirme, çoklu-kare onayı, kaçırılan karelerde
   güven sönümleme (`conf *= 0.78`), sınıf oylaması ve bbox/mesafe EMA ile tek karelik tabela/ışık
   titremesi filtrelenir (`perception.tracking`, `perception.stale_decay_sec`).
@@ -49,8 +52,15 @@ Tüm modüller bu iki dosyayı `config.yaml` üzerinden okur. Eski `weights/`, `
 - **Kamera + LiDAR açısal füzyonu & `bev_white_line` dayanıklılığı:** Sınırlayıcı kutusundan yatay açı
   aralığı hesaplanır, LiDAR sektöründen mesafe doğrulanır (`lidar_confirmed`), uzun direk trafik ışıkları
   HSV ile kurtarılır; `BevWhiteLineTracker` satır-bazlı 1B yatay top-hat filtresi ve yatay şerit bastırma
-  ile çapraz gölge, parlama ve yaya geçidi (zebra) çizgilerine karşı bağışıktır. `sign_priority` artık
-  `sign_stop` (DUR 3 sn) uyumunu bastırmaz.
+  ile çapraz gölge, parlama ve yaya geçidi (zebra) çizgilerine karşı bağışıktır (`perception_modules/bev_lane_tracker.py`).
+  `sign_priority` artık `sign_stop` (DUR 3 sn) uyumunu bastırmaz ve yaya geçişi öncelik/durma uyumuyla
+  `bev_white_line` senaryosunda **110.0 / Grade A** tam hakem puanına ulaşır.
+- **DARE LQR + Frenet Sollama & Çoklu Harita F1TENTH (`control_modules/`, `scripts/multi_map_f1tenth_bench.py`):**
+  `RacelineLQRController` (`control_modules/lqr_mpc.py`) ayrık-zamanlı Riccati (DARE) çözücüsü, Ackermann
+  eğrilik ileri-beslemesi ve yanal tutuş hız sınırı sağlar; `FrenetOvertakePlanner`
+  (`control_modules/frenet_overtake.py`) 7 aday yörünge ile çok-rakipli çarpışmasız sollama yapar.
+  `scripts/multi_map_f1tenth_bench.py` (ve `orchestrator.py f1tenth-bench`) çoklu F1TENTH haritasında
+  LQR vs Pure-Pursuit ve 2-rakipli Frenet kıyaslamasını otomatik çalıştırır.
 - **Follow-The-Gap + Kamm Çemberi + Sürüş Güvenliği:** İki şeritli sağ şerit sürüşü, kesikli/düz çizgi
   sollama/takip, fiziksel yanal lastik tutuş hız sınırı (`v_grip`), hız-duyarlı eğrisel dairesel-yay
   Ackermann TTC freni, sıfır-hız sürünme (creep) giderimi, canlı `DynamicSlipEstimator` (understeer +
@@ -72,12 +82,20 @@ Tüm modüller bu iki dosyayı `config.yaml` üzerinden okur. Eski `weights/`, `
   yeniden bağlanma (`SO_KEEPALIVE` + üstel geri çekilme + 2 MB tampon koruması).
 - **Three.js 3B Web Simülatörü (`run_web.py`, `web/index.html`):** `HTTP/1.1` + ikili `image/jpeg` blob
   akışı, CSRF/dizin-geçiş koruması, ön-tahsisli `Float32Array` VBO + `InstancedMesh` bellek/VRAM
-  iyileştirmeleri, JSONL replay oynatıcı/kaydırıcı, saf-sensör AI rakipler ve telemetri dışa aktarma.
+  iyileştirmeleri, **yarışma 3B pist profilleri** (`resolveTrackProfileId`/`applyTrackProfileCore`),
+  **canlı 3B yörünge ısı haritası** (hız/direksiyon/fren/drift VBO), **Ghost-Car JSONL referans
+  karşılaştırması** (`Δt`/`ΔHız`/`ΔMesafe` HUD), replay oynatıcı ve saf-sensör AI rakipler.
 - **Semantik durum makinesi:** DUR 3 sn + cooldown (`sign_priority` tarafından bastırılmaz),
   yaya/kırmızı-sarı-yeşil ışık yönetimi, yaya geçidi hız sınırı, otoyol giriş/çıkış, geçiş üstünlüğü,
   park ve yaw-takip eden girilmez.
-- **16 baytlık ESP32 UART paketi:** CRC-16/CCITT-FALSE, 16 sektörlük açık koridor maskesi,
-  `write_timeout=0.02`, ardışık hata algılama, hız-sınırlı yeniden bağlanma ve çıkışta `send_safe_stop()`.
+- **Modüler Paketler (`control_modules/`, `hardware/`, `perception_modules/`):** `hardware/esp32_serial.py`
+  (`ESP32SerialBridge`, `calculate_crc16_ccitt`) 16 baytlık CRC-16/CCITT-FALSE ESP32 UART paketleyicisini,
+  `perception_modules/bev_lane_tracker.py` `BevWhiteLineTracker`'ı ve `control_modules/` DARE LQR + Frenet
+  sollama planlayıcısını barındırır.
+- **Domain Randomization Dayanıklılık Matrisi & Regresyon Tabanı (`scripts/robustness_matrix.py`, `benchmarks/baseline.json`):**
+  4 ışık önayarı (`daylight_hall`, `glare`, `dim_indoor`, `fog`) × lastik tutuşu `tire_grip_mu` `(0.55, 0.75, 0.90)` ×
+  `fusion`/`core` matrisi ile JSON/karanlık-tema HTML ısı haritası üretir; `benchmarks/baseline.json`
+  regresyon karşılaştırması için canlı referans metriklerini saklar.
 - **Paketleme, CI & Kapsamlı `pytest` paketi:** `pyproject.toml` + CI iş akışı, Windows/CUDA, gerçekçi
   fizik, yarışma hakemi, AI rakip sürüşü, SLAM/AMCL, Sim-to-Real, görülmemiş prosedürel pistler, CRC,
   füzyon/BEV/seri port, algılama optimizasyonları, Web/HUD, başlatıcı arayüzü ve köprü testleri.
@@ -250,11 +268,11 @@ python f1tenth_gym_runner.py --map Spielberg --rivals 1
 docker compose -f docker-compose.autodrive.yml up
 ```
 
-Docker imajı `models/`, `config.yaml`, `config.py`, `perception_tracker.py`,
-`fusion_and_controller.py`, `core_racing_brain.py`, `sim_hud.py`,
-`autodrive_direct_bridge.py`, `run_sim_suite.py` ve `assets/` dosyalarını içerir.
-`~/.bashrc` içine başlangıç komutu yazılmaz; tüm başlatma `autodrive_devkit.sh`
-entrypoint'indedir.
+Docker imajı `models/`, `config.yaml`, `config.py`, `control_modules/`, `hardware/`,
+`perception_modules/`, `perception_tracker.py`, `fusion_and_controller.py`,
+`core_racing_brain.py`, `sim_hud.py`, `autodrive_direct_bridge.py`, `run_sim_suite.py`
+ve `assets/` dosyalarını içerir. `~/.bashrc` içine başlangıç komutu yazılmaz; tüm
+başlatma `autodrive_devkit.sh` entrypoint'indedir.
 
 GPU için `nvidia-container-toolkit` kurulu olmalıdır; imaj CUDA 12 pip
 kütüphanelerini içerir ve `--gpus all` ile CUDAExecutionProvider seçer:
@@ -278,9 +296,18 @@ python orchestrator.py doctor
 # Tüm pytest test paketini çalıştır
 python orchestrator.py test
 
-# 5 senaryolu headless değerlendirme (empty_fusion, obstacle_fusion, empty_core, obstacle_core, bev_white_line)
+# 5 senaryolu headless değerlendirme ve regresyon baseline kaydı/karşılaştırması
 python orchestrator.py eval
-python orchestrator.py eval --quick
+python orchestrator.py eval --quick --save-baseline benchmarks/baseline.json
+python orchestrator.py eval --quick --baseline benchmarks/baseline.json
+
+# Domain Randomization ışık x tire_grip_mu dayanıklılık matrisi & HTML ısı haritası
+python orchestrator.py robustness --quick --html eval_outputs/robustness.html
+python scripts/robustness_matrix.py --quick --json
+
+# Çoklu F1TENTH haritasında DARE LQR vs Pure-Pursuit & 2-rakipli Frenet benchmark'ı
+python orchestrator.py f1tenth-bench --quick
+python scripts/multi_map_f1tenth_bench.py --quick --tune --json
 
 # Avrupa 1:10 yarışma profilleri (bfmc_smart_city, roboracer_f1tenth, carolo_cup)
 python orchestrator.py competition --quick --use-onnx
@@ -359,35 +386,42 @@ rc_autonomous_sim/
 ├── models/
 │   ├── best_detector.onnx    # 14 sınıflı kanonik dedektör
 │   └── best_sign_cls.onnx    # 10 sınıflı kanonik sınıflandırıcı
+├── control_modules/          # DARE LQR lateral kontrolcü (lqr_mpc.py) & Frenet sollama (frenet_overtake.py)
+├── hardware/                 # ESP32 16-bayt CRC-16 UART seri port köprüsü (esp32_serial.py)
+├── perception_modules/       # Kuşbakışı BEV şerit takipçisi (bev_lane_tracker.py)
+├── benchmarks/
+│   └── baseline.json         # Canlı regresyon referans metrikleri (orchestrator.py eval --baseline)
 ├── core_racing_brain.py      # Ortak yarış çekirdeği (async + tracking + genişlik-uyarlamalı kavisli fren + slip + semantik)
 ├── fusion_and_controller.py  # YOLO, füzyon, FTG, durum makinesi, UART
-├── perception_tracker.py     # TemporalDetectionTracker, AsyncInferenceWorker, LidarRivalTracker
+├── perception_tracker.py     # TemporalDetectionTracker, AsyncInferenceWorker, TensorRT FP16 önbelleği, LidarRivalTracker
 ├── slam_mapper.py            # OccupancyGridMapper, likelihood-cache ParticleFilterLocalizer, optimize_raceline_and_speed
 ├── telemetry_recorder.py     # JSONL telemetri kaydedici, tekrar oynatma, özet ve CLI/HTML anomali raporu
 ├── sim_to_real_harness.py    # SensorLatencyBuffer, corrupt_lidar_scan, servo lag, DynamicSlipEstimator
 ├── track_and_physics.py      # Pist, gerçekçi Ackermann fiziği, çarpışma, vektörlü LiDAR, AIRivalDriver
 ├── competition_env.py        # Avrupa 1:10 yarışma profilleri, CompetitionReferee, DomainRandomizer
-├── camera_3d_renderer.py     # 640x640 87° HFOV Z-sıralı/depth-buffer 3B kamera
+├── camera_3d_renderer.py     # 640x640 87° HFOV vektörize Z-sıralı/depth-buffer 3B kamera
 ├── asset_generator.py        # Prosedürel doku/sprite üretimi
 ├── launcher_gui.py           # Dark Motorsport Tkinter Başlatıcı (ros2, telemetri seçici, konsol filtresi/dışa aktarım)
 ├── START_LAUNCHER.bat        # Windows masaüstü / çift tıklamalı başlatıcı
 ├── main.py                   # Pygame + OpenCV dashboard (--profile/--realism/--pure-onnx/--strict-sensor-only/--record-telemetry/--replay-telemetry)
-├── run_web.py                # Three.js WebGL sunucusu (HTTP/1.1 ikili JPEG ONNX + CSRF koruması + Hakem HUD + replay)
+├── run_web.py                # Three.js WebGL sunucusu (HTTP/1.1 ikili JPEG ONNX + CSRF koruması + 3B pist/heatmap/Ghost-Car)
 ├── run_windows.ps1           # Windows PowerShell tek komutluk başlatıcı (ros2/benchmark/sim-suite dahil)
 ├── run_windows.bat           # Windows CMD tek komutluk başlatıcı (virgül/'='/tırnak koruyan EXTRA_ARGS)
-├── pyproject.toml            # Python proje meta verisi, Ruff / Pytest yapılandırması
+├── pyproject.toml            # Python proje meta verisi, Ruff / Pytest / pytest-xdist yapılandırması
 ├── requirements-windows.txt  # Windows Python 3.10 + CUDA 12 onnxruntime-gpu bağımlılıkları
 ├── ros2_online_race_node.py  # AutoDRIVE / F1TENTH ROS 2 düğümü (--race-phase/--autodrive-ns/--use-sim-time + 0.30s watchdog)
-├── f1tenth_gym_runner.py     # Resmi F1TENTH Gym koşucusu (--slam-racing 2-fazlı keşif/yarış + AI rakipler)
+├── f1tenth_gym_runner.py     # Resmi F1TENTH Gym koşucusu (--slam-racing + LQR/Frenet + AI rakipler)
 ├── donkey_online_client.py   # DonkeyCar TCP 9091 istemcisi
 ├── autodrive_direct_bridge.py # AutoDRIVE Socket.IO 4567 doğrudan köprü
 ├── sim_hud.py                # Ortak OpenCV HUD (kutu + BEV + LiDAR)
-├── orchestrator.py           # Merkezi CLI orkestratörü (doctor/test/eval/competition/visual-eval/benchmark/unseen-tracks/sim-to-real/full-verify/launch)
+├── orchestrator.py           # Merkezi CLI orkestratörü (doctor/test/eval/competition/visual-eval/benchmark/unseen-tracks/sim-to-real/robustness/f1tenth-bench/full-verify/launch)
 ├── visual_eval_suite.py      # 6 ortamlı görsel tanı paketi (1920x1080 harita + 4x OpenCVHUD)
 ├── run_sim_suite.py          # DonkeyCar/AutoDRIVE canlı test + benchmark + orkestratör köprüsü
 ├── scripts/install_official_sims.py # DonkeySimWin, AutoDRIVE & F1TENTH Gym kurulumu
 ├── scripts/setup_autodrive.py # AutoDRIVE Docker/Unity kurulum doğrulama
 ├── scripts/unseen_track_benchmark.py # Görülmemiş Fourier prosedürel pist saf LiDAR stres benchmark'ı
+├── scripts/robustness_matrix.py # Domain Randomization ışık x lastik tutuşu matrisi & HTML heatmap
+├── scripts/multi_map_f1tenth_bench.py # Çoklu F1TENTH haritası LQR vs Pure-Pursuit & Frenet benchmark'ı
 ├── headless_eval.py          # Tur süresi / çarpışma raporu
 ├── CHANGELOG.md              # Sürüm geçmişi (Keep a Changelog / SemVer)
 ├── tests/                    # Kapsamlı pytest test paketi

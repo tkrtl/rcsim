@@ -9,6 +9,7 @@ pyserial>=3.5
 python-socketio>=5.11.0
 websocket-client>=1.6.0
 pytest>=8.0.0
+pytest-xdist>=3.6.0
 
 # GPU Accelerated ONNX Runtime + CUDA 12 DLL wheels (no system CUDA toolkit required)
 onnxruntime-gpu>=1.19.0
