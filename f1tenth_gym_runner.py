@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from config import configure_windows_console_utf8, has_gui_display, load_config
+from control_modules import FrenetOvertakePlanner, RacelineLQRController
 from core_racing_brain import CoreRacingBrain
 from perception_tracker import LidarRivalTracker
 from slam_mapper import (
@@ -169,6 +170,50 @@ def _mask_rivals_in_scan(
     return masked if masked is not None else scan
 
 
+def _all_rivals_state_rel(
+    ego_x: float,
+    ego_y: float,
+    ego_theta: float,
+    ego_vx: float,
+    ego_vy: float,
+    poses_x: np.ndarray,
+    poses_y: np.ndarray,
+    poses_theta: np.ndarray,
+    vels_x: np.ndarray,
+    vels_y: Optional[np.ndarray] = None,
+    ego_idx: int = 0,
+) -> List[Tuple[float, float, float, float]]:
+    """Return rival ``(rel_x, rel_y, vx_rel, vy_rel)`` in ego frame, nearest-first."""
+    if len(poses_x) <= 1:
+        return []
+    cos_t = math.cos(ego_theta)
+    sin_t = math.sin(ego_theta)
+    ego_vx_w = cos_t * float(ego_vx) - sin_t * float(ego_vy)
+    ego_vy_w = sin_t * float(ego_vx) + cos_t * float(ego_vy)
+    rivals: List[Tuple[float, float, float, float, float]] = []
+    for idx in range(len(poses_x)):
+        if idx == ego_idx:
+            continue
+        dx = float(poses_x[idx]) - ego_x
+        dy = float(poses_y[idx]) - ego_y
+        dist = math.hypot(dx, dy)
+        rel_x = cos_t * dx + sin_t * dy
+        rel_y = -sin_t * dx + cos_t * dy
+
+        r_th = float(poses_theta[idx])
+        r_vx = float(vels_x[idx])
+        r_vy = float(vels_y[idx]) if vels_y is not None else 0.0
+        r_vx_w = math.cos(r_th) * r_vx - math.sin(r_th) * r_vy
+        r_vy_w = math.sin(r_th) * r_vx + math.cos(r_th) * r_vy
+        dvx_w = r_vx_w - ego_vx_w
+        dvy_w = r_vy_w - ego_vy_w
+        vx_rel = cos_t * dvx_w + sin_t * dvy_w
+        vy_rel = -sin_t * dvx_w + cos_t * dvy_w
+        rivals.append((dist, rel_x, rel_y, vx_rel, vy_rel))
+    rivals.sort(key=lambda item: item[0])
+    return [(rx, ry, vxr, vyr) for _d, rx, ry, vxr, vyr in rivals]
+
+
 def _nearest_rival_rel_xy(
     ego_x: float,
     ego_y: float,
@@ -230,7 +275,7 @@ def _resample_closed_loop(pts: np.ndarray, n_points: int) -> np.ndarray:
 def _extract_closed_centerline_and_widths(
     trajectory_xy: np.ndarray,
     grid_mapper: OccupancyGridMapper,
-    max_points: int = 260,
+    max_points: int = 420,
 ) -> Tuple[np.ndarray, float, np.ndarray, np.ndarray]:
     """
     Build a smooth closed centerline, conservative half-width, and per-waypoint
@@ -284,8 +329,8 @@ def _extract_closed_centerline_and_widths(
                 raw_left[i] = max(0.55, dl - shift)
                 raw_right[i] = max(0.55, dr + shift)
 
-    cx = _cyclic_smooth(centered[:, 0], passes=4)
-    cy = _cyclic_smooth(centered[:, 1], passes=4)
+    cx = _cyclic_smooth(centered[:, 0], passes=6)
+    cy = _cyclic_smooth(centered[:, 1], passes=6)
     centerline = _resample_closed_loop(np.column_stack([cx, cy]), n_points)
     half_width_m = float(np.percentile(half_widths, 15)) if len(half_widths) >= 12 else 1.10
     half_width_m = float(np.clip(half_width_m, 0.80, 2.50))
@@ -396,7 +441,7 @@ def run_f1tenth_race(
     map_name: str = "Spielberg",
     rivals: int = 0,
     target_laps: int = 2,
-    max_steps: int = 12000,
+    max_steps: Optional[int] = None,
     max_speed: float = 6.5,
     headless: bool = False,
     seed: int = 42,
@@ -404,8 +449,19 @@ def run_f1tenth_race(
     oracle_rival: bool = False,
     slam_racing: bool = False,
     record_telemetry: Optional[str] = None,
+    controller: str = "lqr",
+    frenet_overtake: bool = True,
+    controller_params: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Resmi F1TENTH Gym ortamında yarış koşturur ve özet metrik sözlüğü döndürür."""
+    ctrl_mode = str(controller).strip().lower()
+    if ctrl_mode not in ("lqr", "pure_pursuit"):
+        raise ValueError(f"Unsupported controller '{controller}'; expected 'lqr' or 'pure_pursuit'")
+    effective_max_steps = (
+        max(12000, int(target_laps) * 9000) if max_steps is None else max(1, int(max_steps))
+    )
+    ctrl_params = dict(controller_params or {})
+
     if gym is None:
         raise RuntimeError("gymnasium kurulu değil. Kurulum: .\\.venv\\Scripts\\python.exe scripts\\install_official_sims.py --f1tenth")
 
@@ -494,8 +550,29 @@ def run_f1tenth_race(
     slam_opt_info: Optional[Dict[str, Any]] = None
     phase2_half_width_m = 1.15
     prev_steer_cmd = 0.0
+    lqr_ctrl: Optional[RacelineLQRController] = None
+    frenet_planner: Optional[FrenetOvertakePlanner] = None
     if slam_racing:
         grid_mapper = _create_slam_mapper(unwrapped, float(obs["poses_x"][0]), float(obs["poses_y"][0]))
+        if ctrl_mode == "lqr":
+            lqr_allowed_keys = {
+                "q_ey",
+                "q_epsi",
+                "r_steer",
+                "n_dare_iters",
+                "mu_lat",
+                "preview_base_m",
+                "preview_speed_gain",
+                "preview_max_m",
+                "speed_scale",
+                "v_min_ctrl",
+                "err_speed_damp_ey",
+                "err_speed_damp_epsi",
+            }
+            lqr_kwargs = {k: v for k, v in ctrl_params.items() if k in lqr_allowed_keys}
+            lqr_ctrl = RacelineLQRController(**lqr_kwargs)
+        if frenet_overtake:
+            frenet_planner = FrenetOvertakePlanner()
 
     t_wall0 = time.perf_counter()
     steps = 0
@@ -508,18 +585,20 @@ def run_f1tenth_race(
     last_log_step = 0
 
     try:
-        while steps < int(max_steps):
+        while steps < effective_max_steps:
             scans = obs["scans"]
             poses_x = obs["poses_x"]
             poses_y = obs["poses_y"]
             poses_theta = obs["poses_theta"]
             vels_x = obs["linear_vels_x"]
+            vels_y = obs.get("linear_vels_y", None)
 
             ego_x = float(poses_x[0])
             ego_y = float(poses_y[0])
             ego_theta = float(poses_theta[0])
             ego_scan = np.asarray(scans[0], dtype=np.float32)
             ego_speed = float(vels_x[0])
+            ego_vy = float(vels_y[0]) if vels_y is not None else 0.0
             ego_yaw_rate = float(obs["ang_vels_z"][0]) if "ang_vels_z" in obs else 0.0
             speeds.append(ego_speed)
 
@@ -529,14 +608,20 @@ def run_f1tenth_race(
                 )
 
             if oracle_rival:
-                rivals_rel = _all_rivals_rel_xy(
+                rivals_rel_state = _all_rivals_state_rel(
                     ego_x,
                     ego_y,
                     ego_theta,
+                    ego_speed,
+                    ego_vy,
                     poses_x,
                     poses_y,
+                    poses_theta,
+                    vels_x,
+                    vels_y=vels_y,
                     ego_idx=0,
                 )
+                rivals_rel = [(rx, ry) for rx, ry, _vx, _vy in rivals_rel_state]
                 opp_rel = rivals_rel[0] if rivals_rel else None
             else:
                 opp_rel = lidar_rival_tracker.update(
@@ -546,18 +631,14 @@ def run_f1tenth_race(
                     yaw_rate_rad_s=ego_yaw_rate,
                     dt=timestep,
                 )
-                if hasattr(lidar_rival_tracker, "get_confirmed_rivals"):
-                    rivals_rel = [
-                        (float(r[0]), float(r[1])) for r in lidar_rival_tracker.get_confirmed_rivals()
-                    ]
-                else:
-                    rivals_rel = [
-                        (float(t.x[0]), float(t.x[1]))
-                        for t in getattr(lidar_rival_tracker, "_tracks", [])
-                        if t.hits >= lidar_rival_tracker.min_hits
-                    ]
-                if opp_rel is not None and not rivals_rel:
-                    rivals_rel = [opp_rel]
+                rivals_rel_state = [
+                    (float(t.x[0]), float(t.x[1]), float(t.x[2]) - ego_speed, float(t.x[3]))
+                    for t in getattr(lidar_rival_tracker, "_tracks", [])
+                    if t.hits >= lidar_rival_tracker.min_hits and float(t.x[0]) > -0.25
+                ]
+                if opp_rel is not None and not rivals_rel_state:
+                    rivals_rel_state = [(float(opp_rel[0]), float(opp_rel[1]), 0.0, 0.0)]
+                rivals_rel = [(rx, ry) for rx, ry, _vx, _vy in rivals_rel_state]
 
             if slam_racing and not phase2_active and grid_mapper is not None:
                 if (
@@ -650,31 +731,69 @@ def run_f1tenth_race(
                 loc_pose = (loc_x, loc_y, loc_theta)
 
                 rival_lat_offset = 0.0
+                overtake_speed_scale = 1.0
                 close_rival = False
-                max_lat_avoid = max(0.0, phase2_half_width_m - 0.42)
-                for rx, ry in rivals_rel:
-                    dist_r = math.hypot(rx, ry)
-                    if rx > -0.40 and dist_r < 1.85:
-                        close_rival = True
-                        break
-                    if 0.0 < rx < 5.0 and abs(ry) < 1.2:
-                        shift_mag = min(0.55, max_lat_avoid)
-                        rival_lat_offset = -shift_mag if ry >= 0.0 else shift_mag
-                        break
+                if frenet_planner is not None and rivals_rel_state:
+                    rival_lat_offset, overtake_speed_scale, frenet_dbg = frenet_planner.plan(
+                        ego_x=loc_x,
+                        ego_y=loc_y,
+                        ego_theta=loc_theta,
+                        ego_speed=ego_speed,
+                        raceline=opt_raceline,
+                        scan=ego_scan,
+                        scan_angles=scan_angles,
+                        rivals=rivals_rel_state,
+                        half_width_m=phase2_half_width_m,
+                    )
+                    min_pred_r = float(frenet_dbg.get("min_rival_dist", float("inf")))
+                    for rx, ry, _vxr, _vyr in rivals_rel_state:
+                        dist_r = math.hypot(rx, ry)
+                        if rx > -0.25 and dist_r < 0.78:
+                            close_rival = True
+                            break
+                        if min_pred_r < 0.58 and rx > -0.25 and dist_r < 1.35:
+                            close_rival = True
+                            break
+                else:
+                    max_lat_avoid = max(0.0, phase2_half_width_m - 0.42)
+                    for rx, ry in rivals_rel:
+                        dist_r = math.hypot(rx, ry)
+                        if rx > -0.40 and dist_r < 1.85:
+                            close_rival = True
+                            break
+                        if 0.0 < rx < 5.0 and abs(ry) < 1.2:
+                            shift_mag = min(0.55, max_lat_avoid)
+                            rival_lat_offset = -shift_mag if ry >= 0.0 else shift_mag
+                            break
 
-                lookahead_m = float(np.clip(0.95 + 0.18 * ego_speed, 0.95, 2.20))
-                rl_steer, rl_speed, _ = _compute_raceline_pure_pursuit(
-                    pose_x=loc_x,
-                    pose_y=loc_y,
-                    pose_theta=loc_theta,
-                    raceline=opt_raceline,
-                    speeds=opt_speeds,
-                    wheelbase=wheelbase,
-                    lookahead_m=lookahead_m,
-                    s_min=s_min,
-                    s_max=s_max,
-                    lateral_offset_m=rival_lat_offset,
-                )
+                if ctrl_mode == "lqr" and lqr_ctrl is not None:
+                    rl_steer, rl_speed, _ = lqr_ctrl.compute_control(
+                        pose_x=loc_x,
+                        pose_y=loc_y,
+                        pose_theta=loc_theta,
+                        speed_mps=ego_speed,
+                        raceline=opt_raceline,
+                        speeds=opt_speeds,
+                        wheelbase=wheelbase,
+                        s_min=s_min,
+                        s_max=s_max,
+                        lateral_offset_m=rival_lat_offset,
+                        dt=timestep,
+                    )
+                else:
+                    lookahead_m = float(np.clip(0.95 + 0.18 * ego_speed, 0.95, 2.20))
+                    rl_steer, rl_speed, _ = _compute_raceline_pure_pursuit(
+                        pose_x=loc_x,
+                        pose_y=loc_y,
+                        pose_theta=loc_theta,
+                        raceline=opt_raceline,
+                        speeds=opt_speeds,
+                        wheelbase=wheelbase,
+                        lookahead_m=lookahead_m,
+                        s_min=s_min,
+                        s_max=s_max,
+                        lateral_offset_m=rival_lat_offset,
+                    )
 
                 min_any = float(np.min(ego_scan))
                 if (
@@ -688,7 +807,8 @@ def run_f1tenth_race(
                 else:
                     w_wall = float(np.clip((min_any - 0.42) / 0.28, 0.0, 1.0))
                     w_corr = float(np.clip((ctrl.min_front_dist_m - 0.85) / 0.50, 0.0, 1.0))
-                    w_rl = 0.85 * w_wall * w_corr
+                    w_rl_base = float(ctrl_params.get("w_rl", 0.94 if ctrl_mode == "lqr" else 0.85))
+                    w_rl = float(np.clip(w_rl_base, 0.0, 1.0)) * w_wall * w_corr
                     raw_steer = float(np.clip(w_rl * rl_steer + (1.0 - w_rl) * ctrl.steering_rad, s_min, s_max))
                     max_delta = 3.2 * timestep
                     steer_cmd = float(
@@ -703,12 +823,14 @@ def run_f1tenth_race(
                     d_corr = float(np.percentile(ego_scan[corr_mask], 15)) if np.any(corr_mask) else min_any
                     v_safe = math.sqrt(2.0 * 4.2 * max(0.15, d_corr - 0.45))
                     blended_spd = min(rl_speed, v_safe, float(max_speed), float(v_max_env))
-                    if abs(rival_lat_offset) > 0.05:
+                    if frenet_planner is not None and rivals_rel_state:
+                        blended_spd *= overtake_speed_scale
+                    elif abs(rival_lat_offset) > 0.05:
                         blended_spd = min(blended_spd, float(max_speed) * 0.85)
                     if min_any < 0.55 or ctrl.min_front_dist_m < 1.10:
                         blended_spd = min(blended_spd, float(ctrl.target_speed_mps))
                     speed_cmd = float(np.clip(blended_spd, max(-1.5, v_min), min(max_speed, v_max_env)))
-                    status_str = f"SLAM-P2 AMCL+RACELINE (v={speed_cmd:.2f})"
+                    status_str = f"SLAM-P2 AMCL+{ctrl_mode.upper()} (v={speed_cmd:.2f})"
             prev_steer_cmd = steer_cmd
 
             actions = np.zeros((num_agents, 2), dtype=np.float32)
@@ -798,9 +920,9 @@ def run_f1tenth_race(
                         phase2_half_width_m = half_width_m
                         opt_kwargs: Dict[str, Any] = {
                             "half_width_m": half_width_m,
-                            "margin_m": 0.38,
+                            "margin_m": 0.42,
                             "mu_lat": 0.85,
-                            "a_brake": 5.0,
+                            "a_brake": 4.8,
                             "a_accel": 4.5,
                             "v_max": min(float(max_speed), v_max_env),
                             "iters": 25,
@@ -871,6 +993,8 @@ def run_f1tenth_race(
         "wall_time_sec": wall_time,
         "headless": not use_gui,
         "slam_racing": bool(slam_racing),
+        "controller": ctrl_mode,
+        "frenet_overtake": bool(frenet_overtake),
     }
     if slam_opt_info is not None:
         report["slam_info"] = slam_opt_info
@@ -886,12 +1010,36 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--map", default="Spielberg", help="Resmi F1TENTH pisti (örn. Spielberg, Monza, Austin, Budapest)")
     parser.add_argument("--rivals", type=int, default=0, help="Pure-Pursuit AI rakip araç sayısı (0..2)")
     parser.add_argument("--laps", type=int, default=2, help="Hedef tur sayısı (varsayılan: 2)")
-    parser.add_argument("--max-steps", type=int, default=12000, help="Azami simülasyon adımı (varsayılan: 12000 = 120s)")
+    parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help="Azami simülasyon adımı (varsayılan: otomatik, max(12000, laps*9000))",
+    )
     parser.add_argument("--max-speed", type=float, default=6.5, help="Azami hedef hız m/s")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--headless", action="store_true", help="Pencere açmadan maksimum hızda koştur")
     parser.add_argument("--oracle-rival", action="store_true", help="Rakip pozisyonu için saf LiDAR yerine simülatör oracle poses_x/poses_y kullan")
     parser.add_argument("--slam-racing", action="store_true", help="1. turda SLAM haritalama yap, 2+ turlarda AMCL + optimize yarış çizgisi kullan")
+    parser.add_argument(
+        "--controller",
+        choices=("lqr", "pure_pursuit"),
+        default="lqr",
+        help="Phase-2 yarış çizgisi takip kontrolcüsü (varsayılan: lqr)",
+    )
+    parser.add_argument(
+        "--frenet-overtake",
+        action="store_true",
+        dest="frenet_overtake",
+        help="Phase-2 çok adaylı Frenet sollama planlayıcısını etkinleştir (varsayılan: açık)",
+    )
+    parser.add_argument(
+        "--no-frenet-overtake",
+        action="store_false",
+        dest="frenet_overtake",
+        help="Phase-2 Frenet sollama planlayıcısını devre dışı bırak",
+    )
+    parser.set_defaults(frenet_overtake=True)
     parser.add_argument("--record-telemetry", type=str, default=None, help="JSONL telemetri kayıt dosyası yolu")
     parser.add_argument("--json", action="store_true", help="Sonucu JSON yazdır")
     args = parser.parse_args(argv)
@@ -908,6 +1056,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         oracle_rival=args.oracle_rival,
         slam_racing=args.slam_racing,
         record_telemetry=args.record_telemetry,
+        controller=args.controller,
+        frenet_overtake=args.frenet_overtake,
     )
     if args.json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))
