@@ -72,8 +72,18 @@
                 <button id="btn-cam-bumper" class="px-2 py-1 rounded font-bold bg-slate-800 text-slate-300 transition hover:bg-slate-700">Tampon</button>
             </div>
 
-            <!-- Sağ: Sürüş Modu, Veri Kaydı, Mühendislik Ayarları ve ESP32 Bağlantısı -->
+            <!-- Sağ: Yarışma Profili, Hava, Veri Kaydı, Mühendislik Ayarları ve ESP32 Bağlantısı -->
             <div class="flex items-center gap-2">
+                <!-- Tek Tıkla Yarışma Pisti Profili Seçici -->
+                <div class="flex items-center gap-1.5 bg-slate-950/90 px-2 py-1 rounded-lg border border-cyan-500/35 text-xs">
+                    <span class="text-cyan-400 font-bold text-[10px]">PİST:</span>
+                    <select id="sel-track-profile" class="bg-transparent text-slate-100 font-bold text-xs focus:outline-none cursor-pointer" title="Tek Tıkla Yarışma Pisti Profili">
+                        <option value="default" class="bg-slate-900">Default</option>
+                        <option value="bfmc_smart_city" class="bg-slate-900">BFMC Smart City</option>
+                        <option value="carolo_cup" class="bg-slate-900">Carolo-Cup White-Line</option>
+                        <option value="roboracer_f1tenth" class="bg-slate-900">RoboRacer / F1TENTH</option>
+                    </select>
+                </div>
                 <!-- Gece / Sis / Gündüz Hızlı Geçiş -->
                 <button id="btn-weather-mode" class="px-2.5 py-1.5 text-xs rounded-lg font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition" title="Işık ve Hava Koşulu [N]">
                     ☀️ GÜNDÜZ
@@ -172,9 +182,10 @@
                         </div>
                         <div class="flex items-center gap-1.5">
                             <select id="sel-competition-profile" class="bg-slate-900 text-slate-100 text-[11px] font-bold px-2 py-0.5 rounded border border-slate-700 focus:outline-none focus:border-cyan-400">
+                                <option value="default">Default</option>
                                 <option value="bfmc_smart_city">BFMC Smart City</option>
+                                <option value="carolo_cup">Carolo-Cup White-Line</option>
                                 <option value="roboracer_f1tenth">RoboRacer / F1TENTH</option>
-                                <option value="carolo_cup">Carolo-Cup</option>
                             </select>
                             <button id="btn-reset-referee" title="Hakem Skorunu Sıfırla" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 border border-slate-700">↺</button>
                         </div>
@@ -205,8 +216,24 @@
                         <div class="bg-slate-900/80 rounded px-1 py-0.5 border border-slate-800/80 text-slate-300" title="Duvar Teması">DUVAR <span id="ref-wall-stat" class="text-emerald-400 font-bold">0</span></div>
                     </div>
                     <div class="flex items-center justify-between text-[10px] px-1">
-                        <span id="ref-profile-desc" class="text-slate-400 truncate max-w-[215px]">BFMC Smart City Kuralları Aktif</span>
+                        <span id="ref-profile-desc" class="text-slate-400 truncate max-w-[215px]">Standart Pist Kuralları Aktif</span>
                         <span id="ref-last-event" class="text-emerald-400 font-bold font-mono">TEMİZ SÜRÜŞ</span>
+                    </div>
+                </div>
+
+                <!-- Sağ Alt: Canlı Hayalet Araç (Ghost-Car) Delta Karşılaştırma Rozeti -->
+                <div id="ghost-delta-hud" class="hidden absolute bottom-3 right-3 glass-panel px-3 py-2 rounded-xl shadow-2xl border border-cyan-500/45 z-10 text-xs font-mono space-y-1">
+                    <div class="flex items-center justify-between gap-3 border-b border-slate-800 pb-1">
+                        <span class="text-[10px] font-bold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
+                            <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
+                            GHOST DELTA
+                        </span>
+                        <span id="hud-ghost-source" class="text-[10px] text-slate-400">JSONL</span>
+                    </div>
+                    <div class="flex items-center gap-3 text-[11px]">
+                        <span id="hud-ghost-dt" class="font-bold text-cyan-300">Δt: +0.00s</span>
+                        <span id="hud-ghost-dv" class="font-bold text-emerald-300">ΔHız: +0.00 m/s</span>
+                        <span id="hud-ghost-dd" class="font-bold text-amber-300">ΔMesafe: 0.00m</span>
                     </div>
                 </div>
 
@@ -298,12 +325,22 @@
 
                         <!-- 5. HAYALET ARAÇ (GHOST CAR) & PİST EDİTÖRÜ -->
                         <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-2">
-                            <div class="font-bold text-purple-400 flex justify-between">
+                            <div class="font-bold text-cyan-400 flex justify-between">
                                 <span>5. ZAMAN YARIŞI & HAYALET ARAÇ</span>
-                                <input id="chk-ghost" type="checkbox" checked class="accent-purple-500">
+                                <input id="chk-ghost" type="checkbox" checked class="accent-cyan-400">
                             </div>
                             <div class="text-[11px] text-slate-400">
-                                En iyi turunuz kaydedilir ve şeffaf <span class="text-purple-300 font-semibold">Hayalet Araç (Ghost Car)</span> olarak sizinle yarışır. Sağ üstteki radar haritasında noktaları sürükleyerek pisti değiştirebilirsiniz.
+                                En iyi turunuz veya yüklediğiniz referans JSONL sürüşü şeffaf <span class="text-cyan-300 font-semibold">Turkuaz Hayalet Araç (Ghost Car)</span> olarak sizinle yarışır.
+                            </div>
+                            <div class="pt-1.5 border-t border-slate-800 space-y-1.5">
+                                <div class="flex items-center justify-between text-[10px]">
+                                    <span class="text-cyan-300 font-bold">👻 Ghost-Car Referans JSONL</span>
+                                    <span id="lbl-ghost-status" class="font-mono text-slate-400">En İyi Tur</span>
+                                </div>
+                                <div class="flex items-center gap-1.5">
+                                    <input id="inp-ghost-jsonl" type="file" accept=".jsonl,.json,.txt" class="block flex-1 min-w-0 text-[10px] text-slate-300 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-[10px] file:font-bold file:bg-slate-800 file:text-cyan-300 hover:file:bg-slate-700">
+                                    <button id="btn-clear-ghost-jsonl" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold shrink-0">Temizle</button>
+                                </div>
                             </div>
                             <button id="btn-trigger-park" class="w-full py-1.5 rounded bg-sky-700 hover:bg-sky-600 text-white font-bold">
                                 🅿️ OTONOM PARALEL PARK GÖREVİNİ BAŞLAT
@@ -361,6 +398,26 @@
                                     <button id="btn-replay-exit" disabled class="px-2 py-1 rounded bg-slate-800 text-slate-400 text-[10px] font-bold disabled:opacity-40">⏹ Canlıya Dön</button>
                                     <input id="sld-replay-scrub" type="range" min="0" max="0" value="0" disabled class="flex-1 accent-cyan-400 h-1.5 bg-slate-800 rounded-lg">
                                 </div>
+                            </div>
+                        </div>
+
+                        <!-- 9. CANLI 3B YÖRÜNGE ISI HARİTASI (TRAJECTORY HEATMAP) -->
+                        <div class="bg-slate-950/80 p-2.5 rounded-xl border border-cyan-500/30 space-y-2">
+                            <div class="font-bold text-cyan-300 flex justify-between items-center">
+                                <span>9. 3B YÖRÜNGE ISI HARİTASI (HEATMAP)</span>
+                                <input id="chk-heatmap" type="checkbox" checked class="accent-cyan-400">
+                            </div>
+                            <div class="flex items-center gap-1.5">
+                                <select id="sel-heatmap-mode" class="flex-1 bg-slate-900 text-slate-100 text-[11px] font-bold px-2 py-1 rounded border border-slate-700 focus:outline-none focus:border-cyan-400">
+                                    <option value="speed">Hız (Speed)</option>
+                                    <option value="steer">Direksiyon/Kayma (Steer)</option>
+                                    <option value="brake">Fren/Acil (Brake)</option>
+                                </select>
+                                <button id="btn-clear-heatmap" class="px-2.5 py-1 rounded bg-rose-900/70 hover:bg-rose-800 text-rose-100 text-[11px] font-bold">🗑️ Temizle</button>
+                            </div>
+                            <div class="flex justify-between text-[10px] text-slate-400 font-mono">
+                                <span>Sabit VBO (4000 Nokta)</span>
+                                <span id="lbl-heatmap-count">0 / 4000</span>
                             </div>
                         </div>
                     </div>
@@ -2930,6 +2987,358 @@ function exportTelemetryJsonl(triggerDownload = true) {
 }
 
 // =========================================================================
+// 5.4 YARIŞMA PİST PROFİLLERİ, 3B ISI HARİTASI VBO & GHOST JSONL ÇEKİRDEĞİ
+// =========================================================================
+let whiteLineMode = false;
+let activeCompetitionProfileId = 'default';
+
+let COMPETITION_PROFILES = {
+    default: {
+        id: 'default',
+        name: 'Default',
+        display_name: 'Default',
+        description: 'Standart Grand Circuit: Duba, kutu, koni, yaya ve DUR levhası',
+        max_speed_mps: 9.5,
+        stop_hold_sec: 2.5,
+        max_flags_dq: 3,
+        whiteLineMode: false,
+        laneStyle: 'standard',
+        penalties: { stop_violation: 15, red_light_violation: 20, pedestrian_violation: 25, lane_departure: 5, wall_contact: 10 },
+        obstacles: [
+            { id: 1, cls: 0, x: 24.0, y: 2.8, radius: 0.24, isDyn: true, wpIdx: 15, speed: 2.5, heading: 0.0 },
+            { id: 2, cls: 1, x: 18.0, y: 2.3, radius: 0.24, isDyn: false },
+            { id: 3, cls: 1, x: 22.0, y: 25.5, radius: 0.24, isDyn: false },
+            { id: 4, cls: 2, x: 27.0, y: 17.5, radius: 0.14, isDyn: false },
+            { id: 5, cls: 2, x: 27.0, y: 18.5, radius: 0.14, isDyn: false },
+            { id: 6, cls: 3, x: 15.0, y: 25.0, radius: 0.22, isDyn: true, pDist: 1.4, pDir: 1, originY: 25.0 },
+            { id: 7, cls: 4, x: 32.5, y: 8.5, radius: 0.20, isDyn: false, signSubType: 'stop' }
+        ]
+    },
+    bfmc_smart_city: {
+        id: 'bfmc_smart_city',
+        name: 'BFMC Smart City',
+        display_name: 'BFMC Smart City',
+        description: 'Şehir içi otonom: DUR, trafik ışığı, yaya geçidi & park',
+        max_speed_mps: 5.5,
+        stop_hold_sec: 2.5,
+        max_flags_dq: 3,
+        whiteLineMode: false,
+        laneStyle: 'bfmc_two_lane',
+        penalties: { stop_violation: 15, red_light_violation: 20, pedestrian_violation: 25, lane_departure: 5, wall_contact: 10 },
+        obstacles: [
+            { id: 101, cls: 0, x: 24.0, y: 2.35, radius: 0.24, isDyn: true, wpIdx: 15, speed: 1.8, heading: 0.0 },
+            { id: 102, cls: 4, x: 16.5, y: 1.9, radius: 0.20, isDyn: false, signSubType: 'stop' },
+            { id: 103, cls: 14, x: 29.5, y: 1.9, radius: 0.20, isDyn: true, cycleTimer: 0.0, signSubType: 'light_red' },
+            { id: 104, cls: 5, x: 14.2, y: 24.1, radius: 0.20, isDyn: false, signSubType: 'crosswalk' },
+            { id: 105, cls: 13, x: 15.0, y: 25.0, radius: 0.45, isDyn: false, signSubType: 'zebra_crossing' },
+            { id: 106, cls: 3, x: 15.0, y: 25.0, radius: 0.22, isDyn: true, pDist: 1.4, pDir: 1, originY: 25.0 },
+            { id: 107, cls: 7, x: 32.5, y: 8.6, radius: 0.20, isDyn: false, signSubType: 'priority' },
+            { id: 108, cls: 8, x: 39.2, y: 6.5, radius: 0.20, isDyn: false, signSubType: 'highway_entry' },
+            { id: 109, cls: 9, x: 41.2, y: 21.0, radius: 0.20, isDyn: false, signSubType: 'highway_exit' },
+            { id: 110, cls: 6, x: 19.5, y: 8.1, radius: 0.20, isDyn: false, signSubType: 'park' },
+            { id: 111, cls: 1, x: 22.0, y: 25.5, radius: 0.24, isDyn: false }
+        ]
+    },
+    carolo_cup: {
+        id: 'carolo_cup',
+        name: 'Carolo-Cup White-Line',
+        display_name: 'Carolo-Cup White-Line',
+        description: 'Bariyersiz beyaz şerit takibi, yaya geçidi, DUR & paralel park',
+        max_speed_mps: 6.5,
+        stop_hold_sec: 2.5,
+        max_flags_dq: 3,
+        whiteLineMode: true,
+        laneStyle: 'carolo_white_line',
+        penalties: { stop_violation: 15, red_light_violation: 20, pedestrian_violation: 25, lane_departure: 8, wall_contact: 12 },
+        obstacles: [
+            { id: 201, cls: 0, x: 25.0, y: 2.35, radius: 0.24, isDyn: true, wpIdx: 16, speed: 2.0, heading: 0.0 },
+            { id: 202, cls: 1, x: 18.0, y: 2.35, radius: 0.24, isDyn: false },
+            { id: 203, cls: 1, x: 22.0, y: 25.45, radius: 0.24, isDyn: false },
+            { id: 204, cls: 5, x: 14.2, y: 24.1, radius: 0.20, isDyn: false, signSubType: 'crosswalk' },
+            { id: 205, cls: 13, x: 15.0, y: 25.0, radius: 0.45, isDyn: false, signSubType: 'zebra_crossing' },
+            { id: 206, cls: 3, x: 15.0, y: 25.0, radius: 0.22, isDyn: true, pDist: 1.4, pDir: 1, originY: 25.0 },
+            { id: 207, cls: 4, x: 32.5, y: 8.6, radius: 0.20, isDyn: false, signSubType: 'stop' },
+            { id: 208, cls: 6, x: 19.5, y: 8.1, radius: 0.20, isDyn: false, signSubType: 'park' }
+        ]
+    },
+    roboracer_f1tenth: {
+        id: 'roboracer_f1tenth',
+        name: 'RoboRacer / F1TENTH',
+        display_name: 'RoboRacer / F1TENTH',
+        description: 'Yüksek hızlı pist yarışı: Apex konileri, rakip araç & temiz tur',
+        max_speed_mps: 9.5,
+        stop_hold_sec: 0.0,
+        max_flags_dq: 3,
+        whiteLineMode: false,
+        laneStyle: 'roboracer_circuit',
+        penalties: { stop_violation: 5, red_light_violation: 10, pedestrian_violation: 20, lane_departure: 4, wall_contact: 15 },
+        obstacles: [
+            { id: 301, cls: 0, x: 24.0, y: 2.8, radius: 0.24, isDyn: true, wpIdx: 15, speed: 4.0, heading: 0.0 },
+            { id: 302, cls: 0, x: 16.0, y: 25.0, radius: 0.24, isDyn: true, wpIdx: 92, speed: 3.6, heading: Math.PI },
+            { id: 303, cls: 2, x: 18.0, y: 2.3, radius: 0.14, isDyn: false },
+            { id: 304, cls: 2, x: 27.0, y: 17.5, radius: 0.14, isDyn: false },
+            { id: 305, cls: 2, x: 27.0, y: 18.5, radius: 0.14, isDyn: false },
+            { id: 306, cls: 2, x: 35.0, y: 14.8, radius: 0.14, isDyn: false }
+        ]
+    }
+};
+
+function resolveTrackProfileId(profileId) {
+    if (profileId === 'carolo_cup_white_line') return 'carolo_cup';
+    return COMPETITION_PROFILES[profileId] ? profileId : 'default';
+}
+
+function getActiveProfile() {
+    return COMPETITION_PROFILES[activeCompetitionProfileId] || COMPETITION_PROFILES.default;
+}
+
+/** Switch competition track profile, whiteLineMode, obstacles, and recompute track dynamics. */
+function applyTrackProfileCore(profileId) {
+    const resolvedId = resolveTrackProfileId(profileId);
+    activeCompetitionProfileId = resolvedId;
+    const prof = getActiveProfile();
+    whiteLineMode = !!prof.whiteLineMode;
+
+    if (Number.isFinite(Number(prof.max_speed_mps))) {
+        TUNING.maxSpeedLimit = Number(prof.max_speed_mps);
+    }
+    if (Array.isArray(prof.obstacles)) {
+        OBSTACLES = prof.obstacles.map(o => Object.assign({}, o));
+    }
+    recomputeTrackDynamics();
+    computeRacingLine();
+    return prof;
+}
+
+// --- Pre-allocated 3D Trajectory Heatmap VBO Buffers (zero per-frame alloc) ---
+const HEATMAP_MAX_POINTS = 4000;
+const heatmapPositions = new Float32Array(HEATMAP_MAX_POINTS * 3);
+const heatmapColors = new Float32Array(HEATMAP_MAX_POINTS * 3);
+const heatmapSpeedSamples = new Float32Array(HEATMAP_MAX_POINTS);
+const heatmapSteerSamples = new Float32Array(HEATMAP_MAX_POINTS);
+const heatmapBrakeSamples = new Float32Array(HEATMAP_MAX_POINTS);
+let heatmapPointCount = 0;
+let heatmapEnabled = true;
+let heatmapColorMode = 'speed';
+let _lastHeatmapX = NaN;
+let _lastHeatmapY = NaN;
+
+function computeHeatmapColorInto(mode, speedNorm, steerNorm, brakeVal, outArr, offset) {
+    let r = 0.1, g = 0.85, b = 0.55;
+    if (mode === 'steer') {
+        const u = Math.max(0.0, Math.min(1.0, steerNorm));
+        if (u < 0.5) {
+            const k = u * 2.0;
+            r = 0.10 + 0.90 * k;
+            g = 0.85 - 0.10 * k;
+            b = 0.45 - 0.35 * k;
+        } else {
+            const k = (u - 0.5) * 2.0;
+            r = 1.00 - 0.05 * k;
+            g = 0.75 - 0.57 * k;
+            b = 0.10 + 0.80 * k;
+        }
+    } else if (mode === 'brake') {
+        const u = Math.max(0.0, Math.min(1.0, brakeVal));
+        if (u >= 0.95) {
+            r = 1.0; g = 0.08; b = 0.18;
+        } else if (u > 0.02) {
+            r = 1.0; g = 0.72 - 0.42 * u; b = 0.10;
+        } else {
+            r = 0.08; g = 0.78; b = 0.68;
+        }
+    } else {
+        const u = Math.max(0.0, Math.min(1.0, speedNorm));
+        if (u < 0.33) {
+            const k = u / 0.33;
+            r = 0.15 * (1.0 - k);
+            g = 0.40 + 0.50 * k;
+            b = 1.00;
+        } else if (u < 0.66) {
+            const k = (u - 0.33) / 0.33;
+            r = 0.15 * k;
+            g = 0.90 + 0.05 * k;
+            b = 1.00 - 0.65 * k;
+        } else {
+            const k = (u - 0.66) / 0.34;
+            r = 0.15 + 0.85 * k;
+            g = 0.95 - 0.75 * k;
+            b = 0.35 - 0.20 * k;
+        }
+    }
+    outArr[offset] = r;
+    outArr[offset + 1] = g;
+    outArr[offset + 2] = b;
+}
+
+function recolorHeatmapBuffer() {
+    for (let i = 0; i < heatmapPointCount; i++) {
+        computeHeatmapColorInto(
+            heatmapColorMode,
+            heatmapSpeedSamples[i],
+            heatmapSteerSamples[i],
+            heatmapBrakeSamples[i],
+            heatmapColors,
+            i * 3
+        );
+    }
+}
+
+function setHeatmapColorMode(mode) {
+    heatmapColorMode = (mode === 'steer' || mode === 'brake') ? mode : 'speed';
+    recolorHeatmapBuffer();
+}
+
+function recordHeatmapSample(wx, wy, speed, steer, isDrifting, brakeCmd, emergencyBrake, maxSpeed = 9.5, maxSteer = 0.56) {
+    if (!Number.isFinite(wx) || !Number.isFinite(wy)) return false;
+    const speedNorm = Math.max(0.0, Math.min(1.0, Math.abs(Number(speed) || 0.0) / Math.max(1.0, Number(maxSpeed) || 9.5)));
+    const rawSteerNorm = Math.abs(Number(steer) || 0.0) / Math.max(0.1, Number(maxSteer) || 0.56);
+    const steerNorm = Math.max(0.0, Math.min(1.0, isDrifting ? Math.max(0.85, rawSteerNorm) : rawSteerNorm));
+    const brakeVal = emergencyBrake ? 1.0 : Math.max(0.0, Math.min(0.9, Number(brakeCmd) || 0.0));
+
+    const threeX = wx - TRACK_WIDTH_M / 2.0;
+    const threeY = 0.028;
+    const threeZ = -(wy - TRACK_HEIGHT_M / 2.0);
+
+    const moved = (!Number.isFinite(_lastHeatmapX) || Math.hypot(wx - _lastHeatmapX, wy - _lastHeatmapY) >= 0.04);
+    let writeIdx;
+    if (moved || heatmapPointCount === 0) {
+        if (heatmapPointCount >= HEATMAP_MAX_POINTS) {
+            heatmapPositions.copyWithin(0, 3);
+            heatmapColors.copyWithin(0, 3);
+            heatmapSpeedSamples.copyWithin(0, 1);
+            heatmapSteerSamples.copyWithin(0, 1);
+            heatmapBrakeSamples.copyWithin(0, 1);
+            writeIdx = HEATMAP_MAX_POINTS - 1;
+        } else {
+            writeIdx = heatmapPointCount;
+            heatmapPointCount += 1;
+        }
+        _lastHeatmapX = wx;
+        _lastHeatmapY = wy;
+    } else {
+        writeIdx = heatmapPointCount - 1;
+    }
+
+    const vOff = writeIdx * 3;
+    heatmapPositions[vOff] = threeX;
+    heatmapPositions[vOff + 1] = threeY;
+    heatmapPositions[vOff + 2] = threeZ;
+    heatmapSpeedSamples[writeIdx] = speedNorm;
+    heatmapSteerSamples[writeIdx] = steerNorm;
+    heatmapBrakeSamples[writeIdx] = brakeVal;
+    computeHeatmapColorInto(heatmapColorMode, speedNorm, steerNorm, brakeVal, heatmapColors, vOff);
+    return true;
+}
+
+function clearHeatmapSamples() {
+    heatmapPointCount = 0;
+    _lastHeatmapX = NaN;
+    _lastHeatmapY = NaN;
+}
+
+// --- Ghost-Car Referans JSONL Parser, Pose Interpolator & Delta Metrics ---
+let ghostRefFrames = [];
+
+function normalizeJsonlPoseRecord(obj) {
+    if (!obj || typeof obj !== 'object') return null;
+    const tRaw = (obj.t_sec !== undefined) ? obj.t_sec : obj.t;
+    const xRaw = obj.x;
+    const yRaw = obj.y;
+    const hRaw = (obj.heading_rad !== undefined) ? obj.heading_rad : obj.heading;
+    const vRaw = (obj.speed_mps !== undefined) ? obj.speed_mps : obj.speed;
+
+    const t_sec = Number(tRaw);
+    const x = Number(xRaw);
+    const y = Number(yRaw);
+    const heading_rad = Number.isFinite(Number(hRaw)) ? Number(hRaw) : 0.0;
+    const speed_mps = Number.isFinite(Number(vRaw)) ? Number(vRaw) : 0.0;
+    if (!Number.isFinite(t_sec) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return { t_sec, x, y, heading_rad, speed_mps };
+}
+
+function parseGhostJsonlText(text) {
+    if (typeof text !== 'string' || !text.trim()) return [];
+    const out = [];
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+        const s = lines[i].trim();
+        if (!s) continue;
+        try {
+            const parsed = JSON.parse(s);
+            const norm = normalizeJsonlPoseRecord(parsed);
+            if (norm) out.push(norm);
+        } catch (_) {}
+    }
+    out.sort((a, b) => a.t_sec - b.t_sec);
+    return out;
+}
+
+function interpolateGhostPoseAtTime(frames, tSec) {
+    if (!frames || frames.length === 0) return null;
+    if (frames.length === 1 || tSec <= frames[0].t_sec) {
+        const f0 = frames[0];
+        return { t_sec: f0.t_sec, x: f0.x, y: f0.y, heading_rad: f0.heading_rad, speed_mps: f0.speed_mps };
+    }
+    const lastIdx = frames.length - 1;
+    if (tSec >= frames[lastIdx].t_sec) {
+        const fL = frames[lastIdx];
+        return { t_sec: fL.t_sec, x: fL.x, y: fL.y, heading_rad: fL.heading_rad, speed_mps: fL.speed_mps };
+    }
+    let lo = 0, hi = lastIdx;
+    while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (frames[mid].t_sec <= tSec) lo = mid;
+        else hi = mid;
+    }
+    const a = frames[lo];
+    const b = frames[hi];
+    const span = Math.max(1e-6, b.t_sec - a.t_sec);
+    const alpha = Math.max(0.0, Math.min(1.0, (tSec - a.t_sec) / span));
+    return {
+        t_sec: a.t_sec + (b.t_sec - a.t_sec) * alpha,
+        x: a.x + (b.x - a.x) * alpha,
+        y: a.y + (b.y - a.y) * alpha,
+        heading_rad: wrapToPi(a.heading_rad + wrapToPi(b.heading_rad - a.heading_rad) * alpha),
+        speed_mps: a.speed_mps + (b.speed_mps - a.speed_mps) * alpha
+    };
+}
+
+function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
+    const g = interpolateGhostPoseAtTime(frames, egoTSec);
+    if (!g) return null;
+    const deltaDistM = Math.hypot(egoX - g.x, egoY - g.y);
+    const deltaSpeedMps = (Number(egoSpeedMps) || 0.0) - g.speed_mps;
+
+    let closestT = g.t_sec;
+    let bestDistSq = Infinity;
+    if (frames.length === 1) {
+        closestT = frames[0].t_sec;
+    } else {
+        for (let i = 0; i < frames.length - 1; i++) {
+            const p0 = frames[i];
+            const p1 = frames[i + 1];
+            const dx = p1.x - p0.x;
+            const dy = p1.y - p0.y;
+            const l2 = dx * dx + dy * dy;
+            let u = 0.0;
+            if (l2 > 1e-8) {
+                u = Math.max(0.0, Math.min(1.0, ((egoX - p0.x) * dx + (egoY - p0.y) * dy) / l2));
+            }
+            const px = p0.x + u * dx;
+            const py = p0.y + u * dy;
+            const dSq = (egoX - px) * (egoX - px) + (egoY - py) * (egoY - py);
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                closestT = p0.t_sec + u * (p1.t_sec - p0.t_sec);
+            }
+        }
+    }
+    const deltaTSec = (Number(egoTSec) || 0.0) - closestT;
+    return { deltaTSec, deltaSpeedMps, deltaDistM, ghostPose: g };
+}
+
+// =========================================================================
         // 6. THREE.JS 3B SAHNE, MATERYALLER VE KAMERALAR
         // =========================================================================
         const threeCanvas = document.getElementById('three-canvas');
@@ -3067,6 +3476,19 @@ function exportTelemetryJsonl(triggerDownload = true) {
         });
         const raceLine = new THREE.Line(raceLineGeo, raceLineMat);
         scene.add(raceLine);
+
+        // Pist İç & Dış Şerit Kenar Çizgileri (Carolo-Cup White-Line & BFMC Görünümü İçin)
+        function buildEdgeLoopGeometry(pts, yElev = 0.023) {
+            const loopPts = pts.map(pt => worldToThree(pt[0], pt[1], yElev));
+            if (loopPts.length > 0) loopPts.push(loopPts[0].clone());
+            return new THREE.BufferGeometry().setFromPoints(loopPts);
+        }
+        const innerEdgeMat = new THREE.LineBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.72, linewidth: 2 });
+        const outerEdgeMat = new THREE.LineBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.72, linewidth: 2 });
+        const innerEdgeLine = new THREE.Line(buildEdgeLoopGeometry(BOUNDARIES.innerPts, 0.023), innerEdgeMat);
+        const outerEdgeLine = new THREE.Line(buildEdgeLoopGeometry(BOUNDARIES.outerPts, 0.023), outerEdgeMat);
+        scene.add(innerEdgeLine);
+        scene.add(outerEdgeLine);
 
         // Kırmızı/Beyaz Viraj Apex Bordürleri (InstancedMesh - 2 Draw Call)
         function createApexKerbs(innerPts) {
@@ -3989,6 +4411,19 @@ function exportTelemetryJsonl(triggerDownload = true) {
             return grp;
         }
 
+        function createZebraCrosswalk3D() {
+            const grp = new THREE.Group();
+            const stripeGeo = new THREE.BoxGeometry(0.16, 0.008, 1.75);
+            const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45, metalness: 0.05 });
+            for (let i = -2; i <= 2; i++) {
+                const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+                stripe.position.set(i * 0.28, 0.016, 0);
+                stripe.receiveShadow = true;
+                grp.add(stripe);
+            }
+            return grp;
+        }
+
         const obstacleMeshes = [];
 
         function buildObstacleMesh(obs) {
@@ -4018,6 +4453,9 @@ function exportTelemetryJsonl(triggerDownload = true) {
 
             } else if (obs.cls === 3) {
                 grp.add(createPedestrian3D());
+
+            } else if (obs.cls === 13) {
+                grp.add(createZebraCrosswalk3D());
 
             } else if ((obs.cls >= 4 && obs.cls <= 11) || obs.cls >= 14) {
                 grp.add(createTrafficSign3D(obs.signSubType || TARGET_CLASSES[obs.cls] || "stop"));
@@ -4322,6 +4760,7 @@ function exportTelemetryJsonl(triggerDownload = true) {
                 currentLapTime = 0;
                 currentLapTrace = [];
                 ghostPlayTime = 0.0;
+                totalSimTimeSec = 0.0;
                 if (typeof resetRefereeState === 'function') resetRefereeState();
             } else if (k === 'l') {
                 showLidar = !showLidar;
@@ -4831,21 +5270,75 @@ function exportTelemetryJsonl(triggerDownload = true) {
         let lastSkidLeft = null;
         let lastSkidRight = null;
 
-        // Hayalet Araç (Translucent Mor/Mavi Hologram 1:10 RC Araç)
+        // 3B Yörünge Isı Haritası (Pre-allocated VBO, zero per-frame allocation)
+        const heatmapGroup = new THREE.Group();
+        const heatmapGeo = new THREE.BufferGeometry();
+        heatmapGeo.setAttribute('position', new THREE.BufferAttribute(heatmapPositions, 3));
+        heatmapGeo.setAttribute('color', new THREE.BufferAttribute(heatmapColors, 3));
+        heatmapGeo.setDrawRange(0, 0);
+        const heatmapMat = new THREE.LineBasicMaterial({
+            vertexColors: true,
+            transparent: true,
+            opacity: 0.92,
+            linewidth: 2
+        });
+        const heatmapLine = new THREE.Line(heatmapGeo, heatmapMat);
+        heatmapLine.frustumCulled = false;
+        heatmapGroup.add(heatmapLine);
+        heatmapGroup.visible = heatmapEnabled;
+        scene.add(heatmapGroup);
+
+        function updateCarHeatmap(carObj) {
+            if (!carObj) return;
+            recordHeatmapSample(
+                carObj.x,
+                carObj.y,
+                carObj.speed,
+                carObj.steer,
+                carObj.isDrifting,
+                carObj.brakeCmd,
+                carObj.emergencyBrake,
+                carObj.maxSpeed,
+                carObj.maxSteer
+            );
+            heatmapGeo.setDrawRange(0, heatmapPointCount);
+            heatmapGeo.attributes.position.needsUpdate = true;
+            heatmapGeo.attributes.color.needsUpdate = true;
+        }
+
+        function updateCar(dt, collisionObstacles = OBSTACLES) {
+            car.update(dt, collisionObstacles);
+            updateCarHeatmap(car);
+        }
+
+        // Hayalet Araç (Translucent Cyan Hologram 1:10 RC Araç)
         const ghostCarGroup = new THREE.Group();
         const ghostBody = new THREE.Mesh(
-            new THREE.BoxGeometry(0.24, 0.11, 0.44),
+            new THREE.BoxGeometry(0.24, 0.10, 0.44),
             new THREE.MeshStandardMaterial({
-                color: 0xa855f7,
-                emissive: 0x7e22ce,
-                emissiveIntensity: 0.6,
+                color: 0x06b6d4,
+                emissive: 0x0891b2,
+                emissiveIntensity: 0.7,
                 transparent: true,
-                opacity: 0.38,
+                opacity: 0.42,
                 roughness: 0.2
             })
         );
-        ghostBody.position.y = 0.08;
+        ghostBody.position.y = 0.075;
         ghostCarGroup.add(ghostBody);
+        const ghostCanopy = new THREE.Mesh(
+            new THREE.BoxGeometry(0.18, 0.06, 0.22),
+            new THREE.MeshStandardMaterial({
+                color: 0x22d3ee,
+                emissive: 0x06b6d4,
+                emissiveIntensity: 0.8,
+                transparent: true,
+                opacity: 0.50,
+                roughness: 0.15
+            })
+        );
+        ghostCanopy.position.set(0, 0.14, 0.02);
+        ghostCarGroup.add(ghostCanopy);
         ghostCarGroup.visible = false;
         scene.add(ghostCarGroup);
 
@@ -4879,37 +5372,6 @@ function exportTelemetryJsonl(triggerDownload = true) {
         // =========================================================================
         // 10.3 AVRUPA YARIŞMA PROFİLLERİ & CANLI KURAL HAKEMİ (REFEREE ENGINE)
         // =========================================================================
-        let COMPETITION_PROFILES = {
-            bfmc_smart_city: {
-                id: 'bfmc_smart_city',
-                name: 'BFMC Smart City',
-                description: 'Şehir içi otonom: DUR, kırmızı ışık, yaya & paralel park',
-                max_speed_mps: 5.5,
-                stop_hold_sec: 2.5,
-                max_flags_dq: 3,
-                penalties: { stop_violation: 15, red_light_violation: 20, pedestrian_violation: 25, lane_departure: 5, wall_contact: 10 }
-            },
-            roboracer_f1tenth: {
-                id: 'roboracer_f1tenth',
-                name: 'RoboRacer / F1TENTH',
-                description: 'Yüksek hızlı pist yarışı: Apex, sollama ve temiz tur',
-                max_speed_mps: 9.5,
-                stop_hold_sec: 0.0,
-                max_flags_dq: 3,
-                penalties: { stop_violation: 5, red_light_violation: 10, pedestrian_violation: 20, lane_departure: 4, wall_contact: 15 }
-            },
-            carolo_cup: {
-                id: 'carolo_cup',
-                name: 'Carolo-Cup',
-                description: 'Hassas şerit takibi, trafik levhaları & park',
-                max_speed_mps: 6.5,
-                stop_hold_sec: 2.5,
-                max_flags_dq: 3,
-                penalties: { stop_violation: 15, red_light_violation: 20, pedestrian_violation: 25, lane_departure: 8, wall_contact: 12 }
-            }
-        };
-        let activeCompetitionProfileId = 'bfmc_smart_city';
-
         const refereeState = {
             score: 100,
             penalties: 0,
@@ -4930,10 +5392,6 @@ function exportTelemetryJsonl(triggerDownload = true) {
             pedCooldown: 0,
             signTrackers: new Map()
         };
-
-        function getActiveProfile() {
-            return COMPETITION_PROFILES[activeCompetitionProfileId] || COMPETITION_PROFILES.bfmc_smart_city;
-        }
 
         function resetRefereeState() {
             refereeState.score = 100;
@@ -4957,28 +5415,95 @@ function exportTelemetryJsonl(triggerDownload = true) {
             renderRefereeHUD();
         }
 
-        function applyCompetitionProfile(profileId, resetScore = true) {
-            if (COMPETITION_PROFILES[profileId]) {
-                activeCompetitionProfileId = profileId;
-            }
+        function syncTrackProfileThreeVisuals() {
             const prof = getActiveProfile();
-            const sel = document.getElementById('sel-competition-profile');
-            if (sel && sel.value !== activeCompetitionProfileId) sel.value = activeCompetitionProfileId;
+            const style = prof.laneStyle || 'standard';
+
+            // 1. Engel, trafik levhası, ışık ve yaya geçidi 3B meshlerini güncelle
+            for (const item of obstacleMeshes) {
+                scene.remove(item.mesh);
+                disposeGroupResources(item.mesh);
+            }
+            obstacleMeshes.length = 0;
+            for (const obs of OBSTACLES) {
+                const m = buildObstacleMesh(obs);
+                obstacleMeshes.push({ mesh: m, obsRef: obs, lastCls: obs.cls });
+            }
+
+            // 2. Pist şerit stili & Carolo-Cup White-Line görünümü
+            if (typeof pylonGroupMesh !== 'undefined' && pylonGroupMesh) {
+                pylonGroupMesh.visible = !whiteLineMode;
+            }
+            if (typeof kerbGroupMesh !== 'undefined' && kerbGroupMesh) {
+                kerbGroupMesh.visible = !whiteLineMode;
+            }
+            if (typeof innerEdgeLine !== 'undefined' && typeof outerEdgeLine !== 'undefined') {
+                innerEdgeLine.visible = true;
+                outerEdgeLine.visible = true;
+                if (whiteLineMode) {
+                    innerEdgeMat.color.setHex(0xffffff);
+                    innerEdgeMat.opacity = 1.0;
+                    outerEdgeMat.color.setHex(0xffffff);
+                    outerEdgeMat.opacity = 1.0;
+                    clMat.color.setHex(0xffffff);
+                    clLine.visible = true;
+                    roadMat.color.setHex(0x64748b);
+                    raceLineMat.opacity = 0.55;
+                } else if (style === 'roboracer_circuit') {
+                    innerEdgeMat.color.setHex(0xf87171);
+                    innerEdgeMat.opacity = 0.70;
+                    outerEdgeMat.color.setHex(0x38bdf8);
+                    outerEdgeMat.opacity = 0.70;
+                    clLine.visible = false;
+                    roadMat.color.setHex(0xffffff);
+                    raceLineMat.opacity = 0.90;
+                } else if (style === 'bfmc_two_lane') {
+                    innerEdgeMat.color.setHex(0xf8fafc);
+                    innerEdgeMat.opacity = 0.90;
+                    outerEdgeMat.color.setHex(0xf8fafc);
+                    outerEdgeMat.opacity = 0.90;
+                    clMat.color.setHex(0xfacc15);
+                    clLine.visible = true;
+                    roadMat.color.setHex(0xdbeafe);
+                    raceLineMat.opacity = 0.65;
+                } else {
+                    innerEdgeMat.color.setHex(0xf8fafc);
+                    innerEdgeMat.opacity = 0.72;
+                    outerEdgeMat.color.setHex(0xf8fafc);
+                    outerEdgeMat.opacity = 0.72;
+                    clMat.color.setHex(0xffffff);
+                    clLine.visible = true;
+                    roadMat.color.setHex(0xffffff);
+                    raceLineMat.opacity = 0.80;
+                }
+            }
+        }
+
+        function applyCompetitionProfile(profileId, resetScore = true) {
+            const prof = applyTrackProfileCore(profileId);
+            const selComp = document.getElementById('sel-competition-profile');
+            if (selComp && selComp.value !== activeCompetitionProfileId) selComp.value = activeCompetitionProfileId;
+            const selTrack = document.getElementById('sel-track-profile');
+            if (selTrack && selTrack.value !== activeCompetitionProfileId) selTrack.value = activeCompetitionProfileId;
 
             const descEl = document.getElementById('ref-profile-desc');
             if (descEl) descEl.innerText = prof.description || prof.name;
 
             if (Number.isFinite(Number(prof.max_speed_mps))) {
                 const sMax = document.getElementById('sld-maxspeed');
-                if (sMax) {
-                    sMax.value = Number(prof.max_speed_mps);
-                    sMax.oninput();
-                } else {
-                    TUNING.maxSpeedLimit = Number(prof.max_speed_mps);
-                    recomputeTrackDynamics();
-                    computeRacingLine();
-                }
+                const vMax = document.getElementById('val-maxspeed');
+                if (sMax) sMax.value = Number(prof.max_speed_mps);
+                if (vMax) vMax.innerText = Number(prof.max_speed_mps).toFixed(1) + ' m/s';
             }
+
+            syncTrackProfileThreeVisuals();
+            if (typeof rebuildTrackGeometry === 'function') {
+                const newRacePts = RACING_LINE.map(pt => worldToThree(pt[0], pt[1], 0.024));
+                if (newRacePts.length > 0) newRacePts.push(newRacePts[0]);
+                raceLine.geometry.dispose();
+                raceLine.geometry = new THREE.BufferGeometry().setFromPoints(newRacePts);
+            }
+
             if (resetScore) resetRefereeState();
             else renderRefereeHUD();
         }
@@ -5156,27 +5681,41 @@ function exportTelemetryJsonl(triggerDownload = true) {
             }
         }
 
+        function syncProfileSelectOptions(selectEl) {
+            if (!selectEl) return;
+            const order = ['default', 'bfmc_smart_city', 'carolo_cup', 'roboracer_f1tenth'];
+            const keys = order.filter(k => COMPETITION_PROFILES[k]).concat(
+                Object.keys(COMPETITION_PROFILES).filter(k => !order.includes(k))
+            );
+            selectEl.innerHTML = '';
+            for (const id of keys) {
+                const p = COMPETITION_PROFILES[id];
+                const opt = document.createElement('option');
+                opt.value = id;
+                opt.textContent = (id === 'carolo_cup') ? 'Carolo-Cup White-Line' : (p.display_name || p.name || id);
+                opt.className = 'bg-slate-900';
+                selectEl.appendChild(opt);
+            }
+            selectEl.value = activeCompetitionProfileId;
+        }
+
         async function loadCompetitionProfiles() {
             try {
                 const res = await fetch('/api/competition_profiles');
                 const data = await res.json();
                 if (data && data.ok && data.profiles) {
-                    COMPETITION_PROFILES = data.profiles;
-                    const sel = document.getElementById('sel-competition-profile');
-                    if (sel) {
-                        sel.innerHTML = '';
-                        for (const [id, p] of Object.entries(COMPETITION_PROFILES)) {
-                            const opt = document.createElement('option');
-                            opt.value = id;
-                            opt.textContent = p.display_name || p.name || id;
-                            sel.appendChild(opt);
-                        }
+                    for (const [id, p] of Object.entries(data.profiles)) {
+                        COMPETITION_PROFILES[id] = Object.assign({}, COMPETITION_PROFILES[id] || {}, p, {
+                            whiteLineMode: COMPETITION_PROFILES[id] ? COMPETITION_PROFILES[id].whiteLineMode : !!p.white_line_mode,
+                            laneStyle: COMPETITION_PROFILES[id] ? COMPETITION_PROFILES[id].laneStyle : 'standard',
+                            obstacles: COMPETITION_PROFILES[id] ? COMPETITION_PROFILES[id].obstacles : undefined
+                        });
                     }
-                    applyCompetitionProfile(data.default_profile || 'bfmc_smart_city', false);
+                    syncProfileSelectOptions(document.getElementById('sel-competition-profile'));
+                    syncProfileSelectOptions(document.getElementById('sel-track-profile'));
                 }
-            } catch (e) {
-                applyCompetitionProfile('bfmc_smart_city', false);
-            }
+            } catch (_) {}
+            applyCompetitionProfile(activeCompetitionProfileId || 'default', false);
         }
 
         const selCompEl = document.getElementById('sel-competition-profile');
@@ -5186,11 +5725,133 @@ function exportTelemetryJsonl(triggerDownload = true) {
                 e.target.blur();
             });
         }
+        const selTrackProfEl = document.getElementById('sel-track-profile');
+        if (selTrackProfEl) {
+            selTrackProfEl.addEventListener('change', (e) => {
+                applyCompetitionProfile(e.target.value, true);
+                e.target.blur();
+            });
+        }
         const btnResetRefEl = document.getElementById('btn-reset-referee');
         if (btnResetRefEl) {
             btnResetRefEl.onclick = resetRefereeState;
         }
         loadCompetitionProfiles();
+
+        // Heatmap UI Bağlantıları
+        const chkHeatmapEl = document.getElementById('chk-heatmap');
+        if (chkHeatmapEl) {
+            chkHeatmapEl.addEventListener('change', (e) => {
+                heatmapEnabled = !!e.target.checked;
+                heatmapGroup.visible = heatmapEnabled;
+            });
+        }
+        const selHeatmapModeEl = document.getElementById('sel-heatmap-mode');
+        if (selHeatmapModeEl) {
+            selHeatmapModeEl.addEventListener('change', (e) => {
+                setHeatmapColorMode(e.target.value);
+                heatmapGeo.attributes.color.needsUpdate = true;
+                e.target.blur();
+            });
+        }
+        const btnClearHeatmapEl = document.getElementById('btn-clear-heatmap');
+        if (btnClearHeatmapEl) {
+            btnClearHeatmapEl.onclick = () => {
+                clearHeatmapSamples();
+                heatmapGeo.setDrawRange(0, 0);
+                heatmapGeo.attributes.position.needsUpdate = true;
+                heatmapGeo.attributes.color.needsUpdate = true;
+                const cntEl = document.getElementById('lbl-heatmap-count');
+                if (cntEl) cntEl.innerText = `0 / ${HEATMAP_MAX_POINTS}`;
+            };
+        }
+
+        // Ghost-Car Referans JSONL Dosya Yükleyici & Temizle
+        const inpGhostEl = document.getElementById('inp-ghost-jsonl');
+        const btnClearGhostEl = document.getElementById('btn-clear-ghost-jsonl');
+        const lblGhostStatusEl = document.getElementById('lbl-ghost-status');
+        if (inpGhostEl) {
+            inpGhostEl.addEventListener('change', async (e) => {
+                const file = e.target.files && e.target.files[0];
+                if (!file) return;
+                try {
+                    const text = await file.text();
+                    const parsed = parseGhostJsonlText(text);
+                    if (parsed.length > 0) {
+                        ghostRefFrames = parsed;
+                        if (lblGhostStatusEl) lblGhostStatusEl.innerText = `JSONL: ${parsed.length} kare`;
+                    }
+                } catch (err) {
+                    console.warn('Ghost JSONL parse error:', err);
+                }
+            });
+        }
+        if (btnClearGhostEl) {
+            btnClearGhostEl.onclick = () => {
+                ghostRefFrames = [];
+                if (inpGhostEl) inpGhostEl.value = '';
+                if (lblGhostStatusEl) lblGhostStatusEl.innerText = 'En İyi Tur';
+                const hudEl = document.getElementById('ghost-delta-hud');
+                if (hudEl) hudEl.classList.add('hidden');
+            };
+        }
+
+        function updateGhostCarAndDeltaHUD(egoTSec) {
+            const chkGhostEl = document.getElementById('chk-ghost');
+            const showGhost = chkGhostEl ? !!chkGhostEl.checked : true;
+            const hudEl = document.getElementById('ghost-delta-hud');
+            const dtEl = document.getElementById('hud-ghost-dt');
+            const dvEl = document.getElementById('hud-ghost-dv');
+            const ddEl = document.getElementById('hud-ghost-dd');
+            const srcEl = document.getElementById('hud-ghost-source');
+
+            if (ghostRefFrames.length > 0 && showGhost) {
+                const delta = computeGhostDeltaMetrics(car.x, car.y, car.speed, egoTSec, ghostRefFrames);
+                if (delta && delta.ghostPose) {
+                    ghostCarGroup.visible = true;
+                    ghostCarGroup.position.copy(worldToThree(delta.ghostPose.x, delta.ghostPose.y));
+                    ghostCarGroup.rotation.y = delta.ghostPose.heading_rad - Math.PI / 2;
+                    if (hudEl) hudEl.classList.remove('hidden');
+                    if (srcEl) srcEl.innerText = 'JSONL REF';
+                    if (dtEl) {
+                        const s = delta.deltaTSec >= 0 ? '+' : '';
+                        dtEl.innerText = `Δt: ${s}${delta.deltaTSec.toFixed(2)}s`;
+                        dtEl.className = `font-bold ${delta.deltaTSec <= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+                    }
+                    if (dvEl) {
+                        const s = delta.deltaSpeedMps >= 0 ? '+' : '';
+                        dvEl.innerText = `ΔHız: ${s}${delta.deltaSpeedMps.toFixed(2)} m/s`;
+                        dvEl.className = `font-bold ${delta.deltaSpeedMps >= 0 ? 'text-cyan-300' : 'text-amber-300'}`;
+                    }
+                    if (ddEl) {
+                        ddEl.innerText = `ΔMesafe: ${delta.deltaDistM.toFixed(2)}m`;
+                    }
+                    return;
+                }
+            }
+
+            if (bestLapTrace.length > 0 && showGhost && !replayActive) {
+                ghostCarGroup.visible = true;
+                const bestDuration = Math.max(0.1, (bestLapTrace[bestLapTrace.length - 1].t || bestLapTime || 1.0));
+                const gTime = currentLapTime % bestDuration;
+                const gSample = sampleGhostPose(bestLapTrace, gTime);
+                if (gSample) {
+                    ghostCarGroup.position.copy(worldToThree(gSample.x, gSample.y));
+                    ghostCarGroup.rotation.y = gSample.heading - Math.PI / 2;
+                    if (hudEl) hudEl.classList.remove('hidden');
+                    if (srcEl) srcEl.innerText = 'BEST LAP';
+                    const dDist = Math.hypot(car.x - gSample.x, car.y - gSample.y);
+                    const dSpd = car.speed - (Number(gSample.speed) || 0);
+                    if (dtEl) dtEl.innerText = `Δt: ${(currentLapTime - gTime >= 0 ? '+' : '')}${(currentLapTime - gTime).toFixed(2)}s`;
+                    if (dvEl) dvEl.innerText = `ΔHız: ${(dSpd >= 0 ? '+' : '')}${dSpd.toFixed(2)} m/s`;
+                    if (ddEl) ddEl.innerText = `ΔMesafe: ${dDist.toFixed(2)}m`;
+                    return;
+                }
+            }
+
+            ghostCarGroup.visible = false;
+            if (hudEl) hudEl.classList.add('hidden');
+        }
 
         // Kamera Değiştirme
         function set3DCamera(mode) {
@@ -5486,15 +6147,25 @@ function exportTelemetryJsonl(triggerDownload = true) {
             raceLine.geometry.dispose();
             raceLine.geometry = new THREE.BufferGeometry().setFromPoints(newRacePts);
 
+            // 3.5 İç & Dış Şerit Çizgilerini Güncelle
+            if (typeof innerEdgeLine !== 'undefined' && typeof outerEdgeLine !== 'undefined') {
+                innerEdgeLine.geometry.dispose();
+                innerEdgeLine.geometry = buildEdgeLoopGeometry(BOUNDARIES.innerPts, 0.023);
+                outerEdgeLine.geometry.dispose();
+                outerEdgeLine.geometry = buildEdgeLoopGeometry(BOUNDARIES.outerPts, 0.023);
+            }
+
             // 4. Bordür ve dubaları güncelle (önceki geometri ve materyalleri GPU bellekten temizle)
             scene.remove(kerbGroupMesh);
             disposeGroupResources(kerbGroupMesh);
             kerbGroupMesh = createApexKerbs(BOUNDARIES.innerPts);
+            kerbGroupMesh.visible = !whiteLineMode;
             scene.add(kerbGroupMesh);
 
             scene.remove(pylonGroupMesh);
             disposeGroupResources(pylonGroupMesh);
             pylonGroupMesh = createBoundaryPylons(BOUNDARIES.innerPts, BOUNDARIES.outerPts);
+            pylonGroupMesh.visible = !whiteLineMode;
             scene.add(pylonGroupMesh);
         }
 
@@ -5764,6 +6435,9 @@ function exportTelemetryJsonl(triggerDownload = true) {
                     }
                 }
                 const rf = replayFrames[replayIdx] || {};
+                const replayTSec = Number.isFinite(Number(rf.t_sec)) ? Number(rf.t_sec) : (Number.isFinite(Number(rf.t)) ? Number(rf.t) : totalSimTimeSec);
+                updateCarHeatmap(car);
+                updateGhostCarAndDeltaHUD(replayTSec);
                 const carPosReplay = worldToThree(car.x, car.y);
                 carGroup.position.copy(carPosReplay);
                 carGroup.rotation.y = car.heading - Math.PI / 2;
@@ -5911,8 +6585,8 @@ function exportTelemetryJsonl(triggerDownload = true) {
                 }
             }
 
-            // 6. Araç Dinamiğini Entegre Et (Ackermann + Yanal Kayma / Drift)
-            car.update(dt);
+            // 6. Araç Dinamiğini Entegre Et (Ackermann + Yanal Kayma / Drift + 3B Heatmap VBO)
+            updateCar(dt);
             updateCompetitionReferee(car, telemetry, dt);
             recordTelemetryFrame({
                 t: totalSimTimeSec,
@@ -5967,23 +6641,11 @@ function exportTelemetryJsonl(triggerDownload = true) {
                 lastSkidRight = null;
             }
 
-            // 6.2 Tur Sayacı & Hayalet Araç (Ghost Car) Kayıt/Oynatma (dt-normalize)
-            currentLapTrace.push({ t: currentLapTime, x: car.x, y: car.y, heading: car.heading });
+            // 6.2 Tur Sayacı & Hayalet Araç (Ghost Car) Kayıt/Oynatma (JSONL + En İyi Tur)
+            currentLapTrace.push({ t: currentLapTime, x: car.x, y: car.y, heading: car.heading, speed: car.speed });
             if (currentLapTrace.length > 7200) currentLapTrace.shift();
 
-            const showGhost = document.getElementById('chk-ghost').checked;
-            if (bestLapTrace.length > 0 && showGhost) {
-                ghostCarGroup.visible = true;
-                const bestDuration = Math.max(0.1, (bestLapTrace[bestLapTrace.length - 1].t || bestLapTime || 1.0));
-                ghostPlayTime = (ghostPlayTime + dt) % bestDuration;
-                const gSample = sampleGhostPose(bestLapTrace, ghostPlayTime);
-                if (gSample) {
-                    ghostCarGroup.position.copy(worldToThree(gSample.x, gSample.y));
-                    ghostCarGroup.rotation.y = gSample.heading - Math.PI / 2;
-                }
-            } else {
-                ghostCarGroup.visible = false;
-            }
+            updateGhostCarAndDeltaHUD(totalSimTimeSec);
 
             if (window._lastCarX !== undefined) {
                 if (window._lastCarX < 8.8 && car.x >= 8.8 && Math.abs(car.y - 2.8) < 1.2 && car.speed > 0.5) {
@@ -6108,6 +6770,8 @@ function exportTelemetryJsonl(triggerDownload = true) {
                 sendESP32Packet(telemetry);
                 const telCountEl = document.getElementById('lbl-telemetry-count');
                 if (telCountEl) telCountEl.innerText = `${telemetryRingCount} / ${TELEMETRY_RING_MAX} Kare`;
+                const hmCountEl = document.getElementById('lbl-heatmap-count');
+                if (hmCountEl) hmCountEl.innerText = `${heatmapPointCount} / ${HEATMAP_MAX_POINTS}`;
             }
         }
 
