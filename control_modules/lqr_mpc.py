@@ -36,19 +36,20 @@ class RacelineLQRController:
 
     def __init__(
         self,
-        q_ey: float = 1.6,
-        q_epsi: float = 1.4,
-        r_steer: float = 1.0,
+        q_ey: float = 0.80,
+        q_epsi: float = 0.90,
+        r_steer: float = 1.80,
         n_dare_iters: int = 30,
         mu_lat: float = 0.92,
-        preview_base_m: float = 0.30,
-        preview_speed_gain: float = 0.08,
-        preview_max_m: float = 1.25,
+        preview_base_m: float = 0.50,
+        preview_speed_gain: float = 0.12,
+        preview_max_m: float = 1.75,
         speed_scale: float = 1.0,
         v_min_ctrl: float = 1.2,
-        err_speed_damp_ey: float = 0.28,
-        err_speed_damp_epsi: float = 0.45,
+        err_speed_damp_ey: float = 0.22,
+        err_speed_damp_epsi: float = 0.35,
         gravity: float = 9.81,
+        max_lat_accel_mps2: Optional[float] = None,
     ) -> None:
         self.q_ey = max(1e-4, float(q_ey))
         self.q_epsi = max(1e-4, float(q_epsi))
@@ -63,6 +64,11 @@ class RacelineLQRController:
         self.err_speed_damp_ey = max(0.0, float(err_speed_damp_ey))
         self.err_speed_damp_epsi = max(0.0, float(err_speed_damp_epsi))
         self.gravity = max(1.0, float(gravity))
+        self.max_lat_accel_mps2 = (
+            max(0.5, float(max_lat_accel_mps2))
+            if (max_lat_accel_mps2 is not None and math.isfinite(max_lat_accel_mps2))
+            else None
+        )
 
         self._geom_cache_key: Optional[Tuple[Any, ...]] = None
         self._geom_cache_val: Optional[Dict[str, Any]] = None
@@ -92,7 +98,7 @@ class RacelineLQRController:
             1e-9,
         )
         kappa_raw = 2.0 * cross / denom
-        kappa = _cyclic_smooth_1d(kappa_raw, passes=2)
+        kappa = _cyclic_smooth_1d(kappa_raw, passes=4)
 
         tan_vecs = nxt - prv
         tan_norms = np.maximum(np.linalg.norm(tan_vecs, axis=1, keepdims=True), 1e-9)
@@ -276,17 +282,20 @@ class RacelineLQRController:
 
         v_ctrl = max(v_abs, self.v_min_ctrl)
         delta_ff, k_ey, k_epsi = self._solve_dare_gain(v_ctrl, wb, kappa_ref, dt_safe)
-        u_fb = -(k_ey * e_y + k_epsi * e_psi)
+        ey_eff = 0.55 * math.tanh(e_y / 0.55)
+        u_fb = -(k_ey * ey_eff + k_epsi * e_psi)
         steer_raw = delta_ff + u_fb
         if not math.isfinite(steer_raw):
             steer_raw = 0.0
         steer_rad = float(np.clip(steer_raw, s_lo, s_hi))
 
-        # Target speed: minimum over braking horizon + lateral grip cap + deadzoned error damping
-        if len(spd_arr) == n and np.any(np.isfinite(spd_arr)):
+        # Target speed: follow pre-optimized GGV speeds over short preview arc;
+        # apply lateral grip cap only if speeds are missing or tracking error |e_y| > 0.55m.
+        has_valid_speeds = len(spd_arr) == n and bool(np.any(np.isfinite(spd_arr)))
+        if has_valid_speeds:
             finite_spds = np.where(np.isfinite(spd_arr), spd_arr, 2.0)
             mean_ds = total_len / max(1, n)
-            brake_lookahead_m = max(1.0, preview_m, 0.22 * v_abs + 0.032 * v_abs * v_abs)
+            brake_lookahead_m = max(0.45, 0.08 * v_abs + 0.008 * v_abs * v_abs)
             horizon_pts = max(2, min(n, int(math.ceil(brake_lookahead_m / max(mean_ds, 0.05))) + 1))
             base_speed = float(min(finite_spds[(closest_idx + k) % n] for k in range(horizon_pts)))
             v_prof_max = float(np.max(finite_spds)) * self.speed_scale
@@ -295,13 +304,20 @@ class RacelineLQRController:
             v_prof_max = 6.5 * self.speed_scale
 
         kappa_eff = max(abs(kappa_proj), abs(kappa_ref), 1e-4)
-        v_lat_cap = math.sqrt((self.mu_lat * self.gravity) / kappa_eff)
-        ey_excess = max(0.0, abs(e_y) - 0.22)
-        epsi_excess = max(0.0, abs(e_psi) - 0.12)
+        a_lat_lim = (
+            self.max_lat_accel_mps2
+            if self.max_lat_accel_mps2 is not None
+            else (self.mu_lat * self.gravity)
+        )
+        v_lat_cap = math.sqrt(a_lat_lim / kappa_eff)
+
+        ey_excess = max(0.0, abs(e_y) - 0.55)
+        epsi_excess = max(0.0, abs(e_psi) - 0.28)
         err_damp = math.exp(
             -self.err_speed_damp_ey * ey_excess - self.err_speed_damp_epsi * epsi_excess
         )
-        target_speed = min(base_speed, v_lat_cap) * self.speed_scale * err_damp
+        raw_speed = base_speed if (has_valid_speeds and abs(e_y) <= 0.55) else min(base_speed, v_lat_cap)
+        target_speed = raw_speed * self.speed_scale * err_damp
         if not math.isfinite(target_speed):
             target_speed = 1.5
         target_speed = float(np.clip(target_speed, 0.4, max(0.4, v_prof_max)))

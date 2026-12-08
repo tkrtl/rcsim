@@ -12,10 +12,12 @@ import numpy as np
 
 class FrenetOvertakePlanner:
     """
-    Generates 5-7 smooth lateral-offset trajectories using a cubic Hermite
-    blend ``3*u^2 - 2*u^3`` over ``s_horizon`` and scores each candidate against:
+    ForzaETH Predictive Spliner: generates 5-9 smooth lateral-offset trajectories
+    using a cubic Hermite blend ``3*u^2 - 2*u^3`` over ``s_horizon`` and scores
+    each candidate against:
     - LiDAR ray corridor wall clearance along the candidate arc,
-    - Predicted multi-rival positions ``(rx + vx_rel * t, ry + vy_rel * t)``,
+    - Multi-step predicted rival positions at ``t_k in (0.15, 0.35, 0.60, 0.90, 1.25)`` s
+      evaluating both intercept-time clearance and spatial corridor clearance,
     - Offset smoothness ``|d_target - prev_d|``, raceline preference ``|d_target|``,
       and directional hysteresis to eliminate left/right chattering.
     """
@@ -39,6 +41,8 @@ class FrenetOvertakePlanner:
         rival_mask_radius_m: float = 0.48,
         scan_max_wall_range_m: float = 12.0,
         max_offset_slew_m: float = 0.015,
+        pred_horizons_s: Sequence[float] = (0.15, 0.35, 0.60, 0.90, 1.25),
+        clear_grace_steps: int = 4,
     ) -> None:
         n_cand = max(5, min(9, int(num_candidates)))
         if (n_cand % 2) == 0:
@@ -60,6 +64,10 @@ class FrenetOvertakePlanner:
         self.rival_mask_radius_m = max(0.20, float(rival_mask_radius_m))
         self.scan_max_wall_range_m = max(2.0, float(scan_max_wall_range_m))
         self.max_offset_slew_m = max(0.002, float(max_offset_slew_m))
+        self.pred_horizons_s = tuple(float(t) for t in pred_horizons_s if float(t) > 0.0) or (
+            0.15, 0.35, 0.60, 0.90, 1.25
+        )
+        self.clear_grace_steps = max(1, int(clear_grace_steps))
 
         self.prev_d: float = 0.0
         self.committed_side: int = 0
@@ -238,11 +246,11 @@ class FrenetOvertakePlanner:
             max_lat = min(self.max_lat_default_m, max(0.0, float(half_width_m) - self.car_half_width_m - 0.14))
 
         rivals_norm = self._normalize_rivals(rivals)
-        # If no rivals are within forward overtaking relevance, smoothly slew back to raceline
-        forward_rivals = [r for r in rivals_norm if r[0] > -0.35 and math.hypot(r[0], r[1]) < 8.5]
+        # Rejoin raceline smoothly once no rivals remain ahead of rx >= -0.15 m
+        forward_rivals = [r for r in rivals_norm if r[0] >= -0.15 and math.hypot(r[0], r[1]) < 8.5]
         if max_lat <= 0.05 or not forward_rivals:
             self._clear_steps += 1
-            if self._clear_steps >= 15:
+            if self._clear_steps >= self.clear_grace_steps:
                 step_back = min(abs(self.prev_d), self.max_offset_slew_m)
                 if self.prev_d > 0.0:
                     self.prev_d -= step_back
@@ -262,10 +270,16 @@ class FrenetOvertakePlanner:
         self._clear_steps = 0
 
         v_eff = max(1.5, abs(float(ego_speed)) if math.isfinite(ego_speed) else 2.0)
-        s_grid = np.linspace(0.25, self.s_horizon_m, self.horizon_samples, dtype=np.float64)
+        s_start = 0.25
+        s_grid = np.linspace(s_start, self.s_horizon_m, self.horizon_samples, dtype=np.float64)
         u_grid = np.linspace(0.0, 1.0, self.horizon_samples, dtype=np.float64)
         hermite = 3.0 * (u_grid ** 2) - 2.0 * (u_grid ** 3)
-        t_grid = np.clip(s_grid / v_eff, 0.0, 2.2)
+
+        # Multi-step intercept-time prediction grid t_k in (0.15, 0.35, 0.60, 0.90, 1.25) s
+        t_pred = np.asarray(self.pred_horizons_s, dtype=np.float64)
+        s_pred = np.clip(v_eff * t_pred, s_start, self.s_horizon_m)
+        u_pred = np.clip((s_pred - s_start) / max(1e-6, self.s_horizon_m - s_start), 0.0, 1.0)
+        hermite_pred = 3.0 * (u_pred ** 2) - 2.0 * (u_pred ** 3)
 
         e_y_ego, ref_pts_ego, normals_ego = self._sample_closed_raceline_frame(
             ego_x, ego_y, ego_theta, raceline, s_grid
@@ -274,16 +288,40 @@ class FrenetOvertakePlanner:
         wall_pts = self._extract_wall_points_ego(scan, scan_angles, rivals_norm)
 
         d_candidates = np.linspace(-max_lat, max_lat, self.num_candidates, dtype=np.float64)
-        # Precompute predicted rival trajectories: shape (R, M, 2)
-        rival_trajs = np.zeros((len(rivals_norm), self.horizon_samples, 2), dtype=np.float64)
-        for r_i, (rx, ry, vx_rel, vy_rel) in enumerate(rivals_norm):
-            rival_trajs[r_i, :, 0] = rx + vx_rel * t_grid
-            rival_trajs[r_i, :, 1] = ry + vy_rel * t_grid
+
+        # Precompute multi-step intercept times per rival: t_k in pred_horizons_s plus
+        # longitudinal crossing time t_cross when closing (vx_rel < -0.1, rx > 0).
+        n_r = len(forward_rivals)
+        rival_eval_times: List[np.ndarray] = []
+        rival_d_preds: List[np.ndarray] = []
+        rival_world_pts: List[np.ndarray] = []
+        for rx, ry, vx_rel, vy_rel in forward_rivals:
+            t_list = [0.04, 0.08, 0.12, *t_pred]
+            if vx_rel < -0.10 and rx > 0.0:
+                t_cross = min(2.5, -rx / vx_rel)
+                t_list.append(t_cross)
+            t_arr = np.asarray(t_list, dtype=np.float64)
+            rival_eval_times.append(t_arr)
+
+            s_k = np.clip(v_eff * t_arr, s_start, self.s_horizon_m)
+            u_k = np.clip((s_k - s_start) / max(1e-6, self.s_horizon_m - s_start), 0.0, 1.0)
+            rival_d_preds.append(3.0 * (u_k ** 2) - 2.0 * (u_k ** 3))
+
+            # Spatial corridor check only for non-crossing corridor obstacles (|vy_rel| < 0.45);
+            # fast lateral crossers are evaluated strictly at matched intercept times so old lanes are not ghosted.
+            if abs(vy_rel) < 0.45:
+                pts_r = np.column_stack(
+                    [rx + vx_rel * np.concatenate([[0.0], t_pred]), ry + vy_rel * np.concatenate([[0.0], t_pred])]
+                )
+            else:
+                pts_r = None
+            rival_world_pts.append(pts_r)
 
         best_score = float("inf")
         best_d = 0.0
         best_wall_dist = float("inf")
         best_rival_dist = float("inf")
+        best_intercept_dist = float("inf")
         candidate_scores: List[Tuple[float, float]] = []
 
         for d_target in d_candidates:
@@ -304,19 +342,44 @@ class FrenetOvertakePlanner:
                     pen = self.wall_buffer_dist_m - min_wall_dist
                     wall_cost += self.w_wall * (pen * pen)
 
-            # 2. Multi-rival dynamic predicted clearance
+            # 2. Multi-step predictive rival clearance (intercept-time + corridor clearance)
             min_rival_dist = float("inf")
+            min_int_dist = float("inf")
             rival_cost = 0.0
-            for r_i in range(len(rivals_norm)):
-                d_r = np.sqrt(np.sum((arc_ego - rival_trajs[r_i]) ** 2, axis=1))
-                r_min = float(np.min(d_r))
+            for r_i, (rx, ry, vx_rel, vy_rel) in enumerate(forward_rivals):
+                t_arr = rival_eval_times[r_i]
+                d_pred_r = d_start + (d_val - d_start) * rival_d_preds[r_i]
+
+                dx_int = rx + vx_rel * t_arr
+                dy_int = (ry + e_y_ego + vy_rel * t_arr) - d_pred_r
+                d_int = np.hypot(dx_int, dy_int)
+                r_int_min = float(np.min(d_int))
+
+                if rival_world_pts[r_i] is not None:
+                    diffs_r = arc_ego[:, None, :] - rival_world_pts[r_i][None, :, :]
+                    d_spatial = np.sqrt(np.sum(diffs_r * diffs_r, axis=2))
+                    r_spatial_min = float(np.min(d_spatial))
+                    r_min = min(r_int_min, r_spatial_min)
+                else:
+                    r_min = r_int_min
+                if r_int_min < min_int_dist:
+                    min_int_dist = r_int_min
                 if r_min < min_rival_dist:
                     min_rival_dist = r_min
+
                 if r_min < self.rival_safe_dist_m:
                     rival_cost += 950.0 + 450.0 * (self.rival_safe_dist_m - r_min)
                 elif r_min < self.rival_buffer_dist_m:
                     pen = self.rival_buffer_dist_m - r_min
                     rival_cost += self.w_rival * (pen * pen)
+
+                # Side-by-side pass-holding guard: never cut back toward a rival
+                # that is still alongside or slightly ahead (-0.15 <= rx <= 0.95).
+                if -0.15 <= rx <= 0.95 and abs(ry) < 1.25:
+                    target_sep = abs((ry + e_y_ego) - d_val)
+                    if target_sep < self.rival_buffer_dist_m * 0.72:
+                        lat_pen = (self.rival_buffer_dist_m * 0.72) - target_sep
+                        rival_cost += 420.0 * lat_pen + 180.0 * (lat_pen * lat_pen)
 
             # 3. Smoothness, raceline preference, and directional hysteresis
             smooth_cost = self.w_smooth * abs(d_val - self.prev_d) + 0.35 * ((d_val - self.prev_d) ** 2)
@@ -333,6 +396,7 @@ class FrenetOvertakePlanner:
                 best_d = d_val
                 best_wall_dist = min_wall_dist
                 best_rival_dist = min_rival_dist
+                best_intercept_dist = min_int_dist
 
         # Update hysteresis commitment
         if abs(best_d) >= 0.12:
@@ -352,17 +416,17 @@ class FrenetOvertakePlanner:
         smooth_d = float(np.clip(self.prev_d + delta_d, -max_lat, max_lat))
         self.prev_d = smooth_d
 
-        # Compute speed scale based on lateral maneuver and residual clearance
+        # Keep speed high (0.95-1.0) when passing corridor clearance >= 0.72 m is confirmed
         speed_scale = 1.0
-        if abs(smooth_d) > 0.08:
-            speed_scale = min(speed_scale, 0.94)
         if best_rival_dist < self.rival_safe_dist_m:
             speed_scale = min(speed_scale, 0.55)
-        elif best_rival_dist < 0.90:
+        elif best_rival_dist < 0.72:
             speed_scale = min(speed_scale, 0.78)
+        elif abs(smooth_d) > 0.08 and best_rival_dist < 0.90:
+            speed_scale = min(speed_scale, 0.96)
         if best_wall_dist < self.wall_safe_dist_m:
             speed_scale = min(speed_scale, 0.55)
-        elif best_wall_dist < 0.48:
+        elif best_wall_dist < 0.45:
             speed_scale = min(speed_scale, 0.85)
 
         debug_info: Dict[str, Any] = {
@@ -371,6 +435,7 @@ class FrenetOvertakePlanner:
             "target_d": float(best_d),
             "best_score": float(best_score),
             "min_rival_dist": float(best_rival_dist),
+            "min_intercept_dist": float(best_intercept_dist),
             "min_wall_dist": float(best_wall_dist),
             "committed_side": int(self.committed_side),
             "e_y_ego": float(e_y_ego),
