@@ -80,9 +80,11 @@ CORE_MODULES = (
     "scripts.unseen_track_benchmark",
     "scripts.robustness_matrix",
     "scripts.multi_map_f1tenth_bench",
+    "scripts.championship_benchmark",
     "scripts.install_official_sims",
     "scripts.setup_autodrive",
     "control_modules.lqr_mpc",
+    "control_modules.map_controller",
     "control_modules.frenet_overtake",
     "hardware.esp32_serial",
     "perception_modules.bev_lane_tracker",
@@ -923,6 +925,37 @@ def run_f1tenth_bench_suite(
     }
 
 
+def run_championship_bench_suite(
+    maps: Optional[Sequence[str]] = None,
+    quick: bool = False,
+    max_speed: float = 11.5,
+    laps: int = 2,
+    seed: int = 42,
+    save_json: Optional[str] = None,
+    quiet: bool = False,
+) -> Dict[str, Any]:
+    """Run the 4-track + 2-rival pure-sensor Championship Autonomous Racing benchmark."""
+    from scripts.championship_benchmark import run_championship_benchmark
+
+    started = time.perf_counter()
+    map_list = [str(m) for m in maps] if maps else None
+    redirect_ctx = contextlib.redirect_stdout(sys.stderr) if quiet else contextlib.nullcontext()
+    with redirect_ctx:
+        rep = run_championship_benchmark(
+            maps=map_list,
+            quick=bool(quick),
+            max_speed=float(max_speed),
+            laps=int(laps),
+            seed=int(seed),
+            save_json=save_json,
+            verbose=not quiet,
+        )
+    return {
+        **rep,
+        "duration_sec": round(time.perf_counter() - started, 3),
+    }
+
+
 def _run_realistic_eval_gate(quick: bool = False) -> Dict[str, Any]:
     """Run realistic-physics evaluation scenarios that validate fusion and pure-LiDAR stability."""
     from config import load_config
@@ -1238,6 +1271,35 @@ def _print_f1tenth_bench_summary(report: Dict[str, Any]) -> None:
     print("=" * 88)
 
 
+def _print_championship_bench_summary(report: Dict[str, Any]) -> None:
+    print("=" * 88)
+    print(
+        f" ORCHESTRATOR CHAMPIONSHIP-BENCH | ok={report['ok']} | quick={report.get('quick')} "
+        f"| maps={report.get('selected_maps')} | {report['duration_sec']}s"
+    )
+    print("-" * 88)
+    for row in report.get("controller_showdown", []):
+        c = row.get("controllers") or {}
+        print(
+            f" [SHOWDOWN] {row['map']:<10s} | MAP={(c.get('map') or {}).get('lap2_sec')}s | "
+            f"LQR={(c.get('lqr') or {}).get('lap2_sec')}s | "
+            f"PP={(c.get('pure_pursuit') or {}).get('lap2_sec')}s | winner={row.get('fastest_controller')}"
+        )
+    for entry in report.get("championship_time_trial", []):
+        status = "PASS" if entry.get("ok") and int(entry.get("collisions", 1)) == 0 else "FAIL"
+        print(
+            f" [{status}]     {entry['map']:<10s} | lap1={entry.get('lap1_sec')}s -> "
+            f"lap2={entry.get('lap2_sec')}s | col={entry.get('collisions')} | ref={entry.get('gym_ref_lap_sec')}s"
+        )
+    for riv in report.get("head_to_head_rivals", []):
+        status = "PASS" if riv.get("ok") and int(riv.get("collisions", 1)) == 0 else "FAIL"
+        print(
+            f" [{status}]     {riv['map']:<10s} | 2-rival H2H | lap1={riv.get('lap1_sec')}s -> "
+            f"lap2={riv.get('lap2_sec')}s | col={riv.get('collisions')}"
+        )
+    print("=" * 88)
+
+
 def _write_json_out(path: Optional[str], payload: Dict[str, Any]) -> None:
     if not path:
         return
@@ -1338,6 +1400,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_f1b.add_argument("--tune", action="store_true", help="Run deterministic zero-collision LQR parameter sweep")
     p_f1b.add_argument("--json", action="store_true", help="Print JSON report")
     p_f1b.add_argument("--json-out", default=None, help="Write JSON report to file")
+
+    p_champ = sub.add_parser("championship-bench", help="Run 4-track + 2-rival pure-sensor Championship Racing benchmark")
+    p_champ.add_argument("--maps", nargs="+", default=None, help="Specific map names to evaluate")
+    p_champ.add_argument("--quick", action="store_true", help="Fast smoke benchmark (Spielberg + Monza)")
+    p_champ.add_argument("--max-speed", type=float, default=11.5, help="Championship max speed m/s")
+    p_champ.add_argument("--laps", type=int, default=2, help="Laps per evaluation (default: 2)")
+    p_champ.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed")
+    p_champ.add_argument("--save-json", default=None, help="Optional JSON path to save benchmark payload")
+    p_champ.add_argument("--json", action="store_true", help="Print JSON report")
+    p_champ.add_argument("--json-out", default=None, help="Write JSON report to file")
 
     p_launch = sub.add_parser("launch", help="Launch a simulator or bridge target")
     p_launch.add_argument("target", choices=tuple(LAUNCH_TARGETS.keys()), help="Target entrypoint")
@@ -1532,6 +1604,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
             _print_f1tenth_bench_summary(report)
+        return 0 if report["ok"] else 1
+
+    if args.command == "championship-bench":
+        report = run_championship_bench_suite(
+            maps=args.maps,
+            quick=args.quick,
+            max_speed=args.max_speed,
+            laps=args.laps,
+            seed=args.seed,
+            save_json=args.save_json,
+            quiet=bool(args.json),
+        )
+        _write_json_out(args.json_out, report)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            _print_championship_bench_summary(report)
         return 0 if report["ok"] else 1
 
     if args.command == "launch":

@@ -187,25 +187,45 @@ def run_benchmark(
             controller="pure_pursuit",
             frenet_overtake=True,
         )
+        map_rep = run_f1tenth_race(
+            map_name=map_name,
+            rivals=0,
+            target_laps=2,
+            max_steps=None,
+            max_speed=max_speed,
+            headless=True,
+            seed=seed,
+            verbose=False,
+            slam_racing=True,
+            controller="map",
+            frenet_overtake=True,
+        )
         lqr_sum = _summarize_run(lqr_rep)
         pp_sum = _summarize_run(pp_rep)
+        map_sum = _summarize_run(map_rep)
         delta_lap2 = None
         if lqr_sum["lap2_sec"] is not None and pp_sum["lap2_sec"] is not None:
             delta_lap2 = round(float(lqr_sum["lap2_sec"]) - float(pp_sum["lap2_sec"]), 3)
+        map_minus_pp_lap2 = None
+        if map_sum["lap2_sec"] is not None and pp_sum["lap2_sec"] is not None:
+            map_minus_pp_lap2 = round(float(map_sum["lap2_sec"]) - float(pp_sum["lap2_sec"]), 3)
 
         entry = {
             "map": map_name,
             "lqr": lqr_sum,
             "pure_pursuit": pp_sum,
+            "map": map_sum,
             "lqr_minus_pp_lap2_sec": delta_lap2,
+            "map_minus_pp_lap2_sec": map_minus_pp_lap2,
         }
         report["comparisons"].append(entry)
 
         if verbose:
             print(
-                f"[BENCH] {map_name:10s} | LQR lap1={lqr_sum['lap1_sec']}s lap2={lqr_sum['lap2_sec']}s col={lqr_sum['collisions']} | "
-                f"PP lap1={pp_sum['lap1_sec']}s lap2={pp_sum['lap2_sec']}s col={pp_sum['collisions']} | "
-                f"dLap2={delta_lap2}s"
+                f"[BENCH] {map_name:10s} | MAP lap2={map_sum['lap2_sec']}s col={map_sum['collisions']} | "
+                f"LQR lap2={lqr_sum['lap2_sec']}s col={lqr_sum['collisions']} | "
+                f"PP lap2={pp_sum['lap2_sec']}s col={pp_sum['collisions']} | "
+                f"dLQR={delta_lap2}s | dMAP={map_minus_pp_lap2}s"
             )
 
     rival_maps = [selected_maps[0]] if quick else selected_maps

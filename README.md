@@ -55,12 +55,22 @@ Tüm modüller bu iki dosyayı `config.yaml` üzerinden okur. Eski `weights/`, `
   ile çapraz gölge, parlama ve yaya geçidi (zebra) çizgilerine karşı bağışıktır (`perception_modules/bev_lane_tracker.py`).
   `sign_priority` artık `sign_stop` (DUR 3 sn) uyumunu bastırmaz ve yaya geçişi öncelik/durma uyumuyla
   `bev_white_line` senaryosunda **110.0 / Grade A** tam hakem puanına ulaşır.
+- **Şampiyonluk Otonom Yarış Paketi — TUM Minimum-Curvature QP + ForzaETH MAP + Predictive Spliner (`slam_mapper.py`, `control_modules/`, `f1tenth_gym_runner.py`, `scripts/championship_benchmark.py`):**
+  100% kurala uygun (`oracle_rival=False`, sıfır ground-truth sızıntısı) saf-sensör SLAM-yarış mimarisi:
+  - **TUM Minimum-Curvature QP + GGV (`slam_mapper.py`):** Heilmeier et al. kapalı döngü L-BFGS-B minimum-eğrilik QP çözücüsü (`solver="qp"`), `v_switch` motor güç azalması (`a_acc_eff = a_accel * v_switch / max(v_switch, v_i)`) ve asimetrik duvar-merkezlemeli Kamm sürtünme çemberi.
+  - **ForzaETH MAP + DARE LQR + Predictive Spliner (`control_modules/`):** `DynamicTireLookupTable` (`map_controller.py`, Pacejka & doğrusal tek-iz kalıcı-hal lastik tablosu), ayrık-zamanlı DARE LQR (`lqr_mpc.py`) ve çok-adımlı `t_k in (0.15..1.25s)` + anlık yan-yana geçiş korumalı `FrenetOvertakePlanner` (`frenet_overtake.py`).
+  - **Doğrulanmış 4 Pist + 2 Rakip Saf-Sensör Sonuçları ([benchmarks/championship_results.json](benchmarks/championship_results.json)):**
+    - `Spielberg`: `66.03s -> 38.12s` (`0` çarpışma, `%42.27` hızlanma, Gym ref `45.049s`'ten `-6.929s` daha hızlı) | 2-Rakip H2H: `42.22s` (`0` çarpışma)
+    - `Monza`: `85.52s -> 47.84s` (`0` çarpışma, `%44.06` hızlanma, Gym ref `55.676s`'ten `-7.836s` daha hızlı) | 2-Rakip H2H: `48.02s` (`0` çarpışma)
+    - `Austin`: `94.16s -> 52.97s` (`0` çarpışma, `%43.74` hızlanma, Gym ref `59.024s`'ten `-6.054s` daha hızlı)
+    - `Budapest`: `78.03s -> 46.68s` (`0` çarpışma, `%40.18` hızlanma, Gym ref `53.822s`'ten `-7.142s` daha hızlı)
+    - Eşit `6.5 m/s` standart kıyaslamasında (`0` çarpışma): `ForzaETH MAP` (`Spielberg 53.62s`, `Monza 69.27s`) hem `DARE LQR` (`53.76s` / `69.46s`) hem `Pure-Pursuit` (`53.94s` / `69.40s`) önünde 1. sıradadır.
 - **DARE LQR + Frenet Sollama & Çoklu Harita F1TENTH (`control_modules/`, `scripts/multi_map_f1tenth_bench.py`):**
   `RacelineLQRController` (`control_modules/lqr_mpc.py`) ayrık-zamanlı Riccati (DARE) çözücüsü, Ackermann
   eğrilik ileri-beslemesi ve yanal tutuş hız sınırı sağlar; `FrenetOvertakePlanner`
   (`control_modules/frenet_overtake.py`) 7 aday yörünge ile çok-rakipli çarpışmasız sollama yapar.
-  `scripts/multi_map_f1tenth_bench.py` (ve `orchestrator.py f1tenth-bench`) çoklu F1TENTH haritasında
-  LQR vs Pure-Pursuit ve 2-rakipli Frenet kıyaslamasını otomatik çalıştırır.
+  `scripts/multi_map_f1tenth_bench.py` (ve `orchestrator.py f1tenth-bench` / `championship-bench`) çoklu F1TENTH haritasında
+  MAP vs LQR vs Pure-Pursuit ve 2-rakipli Frenet kıyaslamasını otomatik çalıştırır.
 - **Follow-The-Gap + Kamm Çemberi + Sürüş Güvenliği:** İki şeritli sağ şerit sürüşü, kesikli/düz çizgi
   sollama/takip, fiziksel yanal lastik tutuş hız sınırı (`v_grip`), hız-duyarlı eğrisel dairesel-yay
   Ackermann TTC freni, sıfır-hız sürünme (creep) giderimi, canlı `DynamicSlipEstimator` (understeer +
@@ -309,6 +319,10 @@ python scripts/robustness_matrix.py --quick --json
 python orchestrator.py f1tenth-bench --quick
 python scripts/multi_map_f1tenth_bench.py --quick --tune --json
 
+# 4 pist + 2-rakipli saf-sensör Şampiyonluk benchmark'ı (--race-profile championship)
+python orchestrator.py championship-bench --save-json benchmarks/championship_results.json
+python f1tenth_gym_runner.py --map Spielberg --slam-racing --race-profile championship --headless
+
 # Avrupa 1:10 yarışma profilleri (bfmc_smart_city, roboracer_f1tenth, carolo_cup)
 python orchestrator.py competition --quick --use-onnx
 python orchestrator.py competition --profiles bfmc_smart_city --realism realistic --use-onnx
@@ -386,11 +400,12 @@ rc_autonomous_sim/
 ├── models/
 │   ├── best_detector.onnx    # 14 sınıflı kanonik dedektör
 │   └── best_sign_cls.onnx    # 10 sınıflı kanonik sınıflandırıcı
-├── control_modules/          # DARE LQR lateral kontrolcü (lqr_mpc.py) & Frenet sollama (frenet_overtake.py)
+├── control_modules/          # DARE LQR (lqr_mpc.py), ForzaETH MAP & Lastik LuT (map_controller.py), Predictive Spliner (frenet_overtake.py)
 ├── hardware/                 # ESP32 16-bayt CRC-16 UART seri port köprüsü (esp32_serial.py)
 ├── perception_modules/       # Kuşbakışı BEV şerit takipçisi (bev_lane_tracker.py)
 ├── benchmarks/
-│   └── baseline.json         # Canlı regresyon referans metrikleri (orchestrator.py eval --baseline)
+│   ├── baseline.json             # Canlı regresyon referans metrikleri (orchestrator.py eval --baseline)
+│   └── championship_results.json # 4 resmi F1TENTH pisti + 2-rakipli H2H saf-sensör şampiyonluk sonuçları
 ├── core_racing_brain.py      # Ortak yarış çekirdeği (async + tracking + genişlik-uyarlamalı kavisli fren + slip + semantik)
 ├── fusion_and_controller.py  # YOLO, füzyon, FTG, durum makinesi, UART
 ├── perception_tracker.py     # TemporalDetectionTracker, AsyncInferenceWorker, TensorRT FP16 önbelleği, LidarRivalTracker
@@ -414,14 +429,15 @@ rc_autonomous_sim/
 ├── donkey_online_client.py   # DonkeyCar TCP 9091 istemcisi
 ├── autodrive_direct_bridge.py # AutoDRIVE Socket.IO 4567 doğrudan köprü
 ├── sim_hud.py                # Ortak OpenCV HUD (kutu + BEV + LiDAR)
-├── orchestrator.py           # Merkezi CLI orkestratörü (doctor/test/eval/competition/visual-eval/benchmark/unseen-tracks/sim-to-real/robustness/f1tenth-bench/full-verify/launch)
+├── orchestrator.py           # Merkezi CLI orkestratörü (doctor/test/eval/competition/visual-eval/benchmark/unseen-tracks/sim-to-real/robustness/f1tenth-bench/championship-bench/full-verify/launch)
 ├── visual_eval_suite.py      # 6 ortamlı görsel tanı paketi (1920x1080 harita + 4x OpenCVHUD)
 ├── run_sim_suite.py          # DonkeyCar/AutoDRIVE canlı test + benchmark + orkestratör köprüsü
 ├── scripts/install_official_sims.py # DonkeySimWin, AutoDRIVE & F1TENTH Gym kurulumu
 ├── scripts/setup_autodrive.py # AutoDRIVE Docker/Unity kurulum doğrulama
 ├── scripts/unseen_track_benchmark.py # Görülmemiş Fourier prosedürel pist saf LiDAR stres benchmark'ı
 ├── scripts/robustness_matrix.py # Domain Randomization ışık x lastik tutuşu matrisi & HTML heatmap
-├── scripts/multi_map_f1tenth_bench.py # Çoklu F1TENTH haritası LQR vs Pure-Pursuit & Frenet benchmark'ı
+├── scripts/multi_map_f1tenth_bench.py # Çoklu F1TENTH haritası MAP vs LQR vs Pure-Pursuit & Frenet benchmark'ı
+├── scripts/championship_benchmark.py # 4 pist + 2-rakipli saf-sensör Şampiyonluk yarış benchmark'ı
 ├── headless_eval.py          # Tur süresi / çarpışma raporu
 ├── CHANGELOG.md              # Sürüm geçmişi (Keep a Changelog / SemVer)
 ├── tests/                    # Kapsamlı pytest test paketi

@@ -19,7 +19,12 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from config import configure_windows_console_utf8, has_gui_display, load_config
-from control_modules import FrenetOvertakePlanner, RacelineLQRController
+from control_modules import (
+    DynamicTireLookupTable,
+    ForzaETHMAPController,
+    FrenetOvertakePlanner,
+    RacelineLQRController,
+)
 from core_racing_brain import CoreRacingBrain
 from perception_tracker import LidarRivalTracker
 from slam_mapper import (
@@ -272,6 +277,43 @@ def _resample_closed_loop(pts: np.ndarray, n_points: int) -> np.ndarray:
     return np.column_stack([x_new, y_new])
 
 
+def _probe_wall_distances(
+    pts: np.ndarray,
+    normals: np.ndarray,
+    grid_mapper: OccupancyGridMapper,
+    occ_threshold: float = 0.48,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Probe left (+normal) and right (-normal) occupancy-grid wall distances from `pts`."""
+    probs = grid_mapper.occupancy_probabilities()
+    res_m = float(grid_mapper.resolution_m)
+    step = 0.5 * res_m
+    d_probe = np.arange(0.12, 3.6, step, dtype=np.float64)
+    n = len(pts)
+    dl_arr = np.full(n, np.nan, dtype=np.float64)
+    dr_arr = np.full(n, np.nan, dtype=np.float64)
+    cell_inward_guard = 0.85 * res_m
+
+    for i in range(n):
+        px, py = float(pts[i, 0]), float(pts[i, 1])
+        nx, ny = float(normals[i, 0]), float(normals[i, 1])
+
+        gx_l, gy_l = grid_mapper._world_to_grid_batch(px + d_probe * nx, py + d_probe * ny)
+        inb_l = grid_mapper._in_bounds_mask(gx_l, gy_l)
+        occ_l = np.zeros(len(d_probe), dtype=bool)
+        occ_l[inb_l] = probs[gy_l[inb_l], gx_l[inb_l]] >= occ_threshold
+
+        gx_r, gy_r = grid_mapper._world_to_grid_batch(px - d_probe * nx, py - d_probe * ny)
+        inb_r = grid_mapper._in_bounds_mask(gx_r, gy_r)
+        occ_r = np.zeros(len(d_probe), dtype=bool)
+        occ_r[inb_r] = probs[gy_r[inb_r], gx_r[inb_r]] >= occ_threshold
+
+        if np.any(occ_l):
+            dl_arr[i] = max(0.30, float(d_probe[int(np.argmax(occ_l))]) - cell_inward_guard)
+        if np.any(occ_r):
+            dr_arr[i] = max(0.30, float(d_probe[int(np.argmax(occ_r))]) - cell_inward_guard)
+    return dl_arr, dr_arr
+
+
 def _extract_closed_centerline_and_widths(
     trajectory_xy: np.ndarray,
     grid_mapper: OccupancyGridMapper,
@@ -279,7 +321,7 @@ def _extract_closed_centerline_and_widths(
 ) -> Tuple[np.ndarray, float, np.ndarray, np.ndarray]:
     """
     Build a smooth closed centerline, conservative half-width, and per-waypoint
-    left/right half-width arrays from Lap 1's trajectory and occupancy grid walls.
+    left/right wall clearance arrays measured directly from the final centerline.
     """
     raw = np.asarray(trajectory_xy, dtype=np.float64)
     if raw.ndim != 2 or raw.shape[0] < 4 or raw.shape[1] != 2:
@@ -287,58 +329,62 @@ def _extract_closed_centerline_and_widths(
 
     closed = np.vstack([raw, raw[0:1]])
     total_len = float(np.sum(np.linalg.norm(np.diff(closed, axis=0), axis=1)))
-    n_points = max(32, min(int(max_points), int(round(max(total_len, 32.0) / 1.25))))
+    n_points = max(32, min(int(max_points), int(round(max(total_len, 32.0) / 1.0))))
     pts = _resample_closed_loop(raw, n_points)
 
-    probs = grid_mapper.occupancy_probabilities()
     tangents = np.roll(pts, -1, axis=0) - np.roll(pts, 1, axis=0)
     t_norms = np.maximum(np.linalg.norm(tangents, axis=1, keepdims=True), 1e-9)
-    t_unit = tangents / t_norms
-    normals = np.stack([-t_unit[:, 1], t_unit[:, 0]], axis=1)
+    normals = np.stack([-tangents[:, 1] / t_norms[:, 0], tangents[:, 0] / t_norms[:, 0]], axis=1)
 
-    step = 0.5 * grid_mapper.resolution_m
-    d_probe = np.arange(0.15, 3.5, step, dtype=np.float64)
+    dl_raw, dr_raw = _probe_wall_distances(pts, normals, grid_mapper)
     centered = pts.copy()
-    half_widths: List[float] = []
-    raw_left = np.full(len(pts), np.nan, dtype=np.float64)
-    raw_right = np.full(len(pts), np.nan, dtype=np.float64)
+    valid = np.isfinite(dl_raw) & np.isfinite(dr_raw)
+    for i in np.flatnonzero(valid):
+        total_w = float(dl_raw[i] + dr_raw[i])
+        if 0.70 <= total_w <= 6.2:
+            shift = float(np.clip(0.5 * (dl_raw[i] - dr_raw[i]), -0.85, 0.85))
+            centered[i] = pts[i] + shift * normals[i]
 
-    for i in range(len(pts)):
-        px, py = float(pts[i, 0]), float(pts[i, 1])
-        nx, ny = float(normals[i, 0]), float(normals[i, 1])
-
-        gx_l, gy_l = grid_mapper._world_to_grid_batch(px + d_probe * nx, py + d_probe * ny)
-        inb_l = grid_mapper._in_bounds_mask(gx_l, gy_l)
-        occ_l = np.zeros(len(d_probe), dtype=bool)
-        occ_l[inb_l] = probs[gy_l[inb_l], gx_l[inb_l]] >= 0.55
-
-        gx_r, gy_r = grid_mapper._world_to_grid_batch(px - d_probe * nx, py - d_probe * ny)
-        inb_r = grid_mapper._in_bounds_mask(gx_r, gy_r)
-        occ_r = np.zeros(len(d_probe), dtype=bool)
-        occ_r[inb_r] = probs[gy_r[inb_r], gx_r[inb_r]] >= 0.55
-
-        if np.any(occ_l) and np.any(occ_r):
-            dl = float(d_probe[int(np.argmax(occ_l))])
-            dr = float(d_probe[int(np.argmax(occ_r))])
-            total_w = dl + dr
-            if 0.80 <= total_w <= 6.0:
-                shift = float(np.clip(0.5 * (dl - dr), -0.85, 0.85))
-                centered[i] = pts[i] + shift * normals[i]
-                half_w_i = 0.5 * total_w
-                half_widths.append(half_w_i)
-                raw_left[i] = max(0.55, dl - shift)
-                raw_right[i] = max(0.55, dr + shift)
-
-    cx = _cyclic_smooth(centered[:, 0], passes=6)
-    cy = _cyclic_smooth(centered[:, 1], passes=6)
+    # Mild smoothing (2 passes) then re-center any corner where smoothing pulled the path toward a wall.
+    cx = _cyclic_smooth(centered[:, 0], passes=2)
+    cy = _cyclic_smooth(centered[:, 1], passes=2)
     centerline = _resample_closed_loop(np.column_stack([cx, cy]), n_points)
-    half_width_m = float(np.percentile(half_widths, 15)) if len(half_widths) >= 12 else 1.10
-    half_width_m = float(np.clip(half_width_m, 0.80, 2.50))
 
-    left_hw = np.where(np.isfinite(raw_left), raw_left, half_width_m)
-    right_hw = np.where(np.isfinite(raw_right), raw_right, half_width_m)
-    left_hw = np.clip(_cyclic_smooth(left_hw, passes=2), 0.65, 2.80)
-    right_hw = np.clip(_cyclic_smooth(right_hw, passes=2), 0.65, 2.80)
+    for _ in range(2):
+        cl_tan = np.roll(centerline, -1, axis=0) - np.roll(centerline, 1, axis=0)
+        cl_norms = np.maximum(np.linalg.norm(cl_tan, axis=1, keepdims=True), 1e-9)
+        cl_normals = np.stack([-cl_tan[:, 1] / cl_norms[:, 0], cl_tan[:, 0] / cl_norms[:, 0]], axis=1)
+        left_chk, right_chk = _probe_wall_distances(centerline, cl_normals, grid_mapper)
+        valid_chk = np.isfinite(left_chk) & np.isfinite(right_chk)
+        corr = np.zeros(len(centerline), dtype=np.float64)
+        for i in np.flatnonzero(valid_chk):
+            tot = float(left_chk[i] + right_chk[i])
+            if 0.70 <= tot <= 6.2:
+                asy = 0.5 * float(left_chk[i] - right_chk[i])
+                if min(float(left_chk[i]), float(right_chk[i])) < 0.70 or abs(asy) > 0.20:
+                    corr[i] = float(np.clip(0.85 * asy, -0.55, 0.55))
+        if np.max(np.abs(corr)) > 0.03:
+            corr_sm = _cyclic_smooth(corr, passes=1)
+            centerline = _resample_closed_loop(centerline + corr_sm[:, None] * cl_normals, n_points)
+        else:
+            break
+
+    cl_tan = np.roll(centerline, -1, axis=0) - np.roll(centerline, 1, axis=0)
+    cl_norms = np.maximum(np.linalg.norm(cl_tan, axis=1, keepdims=True), 1e-9)
+    cl_normals = np.stack([-cl_tan[:, 1] / cl_norms[:, 0], cl_tan[:, 0] / cl_norms[:, 0]], axis=1)
+    left_cl, right_cl = _probe_wall_distances(centerline, cl_normals, grid_mapper)
+
+    valid_hw = np.isfinite(left_cl) & np.isfinite(right_cl)
+    half_widths = 0.5 * (left_cl[valid_hw] + right_cl[valid_hw])
+    half_widths = half_widths[(half_widths >= 0.40) & (half_widths <= 3.10)]
+    half_width_m = float(np.percentile(half_widths, 15)) if len(half_widths) >= 12 else 1.10
+    half_width_m = float(np.clip(half_width_m, 0.75, 2.50))
+
+    left_fill = np.where(np.isfinite(left_cl), left_cl, half_width_m)
+    right_fill = np.where(np.isfinite(right_cl), right_cl, half_width_m)
+    # Conservative envelope: never inflate local wall clearance above actual probed distance
+    left_hw = np.clip(np.minimum(left_fill, _cyclic_smooth(left_fill, passes=1)), 0.42, 2.80)
+    right_hw = np.clip(np.minimum(right_fill, _cyclic_smooth(right_fill, passes=1)), 0.42, 2.80)
     return centerline, half_width_m, left_hw, right_hw
 
 
@@ -452,11 +498,15 @@ def run_f1tenth_race(
     controller: str = "lqr",
     frenet_overtake: bool = True,
     controller_params: Optional[Dict[str, Any]] = None,
+    race_profile: str = "standard",
 ) -> Dict[str, Any]:
     """Resmi F1TENTH Gym ortamında yarış koşturur ve özet metrik sözlüğü döndürür."""
     ctrl_mode = str(controller).strip().lower()
-    if ctrl_mode not in ("lqr", "pure_pursuit"):
-        raise ValueError(f"Unsupported controller '{controller}'; expected 'lqr' or 'pure_pursuit'")
+    if ctrl_mode not in ("lqr", "map", "pure_pursuit"):
+        raise ValueError(f"Unsupported controller '{controller}'; expected 'lqr', 'map', or 'pure_pursuit'")
+    profile_mode = str(race_profile).strip().lower()
+    if profile_mode not in ("standard", "championship"):
+        raise ValueError(f"Unsupported race_profile '{race_profile}'; expected 'standard' or 'championship'")
     effective_max_steps = (
         max(12000, int(target_laps) * 9000) if max_steps is None else max(1, int(max_steps))
     )
@@ -502,22 +552,43 @@ def run_f1tenth_race(
     v_min = float(params.get("v_min", -5.0))
     v_max_env = float(params.get("v_max", 20.0))
     wheelbase = float(params.get("lf", 0.15875)) + float(params.get("lr", 0.17145))
+    mu_env = float(params.get("mu", 1.0489))
+    a_max_env = float(params.get("a_max", 9.51))
+    v_switch_env = float(params.get("v_switch", 7.319))
+    sv_max_env = float(params.get("sv_max", 3.2))
 
     scan_sim = unwrapped.sim.agents[0].scan_simulator
     scan_fov_rad = float(getattr(scan_sim, "fov", 4.7))
     scan_max_range = float(getattr(scan_sim, "max_range", 30.0))
 
+    # In championship SLAM mode, keep Lap-1 reactive exploration at safe speed <= 6.5 m/s
+    # while unlocking full GGV velocity profile in Phase 2 (Lap 2+).
+    brain_v_max = (
+        min(6.5, float(max_speed), v_max_env)
+        if (slam_racing and profile_mode == "championship")
+        else min(float(max_speed), v_max_env)
+    )
     brain = CoreRacingBrain(
-        v_max_mps=min(float(max_speed), v_max_env),
+        v_max_mps=brain_v_max,
         max_steer_rad=abs(s_max),
         max_lidar_range_m=min(15.0, scan_max_range),
         async_inference=False,
         cfg=cfg,
     )
-    lidar_rival_tracker = None if oracle_rival else LidarRivalTracker(max_fov_deg=135.0)
+    lidar_rival_tracker = (
+        None
+        if oracle_rival
+        else LidarRivalTracker(
+            max_fov_deg=135.0,
+            max_range_m=14.0 if profile_mode == "championship" else 9.0,
+        )
+    )
     supports_multi_rival = _supports_kwarg(brain.compute_lidar_camera_control, "opponents_rel_xy")
     supports_pf_ignore = _supports_kwarg(ParticleFilterLocalizer.update, "ignore_sectors")
     supports_asym_opt = _supports_kwarg(optimize_raceline_and_speed, "left_half_widths")
+    supports_opt_solver = _supports_kwarg(optimize_raceline_and_speed, "solver")
+    supports_opt_vswitch = _supports_kwarg(optimize_raceline_and_speed, "v_switch")
+    supports_opt_metrics = _supports_kwarg(optimize_raceline_and_speed, "return_metrics")
     scan_angles: Optional[np.ndarray] = None
 
     track = getattr(unwrapped, "track", None)
@@ -551,6 +622,7 @@ def run_f1tenth_race(
     phase2_half_width_m = 1.15
     prev_steer_cmd = 0.0
     lqr_ctrl: Optional[RacelineLQRController] = None
+    map_ctrl: Optional[ForzaETHMAPController] = None
     frenet_planner: Optional[FrenetOvertakePlanner] = None
     if slam_racing:
         grid_mapper = _create_slam_mapper(unwrapped, float(obs["poses_x"][0]), float(obs["poses_y"][0]))
@@ -568,11 +640,59 @@ def run_f1tenth_race(
                 "v_min_ctrl",
                 "err_speed_damp_ey",
                 "err_speed_damp_epsi",
+                "max_lat_accel_mps2",
             }
             lqr_kwargs = {k: v for k, v in ctrl_params.items() if k in lqr_allowed_keys}
             lqr_ctrl = RacelineLQRController(**lqr_kwargs)
+        elif ctrl_mode == "map":
+            tire_lut = DynamicTireLookupTable(
+                mu=mu_env,
+                C_Sf=float(params.get("C_Sf", 4.718)),
+                C_Sr=float(params.get("C_Sr", 5.4562)),
+                lf=float(params.get("lf", 0.15875)),
+                lr=float(params.get("lr", 0.17145)),
+                m=float(params.get("m", 3.74)),
+                I=float(params.get("I", 0.04712)),
+                s_max=max(abs(s_min), abs(s_max)),
+                tire_model="linear",
+            )
+            map_allowed_keys = {
+                "l1_base_m",
+                "l1_speed_gain",
+                "l1_min_m",
+                "l1_max_m",
+                "kappa_ff_blend",
+                "speed_scale",
+                "v_min_ctrl",
+                "brake_preview_base_m",
+                "brake_preview_gain",
+                "brake_preview_max_m",
+                "err_speed_deadzone_m",
+                "err_speed_damp",
+                "min_target_speed_mps",
+                "sideslip_ff_gain",
+            }
+            map_kwargs = {k: v for k, v in ctrl_params.items() if k in map_allowed_keys}
+            # Linear-ST dynamic model under-predicts sideslip damping on entry transients;
+            # disable feedforward beta_ss shift unless explicitly requested.
+            map_kwargs.setdefault("sideslip_ff_gain", 0.0)
+            if profile_mode == "championship":
+                map_kwargs.setdefault("l1_base_m", 0.55)
+                map_kwargs.setdefault("l1_speed_gain", 0.13)
+                map_kwargs.setdefault("brake_preview_base_m", 0.55)
+                map_kwargs.setdefault("brake_preview_gain", 0.10)
+                map_kwargs.setdefault("brake_preview_max_m", 2.00)
+            map_ctrl = ForzaETHMAPController(tire_lut=tire_lut, **map_kwargs)
         if frenet_overtake:
-            frenet_planner = FrenetOvertakePlanner()
+            if profile_mode == "championship":
+                frenet_planner = FrenetOvertakePlanner(
+                    s_horizon_m=8.5,
+                    max_offset_slew_m=0.032,
+                    rival_safe_dist_m=0.78,
+                    rival_buffer_dist_m=1.60,
+                )
+            else:
+                frenet_planner = FrenetOvertakePlanner(s_horizon_m=5.5)
 
     t_wall0 = time.perf_counter()
     steps = 0
@@ -707,7 +827,9 @@ def run_f1tenth_race(
                     pos_noise_xy=0.01,
                     pos_noise_theta=0.008,
                 )
-                if (steps % 2) == 0:
+                pf_update_interval = 1 if (profile_mode == "championship" or ego_speed > 6.5) else 2
+                pf_subsample = 16 if profile_mode == "championship" else 18
+                if (steps % pf_update_interval) == 0:
                     pf_scan = _mask_rivals_in_scan(
                         ego_scan, scan_angles, rivals_rel, half_width_m=0.42, max_dist_m=8.0
                     )
@@ -717,7 +839,7 @@ def run_f1tenth_race(
                             ego_scan,
                             scan_angles,
                             max_range_m=min(15.0, scan_max_range),
-                            subsample=18,
+                            subsample=pf_subsample,
                             ignore_sectors=ignore_mask,
                         )
                     else:
@@ -725,13 +847,14 @@ def run_f1tenth_race(
                             pf_scan,
                             scan_angles,
                             max_range_m=min(15.0, scan_max_range),
-                            subsample=18,
+                            subsample=pf_subsample,
                         )
                 loc_x, loc_y, loc_theta = localizer.estimate_pose()
                 loc_pose = (loc_x, loc_y, loc_theta)
 
                 rival_lat_offset = 0.0
                 overtake_speed_scale = 1.0
+                rival_pass_cap = float("inf")
                 close_rival = False
                 if frenet_planner is not None and rivals_rel_state:
                     rival_lat_offset, overtake_speed_scale, frenet_dbg = frenet_planner.plan(
@@ -746,14 +869,20 @@ def run_f1tenth_race(
                         half_width_m=phase2_half_width_m,
                     )
                     min_pred_r = float(frenet_dbg.get("min_rival_dist", float("inf")))
-                    for rx, ry, _vxr, _vyr in rivals_rel_state:
+                    for rx, ry, vxr, _vyr in rivals_rel_state:
                         dist_r = math.hypot(rx, ry)
-                        if rx > -0.25 and dist_r < 0.78:
+                        if rx > -0.10 and dist_r < 0.54:
                             close_rival = True
                             break
-                        if min_pred_r < 0.58 and rx > -0.25 and dist_r < 1.35:
-                            close_rival = True
-                            break
+                        if 0.0 < rx < 13.5 and (abs(ry) < 1.25 or min_pred_r < 1.05):
+                            if ego_speed > 6.5 or (abs(ry) < 0.75 and dist_r < 5.0):
+                                rival_vx_est = max(1.2, ego_speed + float(vxr))
+                                decel_pass = 4.6 if profile_mode == "championship" else 3.8
+                                gap_margin = 1.45 if profile_mode == "championship" else 0.90
+                                v_gap = rival_vx_est + math.sqrt(2.0 * decel_pass * max(0.0, dist_r - gap_margin))
+                                if dist_r < 1.15 and min_pred_r < 0.55 and rx > 0.0:
+                                    v_gap = min(v_gap, max(0.8, 0.75 * rival_vx_est))
+                                rival_pass_cap = min(rival_pass_cap, v_gap)
                 else:
                     max_lat_avoid = max(0.0, phase2_half_width_m - 0.42)
                     for rx, ry in rivals_rel:
@@ -766,7 +895,21 @@ def run_f1tenth_race(
                             rival_lat_offset = -shift_mag if ry >= 0.0 else shift_mag
                             break
 
-                if ctrl_mode == "lqr" and lqr_ctrl is not None:
+                if ctrl_mode == "map" and map_ctrl is not None:
+                    rl_steer, rl_speed, _ = map_ctrl.compute_control(
+                        pose_x=loc_x,
+                        pose_y=loc_y,
+                        pose_theta=loc_theta,
+                        speed_mps=ego_speed,
+                        raceline=opt_raceline,
+                        speeds=opt_speeds,
+                        wheelbase=wheelbase,
+                        s_min=s_min,
+                        s_max=s_max,
+                        lateral_offset_m=rival_lat_offset,
+                        dt=timestep,
+                    )
+                elif ctrl_mode == "lqr" and lqr_ctrl is not None:
                     rl_steer, rl_speed, _ = lqr_ctrl.compute_control(
                         pose_x=loc_x,
                         pose_y=loc_y,
@@ -796,21 +939,50 @@ def run_f1tenth_race(
                     )
 
                 min_any = float(np.min(ego_scan))
-                if (
-                    ctrl.emergency_brake
-                    or ctrl.in_recovery
+                rl_corr_mask = (scan_angles >= rl_steer - 0.18) & (scan_angles <= rl_steer + 0.18)
+                d_rl_corr = float(np.percentile(ego_scan[rl_corr_mask], 15)) if np.any(rl_corr_mask) else min_any
+
+                if profile_mode == "championship":
+                    min_any_override = 0.33
+                    min_any_ramp_span = 0.15
+                    min_front_override = 0.65
+                    min_front_ramp_span = 0.40
+                    min_any_slow = 0.38
+                    min_front_slow = 0.82
+                    a_brake_safe = float(ctrl_params.get("a_brake_safe", 8.2))
+                    d_stop_margin = 0.35
+                else:
+                    min_any_override = 0.34
+                    min_any_ramp_span = 0.15
+                    min_front_override = 0.72
+                    min_front_ramp_span = 0.45
+                    min_any_slow = 0.40
+                    min_front_slow = 0.92
+                    a_brake_safe = float(ctrl_params.get("a_brake_safe", 5.8))
+                    d_stop_margin = 0.40
+
+                steered_path_blocked = d_rl_corr < (min_front_override + 0.30)
+                emergency_override = (
+                    ctrl.in_recovery
                     or close_rival
-                    or ctrl.min_front_dist_m < 0.85
-                    or min_any < 0.42
-                ):
+                    or min_any < min_any_override
+                    or (ctrl.emergency_brake and steered_path_blocked)
+                    or (ctrl.min_front_dist_m < min_front_override and d_rl_corr < (min_front_override + 0.45))
+                )
+
+                if emergency_override:
                     status_str = f"SLAM-P2 SAFETY OVERRIDE | {ctrl.status_text}"
                 else:
-                    w_wall = float(np.clip((min_any - 0.42) / 0.28, 0.0, 1.0))
-                    w_corr = float(np.clip((ctrl.min_front_dist_m - 0.85) / 0.50, 0.0, 1.0))
-                    w_rl_base = float(ctrl_params.get("w_rl", 0.94 if ctrl_mode == "lqr" else 0.85))
+                    w_wall = float(np.clip((min_any - min_any_override) / min_any_ramp_span, 0.0, 1.0))
+                    eff_front_dist = max(float(ctrl.min_front_dist_m), d_rl_corr)
+                    w_corr = float(
+                        np.clip((eff_front_dist - min_front_override) / min_front_ramp_span, 0.0, 1.0)
+                    )
+                    default_w_rl = 0.96 if ctrl_mode in ("map", "lqr") else 0.88
+                    w_rl_base = float(ctrl_params.get("w_rl", default_w_rl))
                     w_rl = float(np.clip(w_rl_base, 0.0, 1.0)) * w_wall * w_corr
                     raw_steer = float(np.clip(w_rl * rl_steer + (1.0 - w_rl) * ctrl.steering_rad, s_min, s_max))
-                    max_delta = 3.2 * timestep
+                    max_delta = sv_max_env * timestep
                     steer_cmd = float(
                         np.clip(
                             prev_steer_cmd + np.clip(raw_steer - prev_steer_cmd, -max_delta, max_delta),
@@ -819,15 +991,28 @@ def run_f1tenth_race(
                         )
                     )
 
-                    corr_mask = (scan_angles >= steer_cmd - 0.20) & (scan_angles <= steer_cmd + 0.20)
+                    corr_mask = (scan_angles >= steer_cmd - 0.16) & (scan_angles <= steer_cmd + 0.16)
                     d_corr = float(np.percentile(ego_scan[corr_mask], 15)) if np.any(corr_mask) else min_any
-                    v_safe = math.sqrt(2.0 * 4.2 * max(0.15, d_corr - 0.45))
-                    blended_spd = min(rl_speed, v_safe, float(max_speed), float(v_max_env))
+                    if (
+                        profile_mode == "championship"
+                        and num_agents == 1
+                        and min_any > 0.36
+                        and eff_front_dist > 1.20
+                    ):
+                        half_mask = (scan_angles >= 0.5 * steer_cmd - 0.16) & (
+                            scan_angles <= 0.5 * steer_cmd + 0.16
+                        )
+                        if np.any(half_mask):
+                            d_corr = max(d_corr, float(np.percentile(ego_scan[half_mask], 15)))
+                    v_safe = math.sqrt(2.0 * max(1.0, a_brake_safe) * max(0.15, d_corr - d_stop_margin))
+                    blended_spd = min(rl_speed, v_safe, rival_pass_cap, float(max_speed), float(v_max_env))
                     if frenet_planner is not None and rivals_rel_state:
                         blended_spd *= overtake_speed_scale
                     elif abs(rival_lat_offset) > 0.05:
                         blended_spd = min(blended_spd, float(max_speed) * 0.85)
-                    if min_any < 0.55 or ctrl.min_front_dist_m < 1.10:
+                    if min_any < min_any_slow or (
+                        ctrl.min_front_dist_m < min_front_slow and d_rl_corr < min_front_slow + 0.35
+                    ):
                         blended_spd = min(blended_spd, float(ctrl.target_speed_mps))
                     speed_cmd = float(np.clip(blended_spd, max(-1.5, v_min), min(max_speed, v_max_env)))
                     status_str = f"SLAM-P2 AMCL+{ctrl_mode.upper()} (v={speed_cmd:.2f})"
@@ -918,28 +1103,49 @@ def run_f1tenth_race(
                             grid_mapper,
                         )
                         phase2_half_width_m = half_width_m
-                        opt_kwargs: Dict[str, Any] = {
-                            "half_width_m": half_width_m,
-                            "margin_m": 0.42,
-                            "mu_lat": 0.85,
-                            "a_brake": 4.8,
-                            "a_accel": 4.5,
-                            "v_max": min(float(max_speed), v_max_env),
-                            "iters": 25,
-                        }
+                        if profile_mode == "championship":
+                            opt_kwargs: Dict[str, Any] = {
+                                "half_width_m": half_width_m,
+                                "margin_m": float(ctrl_params.get("opt_margin_m", 0.48)),
+                                "mu_lat": float(ctrl_params.get("opt_mu_lat", min(0.90, 0.86 * mu_env))),
+                                "a_brake": float(ctrl_params.get("opt_a_brake", min(7.6, 0.80 * a_max_env))),
+                                "a_accel": float(ctrl_params.get("opt_a_accel", min(7.5, 0.79 * a_max_env))),
+                                "v_max": min(float(max_speed), v_max_env),
+                                "iters": 40,
+                            }
+                            pf_particles = 200
+                            pf_std_xy, pf_std_theta = 0.20, 0.06
+                        else:
+                            opt_kwargs = {
+                                "half_width_m": half_width_m,
+                                "margin_m": float(ctrl_params.get("opt_margin_m", 0.48)),
+                                "mu_lat": float(ctrl_params.get("opt_mu_lat", 0.88)),
+                                "a_brake": float(ctrl_params.get("opt_a_brake", 5.5)),
+                                "a_accel": float(ctrl_params.get("opt_a_accel", 5.0)),
+                                "v_max": min(float(max_speed), v_max_env),
+                                "iters": 30,
+                            }
+                            pf_particles = 150
+                            pf_std_xy, pf_std_theta = 0.25, 0.08
+                        if supports_opt_solver:
+                            opt_kwargs["solver"] = "qp"
+                        if supports_opt_vswitch:
+                            opt_kwargs["v_switch"] = v_switch_env
+                        if supports_opt_metrics:
+                            opt_kwargs["return_metrics"] = True
                         if supports_asym_opt:
                             opt_kwargs["left_half_widths"] = left_hw
                             opt_kwargs["right_half_widths"] = right_hw
                         opt_res = optimize_raceline_and_speed(centerline, **opt_kwargs)
                         opt_raceline = opt_res["raceline"]
                         opt_speeds = opt_res["speeds"]
-                        localizer = ParticleFilterLocalizer(grid_mapper, num_particles=150, seed=int(seed))
+                        localizer = ParticleFilterLocalizer(grid_mapper, num_particles=pf_particles, seed=int(seed))
                         localizer.initialize_around(
                             float(obs["poses_x"][0]),
                             float(obs["poses_y"][0]),
                             float(obs["poses_theta"][0]),
-                            std_xy=0.25,
-                            std_theta=0.08,
+                            std_xy=pf_std_xy,
+                            std_theta=pf_std_theta,
                         )
                         phase2_active = True
                         slam_opt_info = {
@@ -948,6 +1154,14 @@ def run_f1tenth_race(
                             "orig_mean_curv": round(float(opt_res["orig_mean_curv"]), 5),
                             "opt_mean_curv": round(float(opt_res["opt_mean_curv"]), 5),
                         }
+                        if "solver_used" in opt_res:
+                            slam_opt_info["solver_used"] = opt_res["solver_used"]
+                        if "peak_curv_orig" in opt_res:
+                            slam_opt_info["peak_curv_orig"] = round(float(opt_res["peak_curv_orig"]), 5)
+                        if "peak_curv_opt" in opt_res:
+                            slam_opt_info["peak_curv_opt"] = round(float(opt_res["peak_curv_opt"]), 5)
+                        if "theoretical_lap_sec" in opt_res:
+                            slam_opt_info["theoretical_lap_sec"] = round(float(opt_res["theoretical_lap_sec"]), 3)
                         if verbose:
                             print(
                                 f"[F1TENTH-SLAM] Phase 2 aktif | pts={len(opt_raceline)} | "
@@ -994,6 +1208,7 @@ def run_f1tenth_race(
         "headless": not use_gui,
         "slam_racing": bool(slam_racing),
         "controller": ctrl_mode,
+        "race_profile": profile_mode,
         "frenet_overtake": bool(frenet_overtake),
     }
     if slam_opt_info is not None:
@@ -1016,16 +1231,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=None,
         help="Azami simülasyon adımı (varsayılan: otomatik, max(12000, laps*9000))",
     )
-    parser.add_argument("--max-speed", type=float, default=6.5, help="Azami hedef hız m/s")
+    parser.add_argument("--max-speed", type=float, default=None, help="Azami hedef hız m/s (standard: 6.5, championship: 11.5)")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--headless", action="store_true", help="Pencere açmadan maksimum hızda koştur")
     parser.add_argument("--oracle-rival", action="store_true", help="Rakip pozisyonu için saf LiDAR yerine simülatör oracle poses_x/poses_y kullan")
     parser.add_argument("--slam-racing", action="store_true", help="1. turda SLAM haritalama yap, 2+ turlarda AMCL + optimize yarış çizgisi kullan")
     parser.add_argument(
+        "--race-profile",
+        choices=("standard", "championship"),
+        default="standard",
+        help="Yarış profili: standard (6.5 m/s, lqr) veya championship (11.5 m/s, ForzaETH MAP)",
+    )
+    parser.add_argument(
         "--controller",
-        choices=("lqr", "pure_pursuit"),
-        default="lqr",
-        help="Phase-2 yarış çizgisi takip kontrolcüsü (varsayılan: lqr)",
+        choices=("lqr", "map", "pure_pursuit"),
+        default=None,
+        help="Phase-2 yarış çizgisi takip kontrolcüsü (standard varsayılan: lqr, championship varsayılan: map)",
     )
     parser.add_argument(
         "--frenet-overtake",
@@ -1044,20 +1265,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--json", action="store_true", help="Sonucu JSON yazdır")
     args = parser.parse_args(argv)
 
+    eff_controller = args.controller if args.controller is not None else "lqr"
+    eff_max_speed = float(args.max_speed) if args.max_speed is not None else (11.5 if args.race_profile == "championship" else 6.5)
+
     rep = run_f1tenth_race(
         map_name=args.map,
         rivals=args.rivals,
         target_laps=args.laps,
         max_steps=args.max_steps,
-        max_speed=args.max_speed,
+        max_speed=eff_max_speed,
         headless=args.headless,
         seed=args.seed,
         verbose=not args.json,
         oracle_rival=args.oracle_rival,
         slam_racing=args.slam_racing,
         record_telemetry=args.record_telemetry,
-        controller=args.controller,
+        controller=eff_controller,
         frenet_overtake=args.frenet_overtake,
+        race_profile=args.race_profile,
     )
     if args.json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))
