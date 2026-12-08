@@ -9,6 +9,16 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
+try:
+    from scipy.optimize import Bounds as _ScipyBounds
+    from scipy.optimize import minimize as _scipy_minimize
+
+    _HAS_SCIPY_OPTIMIZE = True
+except ImportError:  # pragma: no cover
+    _ScipyBounds = None
+    _scipy_minimize = None
+    _HAS_SCIPY_OPTIMIZE = False
+
 
 def _wrap_angle(angle: np.ndarray) -> np.ndarray:
     """Wrap angles in radians to [-pi, pi)."""
@@ -760,6 +770,193 @@ def resample_closed_polyline(
     return np.stack([rx, ry], axis=1)
 
 
+def compute_theoretical_lap_sec(raceline: np.ndarray, speeds: np.ndarray) -> float:
+    """Compute theoretical closed-loop lap time in seconds from raceline geometry and speed profile."""
+    pts = np.asarray(raceline, dtype=np.float64)
+    spd = np.asarray(speeds, dtype=np.float64)
+    seg_ds = np.linalg.norm(np.roll(pts, -1, axis=0) - pts, axis=1)
+    v_avg = 0.5 * (spd + np.roll(spd, -1))
+    return float(np.sum(seg_ds / np.maximum(v_avg, 1e-6)))
+
+
+def _signed_polygon_area(pts: np.ndarray) -> float:
+    """Compute signed shoelace area (>0 for CCW, <0 for CW) of a closed `(N, 2)` loop."""
+    nxt = np.roll(pts, -1, axis=0)
+    return 0.5 * float(np.sum(pts[:, 0] * nxt[:, 1] - nxt[:, 0] * pts[:, 1]))
+
+
+def _tum_curvature_obj_and_grad(
+    alpha: np.ndarray,
+    centerline: np.ndarray,
+    normals: np.ndarray,
+    lam_smooth: float,
+    lam_center: float = 0.0,
+) -> Tuple[float, np.ndarray]:
+    """
+    Evaluate closed-loop TUM minimum-curvature energy and its exact analytical
+    gradient with respect to lateral offsets `alpha`:
+        J(alpha) = sum_i kappa_i(alpha)^2 * ds_i + lam_smooth * sum_i (alpha_{i+1} - 2*alpha_i + alpha_{i-1})^2
+                   + lam_center * sum_i alpha_i^2.
+    """
+    pts = centerline + alpha[:, None] * normals
+    u = pts - np.roll(pts, 1, axis=0)
+    w = np.roll(pts, -1, axis=0) - pts
+
+    a2 = np.maximum(u[:, 0] * u[:, 0] + u[:, 1] * u[:, 1], 1e-12)
+    b2 = np.maximum(w[:, 0] * w[:, 0] + w[:, 1] * w[:, 1], 1e-12)
+    a = np.sqrt(a2)
+    b = np.sqrt(b2)
+    s_bar = np.maximum(0.5 * (a + b), 1e-6)
+
+    cross = u[:, 0] * w[:, 1] - u[:, 1] * w[:, 0]
+    dot = u[:, 0] * w[:, 0] + u[:, 1] * w[:, 1]
+    theta = np.arctan2(cross, dot)
+
+    e_curv = float(np.sum((theta * theta) / s_bar))
+
+    coef1 = (2.0 * theta) / s_bar
+    coef2 = (theta * theta) / (s_bar * s_bar)
+    dtheta_du = np.stack([u[:, 1], -u[:, 0]], axis=1) / a2[:, None]
+    dtheta_dw = np.stack([-w[:, 1], w[:, 0]], axis=1) / b2[:, None]
+    ds_du = u / (2.0 * a[:, None])
+    ds_dw = w / (2.0 * b[:, None])
+
+    dE_du = coef1[:, None] * dtheta_du - coef2[:, None] * ds_du
+    dE_dw = coef1[:, None] * dtheta_dw - coef2[:, None] * ds_dw
+    grad_pts = dE_du - dE_dw + np.roll(dE_dw, 1, axis=0) - np.roll(dE_du, -1, axis=0)
+    grad_curv = np.sum(grad_pts * normals, axis=1)
+
+    diff2 = np.roll(alpha, -1) - 2.0 * alpha + np.roll(alpha, 1)
+    e_smooth = float(lam_smooth) * float(np.sum(diff2 * diff2))
+    grad_smooth = 2.0 * float(lam_smooth) * (np.roll(diff2, 1) - 2.0 * diff2 + np.roll(diff2, -1))
+
+    e_center = float(lam_center) * float(np.sum(alpha * alpha))
+    grad_center = 2.0 * float(lam_center) * alpha
+
+    return e_curv + e_smooth + e_center, grad_curv + grad_smooth + grad_center
+
+
+def _solve_tum_qp_offsets(
+    cl: np.ndarray,
+    normals: np.ndarray,
+    min_offsets: np.ndarray,
+    max_offsets: np.ndarray,
+    iters: int,
+    orig_mean_curv: float = float("inf"),
+) -> np.ndarray:
+    """
+    Solve bounded closed-loop minimum-curvature offsets via coarse-to-fine
+    two-pass iterative L-BFGS-B optimization (TUM Heilmeier et al. formulation).
+    """
+    n = len(cl)
+    alpha0 = np.zeros(n, dtype=np.float64)
+
+    if n > 120:
+        stride = max(2, n // 80)
+        idx_c = np.arange(0, n, stride)
+        if len(idx_c) >= 6:
+            cl_c = cl[idx_c]
+            t_c = np.roll(cl_c, -1, axis=0) - np.roll(cl_c, 1, axis=0)
+            t_c /= np.maximum(np.linalg.norm(t_c, axis=1, keepdims=True), 1e-9)
+            n_c = np.stack([-t_c[:, 1], t_c[:, 0]], axis=1)
+            bounds_c = _ScipyBounds(min_offsets[idx_c], max_offsets[idx_c])
+            res_c = _scipy_minimize(
+                _tum_curvature_obj_and_grad,
+                np.zeros(len(idx_c), dtype=np.float64),
+                args=(cl_c, n_c, 0.04, 1e-4),
+                method="L-BFGS-B",
+                jac=True,
+                bounds=bounds_c,
+                options={"maxiter": 80, "maxcor": 15, "ftol": 1e-8},
+            )
+            xp = np.append(idx_c, n)
+            fp = np.append(res_c.x, res_c.x[0])
+            alpha0 = np.clip(np.interp(np.arange(n), xp, fp), min_offsets, max_offsets)
+
+    bounds = _ScipyBounds(min_offsets, max_offsets)
+    maxiter_1 = min(150, max(80, int(iters) * 3))
+    maxiter_2 = min(200, max(100, int(iters) * 4))
+
+    res1 = _scipy_minimize(
+        _tum_curvature_obj_and_grad,
+        alpha0,
+        args=(cl, normals, 0.05, 0.0),
+        method="L-BFGS-B",
+        jac=True,
+        bounds=bounds,
+        options={"maxiter": maxiter_1, "maxcor": 20, "ftol": 1e-9},
+    )
+    res2 = _scipy_minimize(
+        _tum_curvature_obj_and_grad,
+        np.clip(res1.x, min_offsets, max_offsets),
+        args=(cl, normals, 0.008, 0.0),
+        method="L-BFGS-B",
+        jac=True,
+        bounds=bounds,
+        options={"maxiter": maxiter_2, "maxcor": 20, "ftol": 1e-10},
+    )
+
+    alpha_p2 = np.clip(res2.x, min_offsets, max_offsets)
+    e_orig, _ = _tum_curvature_obj_and_grad(np.zeros(n, dtype=np.float64), cl, normals, 0.0, 0.0)
+    e_p2, _ = _tum_curvature_obj_and_grad(alpha_p2, cl, normals, 0.0, 0.0)
+    if e_p2 < e_orig:
+        return alpha_p2
+    alpha_p1 = np.clip(res1.x, min_offsets, max_offsets)
+    e_p1, _ = _tum_curvature_obj_and_grad(alpha_p1, cl, normals, 0.0, 0.0)
+    return alpha_p1 if e_p1 < e_orig else np.zeros(n, dtype=np.float64)
+
+
+def _solve_grad_offsets(
+    cl: np.ndarray,
+    normals: np.ndarray,
+    min_offsets: np.ndarray,
+    max_offsets: np.ndarray,
+    iters: int,
+    orig_mean_curv: float,
+) -> np.ndarray:
+    """Fallback smoothed-gradient descent curvature optimizer."""
+    n = len(cl)
+    offsets = np.zeros(n, dtype=np.float64)
+    best_offsets = offsets.copy()
+    best_mean_curv = orig_mean_curv
+
+    grad_smooth_passes = max(3, min(14, n // 15))
+    step_sizes = (0.35, 0.18, 0.09, 0.045, 0.02, 0.008, 0.003, 0.001)
+
+    for _ in range(int(iters)):
+        grad = _curvature_energy_gradient(cl, normals, offsets)
+        grad_smooth = _cyclic_smooth(grad, passes=grad_smooth_passes)
+        g_max = float(np.max(np.abs(grad_smooth)))
+        if g_max < 1e-9:
+            break
+        direction = -grad_smooth / g_max
+
+        cur_k = np.abs(_discrete_curvature(cl + offsets[:, None] * normals))
+        cur_obj = float(np.mean(cur_k) + 0.35 * np.mean(cur_k * cur_k))
+
+        accepted = False
+        for step in step_sizes:
+            cand = np.clip(offsets + step * direction, min_offsets, max_offsets)
+            cand = np.clip(_cyclic_smooth(cand, passes=1), min_offsets, max_offsets)
+            k_cand = np.abs(_discrete_curvature(cl + cand[:, None] * normals))
+            cand_obj = float(np.mean(k_cand) + 0.35 * np.mean(k_cand * k_cand))
+            if cand_obj < cur_obj - 1e-8:
+                offsets = cand
+                accepted = True
+                cand_mean = float(np.mean(k_cand))
+                if cand_mean < best_mean_curv:
+                    best_mean_curv = cand_mean
+                    best_offsets = offsets.copy()
+                break
+        if not accepted:
+            break
+
+    final_k = np.abs(_discrete_curvature(cl + offsets[:, None] * normals))
+    if float(np.mean(final_k)) > best_mean_curv + 1e-4:
+        offsets = best_offsets
+    return offsets
+
+
 def _compute_speed_profile(
     raceline: np.ndarray,
     abs_curvature: np.ndarray,
@@ -767,11 +964,16 @@ def _compute_speed_profile(
     a_brake: float,
     a_accel: float,
     v_max: float,
+    v_switch: Optional[float] = None,
 ) -> np.ndarray:
     """
     Compute Kamm friction-circle coupled lateral-grip and forward/backward
-    acceleration-limited closed-loop speeds.
+    acceleration-limited closed-loop speeds, with optional motor power tapering
+    above `v_switch`.
     """
+    if v_switch is not None and float(v_switch) <= 0.0:
+        raise ValueError("v_switch must be positive when provided")
+
     n = len(raceline)
     mu_g = max(1e-3, float(mu_lat) * 9.81)
     v_grip = np.sqrt(mu_g / np.maximum(1e-4, abs_curvature))
@@ -782,6 +984,7 @@ def _compute_speed_profile(
 
     a_brk_max = max(0.0, float(a_brake))
     a_acc_max = max(0.0, float(a_accel))
+    v_switch_val = float(v_switch) if v_switch is not None else None
 
     # 2 full closed-loop backward braking passes with Kamm friction-circle coupling
     for _ in range(2):
@@ -795,14 +998,17 @@ def _compute_speed_profile(
             if v_allow < speeds[i]:
                 speeds[i] = v_allow
 
-    # 2 full closed-loop forward acceleration passes with Kamm friction-circle coupling
+    # 2 full closed-loop forward acceleration passes with Kamm friction-circle + motor power taper
     for _ in range(2):
         for i in range(n):
             nxt = (i + 1) % n
             v_i = float(speeds[i])
             k_seg = float(abs_curvature[i])
             lat_ratio = min(1.0, (v_i * v_i * k_seg) / mu_g)
-            a_lon_avail = a_acc_max * math.sqrt(max(0.05, 1.0 - lat_ratio * lat_ratio))
+            a_acc_eff = a_acc_max
+            if v_switch_val is not None:
+                a_acc_eff = a_acc_max * (v_switch_val / max(v_switch_val, v_i))
+            a_lon_avail = a_acc_eff * math.sqrt(max(0.05, 1.0 - lat_ratio * lat_ratio))
             v_allow = math.sqrt(v_i * v_i + 2.0 * a_lon_avail * float(seg_ds[i]))
             if v_allow < speeds[nxt]:
                 speeds[nxt] = v_allow
@@ -822,21 +1028,25 @@ def optimize_raceline_and_speed(
     left_half_widths: Optional[Sequence[float]] = None,
     right_half_widths: Optional[Sequence[float]] = None,
     resample_raceline: bool = False,
-) -> Dict[str, np.ndarray]:
+    solver: str = "qp",
+    v_switch: Optional[float] = None,
+    return_metrics: bool = False,
+) -> Dict[str, Any]:
     """
     Optimize bounded (symmetric or per-waypoint asymmetric) lateral offsets along a
-    closed `(N, 2)` centerline to minimize discrete curvature energy and compute a
-    Kamm friction-circle coupled closed-loop speed profile.
+    closed `(N, 2)` centerline to minimize curvature energy via TUM Heilmeier et al.
+    iterative L-BFGS-B (`solver="qp"`) or smoothed-gradient fallback (`solver="grad"`),
+    and compute a Kamm friction-circle coupled closed-loop speed profile.
     """
-    cl = np.asarray(centerline, dtype=np.float64)
-    if cl.ndim != 2 or cl.shape[1] != 2 or cl.shape[0] < 4:
+    solver_norm = str(solver).strip().lower()
+    if solver_norm not in ("qp", "grad"):
+        raise ValueError(f"Unsupported solver {solver!r}; expected 'qp' or 'grad'")
+
+    cl_in = np.asarray(centerline, dtype=np.float64)
+    if cl_in.ndim != 2 or cl_in.shape[1] != 2 or cl_in.shape[0] < 4:
         raise ValueError("centerline must have shape (N, 2) with N >= 4")
 
-    n = cl.shape[0]
-    raw_seg_ds = np.linalg.norm(np.roll(cl, -1, axis=0) - cl, axis=1)
-    if float(np.min(raw_seg_ds)) <= 1e-5:
-        cl = resample_closed_polyline(cl, num_points=n)
-
+    n = cl_in.shape[0]
     if left_half_widths is not None:
         left_w = np.asarray(left_half_widths, dtype=np.float64).ravel()
         if left_w.shape != (n,):
@@ -851,8 +1061,24 @@ def optimize_raceline_and_speed(
     else:
         right_w = np.full(n, float(half_width_m), dtype=np.float64)
 
-    max_offsets = np.maximum(0.0, left_w - float(margin_m))
-    min_offsets = -np.maximum(0.0, right_w - float(margin_m))
+    # Canonicalize winding order (CCW) before optimization so CW/CCW loops produce
+    # identical minimum-curvature geometry; flip offsets & raceline back afterward.
+    reversed_winding = _signed_polygon_area(cl_in) < -1e-9
+    if reversed_winding:
+        cl = cl_in[::-1].copy()
+        left_work = right_w[::-1].copy()
+        right_work = left_w[::-1].copy()
+    else:
+        cl = cl_in.copy()
+        left_work = left_w
+        right_work = right_w
+
+    raw_seg_ds = np.linalg.norm(np.roll(cl, -1, axis=0) - cl, axis=1)
+    if float(np.min(raw_seg_ds)) <= 1e-5:
+        cl = resample_closed_polyline(cl, num_points=n)
+
+    max_offsets = np.maximum(0.0, left_work - float(margin_m))
+    min_offsets = -np.maximum(0.0, right_work - float(margin_m))
 
     tangents = np.roll(cl, -1, axis=0) - np.roll(cl, 1, axis=0)
     t_norms = np.maximum(np.linalg.norm(tangents, axis=1, keepdims=True), 1e-9)
@@ -861,46 +1087,21 @@ def optimize_raceline_and_speed(
 
     orig_curv = np.abs(_discrete_curvature(cl))
     orig_mean_curv = float(np.mean(orig_curv))
+    peak_curv_orig = float(np.max(orig_curv))
+
+    use_qp = solver_norm == "qp" and _HAS_SCIPY_OPTIMIZE
+    solver_used = "qp" if use_qp else "grad"
 
     offsets = np.zeros(n, dtype=np.float64)
-    best_offsets = offsets.copy()
-    best_mean_curv = orig_mean_curv
-
     if (np.any(max_offsets > 0.0) or np.any(min_offsets < 0.0)) and int(iters) > 0:
-        grad_smooth_passes = max(3, min(14, n // 15))
-        step_sizes = (0.35, 0.18, 0.09, 0.045, 0.02, 0.008, 0.003, 0.001)
-
-        for _ in range(int(iters)):
-            grad = _curvature_energy_gradient(cl, normals, offsets)
-            grad_smooth = _cyclic_smooth(grad, passes=grad_smooth_passes)
-            g_max = float(np.max(np.abs(grad_smooth)))
-            if g_max < 1e-9:
-                break
-            direction = -grad_smooth / g_max
-
-            cur_k = np.abs(_discrete_curvature(cl + offsets[:, None] * normals))
-            cur_obj = float(np.mean(cur_k) + 0.35 * np.mean(cur_k * cur_k))
-
-            accepted = False
-            for step in step_sizes:
-                cand = np.clip(offsets + step * direction, min_offsets, max_offsets)
-                cand = np.clip(_cyclic_smooth(cand, passes=1), min_offsets, max_offsets)
-                k_cand = np.abs(_discrete_curvature(cl + cand[:, None] * normals))
-                cand_obj = float(np.mean(k_cand) + 0.35 * np.mean(k_cand * k_cand))
-                if cand_obj < cur_obj - 1e-8:
-                    offsets = cand
-                    accepted = True
-                    cand_mean = float(np.mean(k_cand))
-                    if cand_mean < best_mean_curv:
-                        best_mean_curv = cand_mean
-                        best_offsets = offsets.copy()
-                    break
-            if not accepted:
-                break
-
-    final_k = np.abs(_discrete_curvature(cl + offsets[:, None] * normals))
-    if float(np.mean(final_k)) > best_mean_curv + 1e-4:
-        offsets = best_offsets
+        if use_qp:
+            offsets = _solve_tum_qp_offsets(
+                cl, normals, min_offsets, max_offsets, int(iters), orig_mean_curv=orig_mean_curv
+            )
+        else:
+            offsets = _solve_grad_offsets(
+                cl, normals, min_offsets, max_offsets, int(iters), orig_mean_curv
+            )
 
     raceline = cl + offsets[:, None] * normals
     rl_seg_ds = np.linalg.norm(np.roll(raceline, -1, axis=0) - raceline, axis=1)
@@ -908,8 +1109,13 @@ def optimize_raceline_and_speed(
     if resample_raceline or float(np.min(rl_seg_ds)) <= 1e-4 or (med_ds > 1e-5 and float(np.min(rl_seg_ds)) < 0.08 * med_ds):
         raceline = resample_closed_polyline(raceline, num_points=n)
 
+    if reversed_winding:
+        offsets = -offsets[::-1].copy()
+        raceline = raceline[::-1].copy()
+
     curvature = np.abs(_discrete_curvature(raceline))
     opt_mean_curv = float(np.mean(curvature))
+    peak_curv_opt = float(np.max(curvature))
     speeds = _compute_speed_profile(
         raceline=raceline,
         abs_curvature=curvature,
@@ -917,9 +1123,10 @@ def optimize_raceline_and_speed(
         a_brake=a_brake,
         a_accel=a_accel,
         v_max=v_max,
+        v_switch=v_switch,
     )
 
-    return {
+    result: Dict[str, Any] = {
         "offsets": offsets,
         "raceline": raceline,
         "speeds": speeds,
@@ -927,3 +1134,13 @@ def optimize_raceline_and_speed(
         "orig_mean_curv": np.float64(orig_mean_curv),
         "opt_mean_curv": np.float64(opt_mean_curv),
     }
+    if return_metrics:
+        result.update(
+            {
+                "solver_used": solver_used,
+                "theoretical_lap_sec": compute_theoretical_lap_sec(raceline, speeds),
+                "peak_curv_orig": np.float64(peak_curv_orig),
+                "peak_curv_opt": np.float64(peak_curv_opt),
+            }
+        )
+    return result
