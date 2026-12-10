@@ -55,16 +55,27 @@ Tüm modüller bu iki dosyayı `config.yaml` üzerinden okur. Eski `weights/`, `
   ile çapraz gölge, parlama ve yaya geçidi (zebra) çizgilerine karşı bağışıktır (`perception_modules/bev_lane_tracker.py`).
   `sign_priority` artık `sign_stop` (DUR 3 sn) uyumunu bastırmaz ve yaya geçişi öncelik/durma uyumuyla
   `bev_white_line` senaryosunda **110.0 / Grade A** tam hakem puanına ulaşır.
-- **Şampiyonluk Otonom Yarış Paketi — TUM Minimum-Curvature QP + ForzaETH MAP + Predictive Spliner (`slam_mapper.py`, `control_modules/`, `f1tenth_gym_runner.py`, `scripts/championship_benchmark.py`):**
-  100% kurala uygun (`oracle_rival=False`, sıfır ground-truth sızıntısı) saf-sensör SLAM-yarış mimarisi:
-  - **TUM Minimum-Curvature QP + GGV (`slam_mapper.py`):** Heilmeier et al. kapalı döngü L-BFGS-B minimum-eğrilik QP çözücüsü (`solver="qp"`), `v_switch` motor güç azalması (`a_acc_eff = a_accel * v_switch / max(v_switch, v_i)`) ve asimetrik duvar-merkezlemeli Kamm sürtünme çemberi.
-  - **ForzaETH MAP + DARE LQR + Predictive Spliner (`control_modules/`):** `DynamicTireLookupTable` (`map_controller.py`, Pacejka & doğrusal tek-iz kalıcı-hal lastik tablosu), ayrık-zamanlı DARE LQR (`lqr_mpc.py`) ve çok-adımlı `t_k in (0.15..1.25s)` + anlık yan-yana geçiş korumalı `FrenetOvertakePlanner` (`frenet_overtake.py`).
-  - **Doğrulanmış 4 Pist + 2 Rakip Saf-Sensör Sonuçları ([benchmarks/championship_results.json](benchmarks/championship_results.json)):**
-    - `Spielberg`: `66.03s -> 38.12s` (`0` çarpışma, `%42.27` hızlanma, Gym ref `45.049s`'ten `-6.929s` daha hızlı) | 2-Rakip H2H: `42.22s` (`0` çarpışma)
-    - `Monza`: `85.52s -> 47.84s` (`0` çarpışma, `%44.06` hızlanma, Gym ref `55.676s`'ten `-7.836s` daha hızlı) | 2-Rakip H2H: `48.02s` (`0` çarpışma)
-    - `Austin`: `94.16s -> 52.97s` (`0` çarpışma, `%43.74` hızlanma, Gym ref `59.024s`'ten `-6.054s` daha hızlı)
-    - `Budapest`: `78.03s -> 46.68s` (`0` çarpışma, `%40.18` hızlanma, Gym ref `53.822s`'ten `-7.142s` daha hızlı)
-    - Eşit `6.5 m/s` standart kıyaslamasında (`0` çarpışma): `ForzaETH MAP` (`Spielberg 53.62s`, `Monza 69.27s`) hem `DARE LQR` (`53.76s` / `69.46s`) hem `Pure-Pursuit` (`53.94s` / `69.40s`) önünde 1. sıradadır.
+- **Dünya Referansı Şampiyonluk Otonom Yarış Paketi — TUM Minimum-Curvature QP + ForzaETH MAP v2 + Numba AMCL + Scalar DARE LQR (`slam_mapper.py`, `control_modules/`, `f1tenth_gym_runner.py`, `scripts/championship_benchmark.py`, `scripts/reference_certification.py`):**
+  %100 kurala uygun (`oracle_rival=False`, sıfır ground-truth sızıntısı, sıfır haritaya özel ezber) saf-sensör yarış ve doğrulama mimarisi:
+  - **Gerçek Zamanlı Çekirdekler & CPU Bütçesi (`250` warm iterasyon, [benchmarks/reference_certification.json](benchmarks/reference_certification.json)):**
+    - Numba `@njit` Augmented-MCL (`_amcl_score_particles_numba` / `_amcl_estimate_pose_numba` + self-kidnapping koruması): **`p50=0.4436 ms`** (`p95=0.4798 ms`, `p99=0.5350 ms`)
+    - Sıfır-tahsisli Skaler 2×2 DARE `RacelineLQRController` (`control_modules/lqr_mpc.py`): **`p50=0.1066 ms`** (`p95=0.1257 ms`, `p99=0.1428 ms`)
+    - Kuadratik frenlemeli & aktif yaw sönümlemeli `ForzaETHMAPController` v2 (`control_modules/map_controller.py`): **`p50=0.0965 ms`** (`p95=0.1110 ms`, `p99=0.1220 ms`)
+    - Eğrisel yarış çizgili vektörize 2-rakipli `FrenetOvertakePlanner` (`control_modules/frenet_overtake.py`): **`p50=0.5312 ms`** (`p95=0.6123 ms`, `p99=0.7099 ms`)
+  - **TUM Minimum-Curvature QP + GGV + Sürpriz Tutuş & Hata Dayanıklılığı:** Heilmeier et al. kapalı döngü L-BFGS-B QP çözücüsü, `v_switch` motor güç azalması, düzlükte süpürülmüş fiziksel koridor + virajda/trafikte çift-koridor harmanlaması, 3-ışınlı LiDAR uzamsal medyan filtresi, çift-modlu saf-sensör `OnlineFrictionEstimator` (`control_modules/adaptive_friction.py`) ve Phase-2 GGV tutuş kuplajı.
+  - **Akıllı Şehir & Otomatik SysID Araçları:** `control_modules/city_router.py` (`CityRoadGraph`, `AStarRoutePlanner`, `build_bfmc_demo_graph`) ile BFMC/Carolo-Cup dinamik A* detour rota planlaması; `scripts/sysid_calibrate.py` (`orchestrator.py sysid`) ile JSONL telemetriden otomatik `mu`/`K_us`/`C_Sf`/`C_Sr`/`a_max`/`a_brake`/`tau_vel` kalibrasyonu (`<= %0.03` sentetik kurtarma hatası).
+  - **Doğrulanmış 4 Pist + 2 Rakip `12.5 m/s` Sonuçları ([benchmarks/championship_results.json](benchmarks/championship_results.json)):**
+    - `Spielberg`: `65.95s -> 35.99s` (`0` çarpışma, `%45.43` hızlanma, Gym ref `45.049s`'ten `-9.059s` daha hızlı) | 2-Rakip H2H: `45.72s` (`0` çarpışma)
+    - `Monza`: `85.23s -> 43.94s` (`0` çarpışma, `%48.45` hızlanma, Gym ref `55.676s`'ten `-11.736s` daha hızlı) | 2-Rakip H2H: `48.86s` (`0` çarpışma)
+    - `Austin`: `93.99s -> 51.11s` (`0` çarpışma, `%45.62` hızlanma, Gym ref `59.024s`'ten `-7.914s` daha hızlı)
+    - `Budapest`: `77.76s -> 45.28s` (`0` çarpışma, `%41.77` hızlanma, Gym ref `53.822s`'ten `-8.542s` daha hızlı)
+    - Eşit `6.5 m/s` standart kıyaslamasında (`0` çarpışma): `ForzaETH MAP` (`Spielberg 53.52s`, `Monza 69.01s`) hem `DARE LQR` (`53.75s` / `69.24s`) hem `Pure-Pursuit` (`53.99s` / `69.32s`) önünde 1. sıradadır.
+  - **7 Eksenli Dünya Referansı Sertifikasyonu (`orchestrator.py reference-cert`, `20/20` yarış `0` çarpışma, [benchmarks/reference_certification.json](benchmarks/reference_certification.json)):**
+    - Çoklu-Seed LQR `12.5 m/s` (`seed ∈ {42, 7, 101}`, `12/12` `0` çarpışma): `Spielberg 35.79–35.99s`, `Monza 43.63–44.08s`, `Austin 51.11–53.14s`, `Budapest 45.28–46.20s`
+    - `MAP v2` `11.5 m/s` (`4/4` `0` çarpışma): `Spielberg 37.06s`, `Monza 45.19s`, `Austin 51.74s`, `Budapest 45.77s`
+    - Gizli Düşük Tutuş (`mu=0.65`, sıfır oracle): `69.38s` (`0` çarpışma, `mu_hat=0.4560`, `speed_scale=0.6594`)
+    - Sim-to-Real F1TENTH Hata Stresi (`9.0 m/s`, `2.5cm` gürültü + `%3` dropout + `20ms` gecikme): `43.41s` (`0` çarpışma)
+    - 2-Rakip Eğrisel Frenet H2H (`oracle_rival=False`): `Spielberg 45.72s`, `Monza 48.86s` (`0` çarpışma) + CPU Gerçek-Zaman Bütçesi **PASS** + SysID Round-Trip **PASS**.
 - **DARE LQR + Frenet Sollama & Çoklu Harita F1TENTH (`control_modules/`, `scripts/multi_map_f1tenth_bench.py`):**
   `RacelineLQRController` (`control_modules/lqr_mpc.py`) ayrık-zamanlı Riccati (DARE) çözücüsü, Ackermann
   eğrilik ileri-beslemesi ve yanal tutuş hız sınırı sağlar; `FrenetOvertakePlanner`
@@ -429,15 +440,21 @@ rc_autonomous_sim/
 ├── donkey_online_client.py   # DonkeyCar TCP 9091 istemcisi
 ├── autodrive_direct_bridge.py # AutoDRIVE Socket.IO 4567 doğrudan köprü
 ├── sim_hud.py                # Ortak OpenCV HUD (kutu + BEV + LiDAR)
-├── orchestrator.py           # Merkezi CLI orkestratörü (doctor/test/eval/competition/visual-eval/benchmark/unseen-tracks/sim-to-real/robustness/f1tenth-bench/championship-bench/full-verify/launch)
+├── orchestrator.py           # Merkezi CLI orkestratörü (doctor/test/eval/competition/visual-eval/benchmark/unseen-tracks/sim-to-real/robustness/f1tenth-bench/championship-bench/reference-cert/sysid/full-verify/launch)
 ├── visual_eval_suite.py      # 6 ortamlı görsel tanı paketi (1920x1080 harita + 4x OpenCVHUD)
 ├── run_sim_suite.py          # DonkeyCar/AutoDRIVE canlı test + benchmark + orkestratör köprüsü
+├── control_modules/          # Skaler DARE LQR, ForzaETH MAP v2, eğrisel Frenet, adaptif tutuş & şehir A*
+│   ├── adaptive_friction.py  # Saf-sensör OnlineFrictionEstimator (understeer + spinout tespiti)
+│   └── city_router.py        # CityRoadGraph & dinamik A* rota/detour planlayıcı (BFMC/Carolo-Cup)
 ├── scripts/install_official_sims.py # DonkeySimWin, AutoDRIVE & F1TENTH Gym kurulumu
 ├── scripts/setup_autodrive.py # AutoDRIVE Docker/Unity kurulum doğrulama
 ├── scripts/unseen_track_benchmark.py # Görülmemiş Fourier prosedürel pist saf LiDAR stres benchmark'ı
 ├── scripts/robustness_matrix.py # Domain Randomization ışık x lastik tutuşu matrisi & HTML heatmap
 ├── scripts/multi_map_f1tenth_bench.py # Çoklu F1TENTH haritası MAP vs LQR vs Pure-Pursuit & Frenet benchmark'ı
 ├── scripts/championship_benchmark.py # 4 pist + 2-rakipli saf-sensör Şampiyonluk yarış benchmark'ı
+├── scripts/sysid_calibrate.py # JSONL telemetriden otomatik araç fizik SysID kalibrasyonu
+├── scripts/reference_certification.py # 7 eksenli Dünya Referansı (20 yarış + CPU + SysID) sertifikasyon paketi
+├── benchmarks/reference_certification.json # Doğrulanmış 7 eksenli dünya referansı sertifikasyon çıktısı
 ├── headless_eval.py          # Tur süresi / çarpışma raporu
 ├── CHANGELOG.md              # Sürüm geçmişi (Keep a Changelog / SemVer)
 ├── tests/                    # Kapsamlı pytest test paketi

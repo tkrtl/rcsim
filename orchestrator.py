@@ -81,11 +81,15 @@ CORE_MODULES = (
     "scripts.robustness_matrix",
     "scripts.multi_map_f1tenth_bench",
     "scripts.championship_benchmark",
+    "scripts.sysid_calibrate",
+    "scripts.reference_certification",
     "scripts.install_official_sims",
     "scripts.setup_autodrive",
     "control_modules.lqr_mpc",
     "control_modules.map_controller",
     "control_modules.frenet_overtake",
+    "control_modules.adaptive_friction",
+    "control_modules.city_router",
     "hardware.esp32_serial",
     "perception_modules.bev_lane_tracker",
 )
@@ -956,6 +960,63 @@ def run_championship_bench_suite(
     }
 
 
+def run_reference_cert_suite(
+    maps: Optional[Sequence[str]] = None,
+    quick: bool = False,
+    max_speed: float = 12.5,
+    seeds: Optional[Sequence[int]] = None,
+    save_json: Optional[str] = None,
+    quiet: bool = False,
+) -> Dict[str, Any]:
+    """Run the 7-axis World-Reference Autonomous Stack Certification suite."""
+    from scripts.reference_certification import run_reference_certification
+
+    started = time.perf_counter()
+    map_list = [str(m) for m in maps] if maps else None
+    seed_list = [int(s) for s in seeds] if seeds else None
+    redirect_ctx = contextlib.redirect_stdout(sys.stderr) if quiet else contextlib.nullcontext()
+    with redirect_ctx:
+        rep = run_reference_certification(
+            maps=map_list,
+            quick=bool(quick),
+            max_speed=float(max_speed),
+            seeds=seed_list,
+            save_json=save_json,
+            verbose=not quiet,
+        )
+    return {
+        **rep,
+        "duration_sec": round(time.perf_counter() - started, 3),
+    }
+
+
+def run_sysid_suite(
+    input_path: str,
+    output_path: Optional[str] = None,
+    wheelbase_m: float = 0.3302,
+    mass_kg: float = 3.74,
+    mu_prior: float = 1.0489,
+) -> Dict[str, Any]:
+    """Fit physical vehicle dynamics (mu, K_us, C_Sf/r, a_max, a_brake) from telemetry JSONL."""
+    from scripts.sysid_calibrate import fit_vehicle_params, load_telemetry_jsonl
+
+    started = time.perf_counter()
+    rows = load_telemetry_jsonl(input_path)
+    fitted = fit_vehicle_params(
+        rows,
+        wheelbase_m=float(wheelbase_m),
+        mass_kg=float(mass_kg),
+        mu_prior=float(mu_prior),
+    )
+    if output_path:
+        _write_json_out(output_path, fitted)
+    return {
+        "ok": True,
+        **fitted,
+        "duration_sec": round(time.perf_counter() - started, 3),
+    }
+
+
 def _run_realistic_eval_gate(quick: bool = False) -> Dict[str, Any]:
     """Run realistic-physics evaluation scenarios that validate fusion and pure-LiDAR stability."""
     from config import load_config
@@ -1300,6 +1361,27 @@ def _print_championship_bench_summary(report: Dict[str, Any]) -> None:
     print("=" * 88)
 
 
+def _print_reference_cert_summary(report: Dict[str, Any]) -> None:
+    summary = report.get("summary") or {}
+    print("=" * 88)
+    print(
+        f" ORCHESTRATOR REFERENCE-CERT | ok={report['ok']} | col={summary.get('total_collisions')} "
+        f"| v_max={report.get('certified_max_speed_mps')} m/s | {report['duration_sec']}s"
+    )
+    print("-" * 88)
+    for key in (
+        "multi_seed_ok",
+        "map_v2_ok",
+        "hidden_low_grip_ok",
+        "s2r_faults_ok",
+        "curved_frenet_h2h_ok",
+        "cpu_latency_ok",
+        "sysid_roundtrip_ok",
+    ):
+        print(f" [{('PASS' if summary.get(key) else 'FAIL')}] {key}")
+    print("=" * 88)
+
+
 def _write_json_out(path: Optional[str], payload: Dict[str, Any]) -> None:
     if not path:
         return
@@ -1410,6 +1492,24 @@ def _build_parser() -> argparse.ArgumentParser:
     p_champ.add_argument("--save-json", default=None, help="Optional JSON path to save benchmark payload")
     p_champ.add_argument("--json", action="store_true", help="Print JSON report")
     p_champ.add_argument("--json-out", default=None, help="Write JSON report to file")
+
+    p_ref = sub.add_parser("reference-cert", help="Run 7-axis World-Reference Autonomous Stack Certification suite")
+    p_ref.add_argument("--maps", nargs="+", default=None, help="Specific map names to evaluate")
+    p_ref.add_argument("--quick", action="store_true", help="Quick 2-map x 2-seed smoke certification")
+    p_ref.add_argument("--max-speed", type=float, default=12.5, help="Certified top race speed m/s")
+    p_ref.add_argument("--seed", nargs="+", type=int, default=None, help="Deterministic RNG seed(s)")
+    p_ref.add_argument("--save-json", default=None, help="Optional JSON path to save certification payload")
+    p_ref.add_argument("--json", action="store_true", help="Print JSON report")
+    p_ref.add_argument("--json-out", default=None, help="Write JSON report to file")
+
+    p_sysid = sub.add_parser("sysid", help="Fit vehicle dynamics (mu, K_us, C_Sf/r, a_max, a_brake) from telemetry JSONL")
+    p_sysid.add_argument("--in", dest="input_path", required=True, help="Input telemetry JSONL path")
+    p_sysid.add_argument("--out", dest="output_path", default=None, help="Optional JSON path to write fitted parameters")
+    p_sysid.add_argument("--wheelbase", type=float, default=0.3302, help="Vehicle wheelbase in meters")
+    p_sysid.add_argument("--mass", type=float, default=3.74, help="Vehicle mass in kg")
+    p_sysid.add_argument("--mu-prior", type=float, default=1.0489, help="Nominal friction prior")
+    p_sysid.add_argument("--json", action="store_true", help="Print JSON report")
+    p_sysid.add_argument("--json-out", default=None, help="Write JSON report to file")
 
     p_launch = sub.add_parser("launch", help="Launch a simulator or bridge target")
     p_launch.add_argument("target", choices=tuple(LAUNCH_TARGETS.keys()), help="Target entrypoint")
@@ -1621,6 +1721,42 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
             _print_championship_bench_summary(report)
+        return 0 if report["ok"] else 1
+
+    if args.command == "reference-cert":
+        report = run_reference_cert_suite(
+            maps=args.maps,
+            quick=args.quick,
+            max_speed=args.max_speed,
+            seeds=args.seed,
+            save_json=args.save_json,
+            quiet=bool(args.json),
+        )
+        _write_json_out(args.json_out, report)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            _print_reference_cert_summary(report)
+        return 0 if report["ok"] else 1
+
+    if args.command == "sysid":
+        with (contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext()):
+            report = run_sysid_suite(
+                input_path=args.input_path,
+                output_path=args.output_path,
+                wheelbase_m=args.wheelbase,
+                mass_kg=args.mass,
+                mu_prior=args.mu_prior,
+            )
+        _write_json_out(args.json_out, report)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[orchestrator:sysid] ok={report['ok']} | mu={report['mu']} | "
+                f"a_max={report['a_max']} | a_brake={report['a_brake']} | "
+                f"v_rmse={report['diagnostics']['speed_rmse_mps']} m/s"
+            )
         return 0 if report["ok"] else 1
 
     if args.command == "launch":

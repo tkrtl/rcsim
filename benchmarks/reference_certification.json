@@ -1,0 +1,619 @@
+{
+  "ok": true,
+  "generated_at_utc": "2026-12-10T21:10:53.304936+00:00",
+  "quick": false,
+  "oracle_rival": false,
+  "certified_max_speed_mps": 12.5,
+  "selected_maps": [
+    "Spielberg",
+    "Monza",
+    "Austin",
+    "Budapest"
+  ],
+  "seeds": [
+    42,
+    7,
+    101
+  ],
+  "axes": {
+    "multi_seed_stability": {
+      "ok": true,
+      "runs": [
+        {
+          "ok": true,
+          "map": "Spielberg",
+          "controller": "lqr",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 65.95,
+          "lap2_sec": 35.99,
+          "best_lap_sec": 35.99,
+          "avg_speed_mps": 6.642,
+          "sim_time_sec": 101.93,
+          "wall_time_sec": 61.255,
+          "seed": 42,
+          "race_profile": "championship",
+          "max_speed_mps": 12.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0157,
+            "speed_scale": 1.0,
+            "last_ratio": 0.2862,
+            "updates": 473.0
+          }
+        },
+        {
+          "ok": true,
+          "map": "Spielberg",
+          "controller": "lqr",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 66.1,
+          "lap2_sec": 35.95,
+          "best_lap_sec": 35.95,
+          "avg_speed_mps": 6.63,
+          "sim_time_sec": 102.04,
+          "wall_time_sec": 46.434,
+          "seed": 7,
+          "race_profile": "championship",
+          "max_speed_mps": 12.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0389,
+            "speed_scale": 1.0,
+            "last_ratio": 0.5597,
+            "updates": 438.0
+          }
+        },
+        {
+          "ok": true,
+          "map": "Spielberg",
+          "controller": "lqr",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 65.48,
+          "lap2_sec": 35.79,
+          "best_lap_sec": 35.79,
+          "avg_speed_mps": 6.681,
+          "sim_time_sec": 101.26,
+          "wall_time_sec": 62.34,
+          "seed": 101,
+          "race_profile": "championship",
+          "max_speed_mps": 12.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0329,
+            "speed_scale": 1.0,
+            "last_ratio": 0.6868,
+            "updates": 367.0
+          }
+        },
+        {
+          "ok": true,
+          "map": "Monza",
+          "controller": "lqr",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 85.23,
+          "lap2_sec": 43.94,
+          "best_lap_sec": 43.94,
+          "avg_speed_mps": 6.841,
+          "sim_time_sec": 129.16,
+          "wall_time_sec": 69.639,
+          "seed": 42,
+          "race_profile": "championship",
+          "max_speed_mps": 12.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0489,
+            "speed_scale": 1.0,
+            "last_ratio": 0.7615,
+            "updates": 319.0
+          }
+        },
+        {
+          "ok": true,
+          "map": "Monza",
+          "controller": "lqr",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 85.87,
+          "lap2_sec": 43.63,
+          "best_lap_sec": 43.63,
+          "avg_speed_mps": 6.824,
+          "sim_time_sec": 129.49,
+          "wall_time_sec": 64.203,
+          "seed": 7,
+          "race_profile": "championship",
+          "max_speed_mps": 12.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0151,
+            "speed_scale": 1.0,
+            "last_ratio": 0.9094,
+            "updates": 317.0
+          }
+        },
+        {
+          "ok": true,
+          "map": "Monza",
+          "controller": "lqr",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 85.12,
+          "lap2_sec": 44.08,
+          "best_lap_sec": 44.08,
+          "avg_speed_mps": 6.843,
+          "sim_time_sec": 129.19,
+          "wall_time_sec": 31.448,
+          "seed": 101,
+          "race_profile": "championship",
+          "max_speed_mps": 12.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0419,
+            "speed_scale": 1.0,
+            "last_ratio": 0.6563,
+            "updates": 339.0
+          }
+        },
+        {
+          "ok": true,
+          "map": "Austin",
+          "controller": "lqr",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 93.99,
+          "lap2_sec": 51.11,
+          "best_lap_sec": 51.11,
+          "avg_speed_mps": 5.675,
+          "sim_time_sec": 145.09,
+          "wall_time_sec": 56.684,
+          "seed": 42,
+          "race_profile": "championship",
+          "max_speed_mps": 12.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 0.9473,
+            "speed_scale": 0.9503,
+            "last_ratio": 0.7547,
+            "updates": 461.0
+          }
+        },
+        {
+          "ok": true,
+          "map": "Austin",
+          "controller": "lqr",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 94.28,
+          "lap2_sec": 51.81,
+          "best_lap_sec": 51.81,
+          "avg_speed_mps": 5.635,
+          "sim_time_sec": 146.08,
+          "wall_time_sec": 92.673,
+          "seed": 7,
+          "race_profile": "championship",
+          "max_speed_mps": 12.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0314,
+            "speed_scale": 1.0,
+            "last_ratio": 0.588,
+            "updates": 438.0
+          }
+        },
+        {
+          "ok": true,
+          "map": "Austin",
+          "controller": "lqr",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 94.43,
+          "lap2_sec": 53.14,
+          "best_lap_sec": 53.14,
+          "avg_speed_mps": 5.582,
+          "sim_time_sec": 147.56,
+          "wall_time_sec": 41.233,
+          "seed": 101,
+          "race_profile": "championship",
+          "max_speed_mps": 12.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0118,
+            "speed_scale": 1.0,
+            "last_ratio": 0.2775,
+            "updates": 464.0
+          }
+        },
+        {
+          "ok": true,
+          "map": "Budapest",
+          "controller": "lqr",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 77.76,
+          "lap2_sec": 45.28,
+          "best_lap_sec": 45.28,
+          "avg_speed_mps": 6.423,
+          "sim_time_sec": 123.03,
+          "wall_time_sec": 64.28,
+          "seed": 42,
+          "race_profile": "championship",
+          "max_speed_mps": 12.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0399,
+            "speed_scale": 1.0,
+            "last_ratio": 0.1773,
+            "updates": 638.0
+          }
+        },
+        {
+          "ok": true,
+          "map": "Budapest",
+          "controller": "lqr",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 77.73,
+          "lap2_sec": 46.2,
+          "best_lap_sec": 46.2,
+          "avg_speed_mps": 6.375,
+          "sim_time_sec": 123.92,
+          "wall_time_sec": 50.669,
+          "seed": 7,
+          "race_profile": "championship",
+          "max_speed_mps": 12.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0011,
+            "speed_scale": 1.0,
+            "last_ratio": 0.3481,
+            "updates": 725.0
+          }
+        },
+        {
+          "ok": true,
+          "map": "Budapest",
+          "controller": "lqr",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 77.75,
+          "lap2_sec": 45.51,
+          "best_lap_sec": 45.51,
+          "avg_speed_mps": 6.411,
+          "sim_time_sec": 123.25,
+          "wall_time_sec": 41.579,
+          "seed": 101,
+          "race_profile": "championship",
+          "max_speed_mps": 12.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0381,
+            "speed_scale": 1.0,
+            "last_ratio": 0.4522,
+            "updates": 724.0
+          }
+        }
+      ]
+    },
+    "map_v2_4track": {
+      "ok": true,
+      "runs": [
+        {
+          "ok": true,
+          "map": "Spielberg",
+          "controller": "map",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 65.95,
+          "lap2_sec": 37.06,
+          "best_lap_sec": 37.06,
+          "avg_speed_mps": 6.565,
+          "sim_time_sec": 103.0,
+          "wall_time_sec": 54.174,
+          "seed": 42,
+          "race_profile": "championship",
+          "max_speed_mps": 11.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0171,
+            "speed_scale": 1.0,
+            "last_ratio": 0.3593,
+            "updates": 580.0
+          }
+        },
+        {
+          "ok": true,
+          "map": "Monza",
+          "controller": "map",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 85.23,
+          "lap2_sec": 45.19,
+          "best_lap_sec": 45.19,
+          "avg_speed_mps": 6.771,
+          "sim_time_sec": 130.41,
+          "wall_time_sec": 61.495,
+          "seed": 42,
+          "race_profile": "championship",
+          "max_speed_mps": 11.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0406,
+            "speed_scale": 1.0,
+            "last_ratio": 0.5117,
+            "updates": 361.0
+          }
+        },
+        {
+          "ok": true,
+          "map": "Austin",
+          "controller": "map",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 93.99,
+          "lap2_sec": 51.74,
+          "best_lap_sec": 51.74,
+          "avg_speed_mps": 5.638,
+          "sim_time_sec": 145.72,
+          "wall_time_sec": 39.928,
+          "seed": 42,
+          "race_profile": "championship",
+          "max_speed_mps": 11.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0232,
+            "speed_scale": 1.0,
+            "last_ratio": 0.5467,
+            "updates": 582.0
+          }
+        },
+        {
+          "ok": true,
+          "map": "Budapest",
+          "controller": "map",
+          "rivals": 0,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 77.76,
+          "lap2_sec": 45.77,
+          "best_lap_sec": 45.77,
+          "avg_speed_mps": 6.382,
+          "sim_time_sec": 123.52,
+          "wall_time_sec": 64.471,
+          "seed": 42,
+          "race_profile": "championship",
+          "max_speed_mps": 11.5,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0386,
+            "speed_scale": 1.0,
+            "last_ratio": 0.3469,
+            "updates": 787.0
+          }
+        }
+      ]
+    },
+    "hidden_low_grip": {
+      "ok": true,
+      "map": "Spielberg",
+      "controller": "lqr",
+      "rivals": 0,
+      "frenet_overtake": true,
+      "laps_completed": 2,
+      "collisions": 0,
+      "lap1_sec": 66.48,
+      "lap2_sec": 69.38,
+      "best_lap_sec": 66.48,
+      "avg_speed_mps": 5.04,
+      "sim_time_sec": 135.85,
+      "wall_time_sec": 68.52,
+      "seed": 42,
+      "race_profile": "championship",
+      "max_speed_mps": 11.143,
+      "adaptive_grip": {
+        "mu_nom": 1.0489,
+        "mu_hat": 0.456,
+        "speed_scale": 0.6594,
+        "last_ratio": 0.45,
+        "updates": 153.0
+      },
+      "hidden_track_mu": 0.65
+    },
+    "f1tenth_s2r_faults": {
+      "ok": true,
+      "map": "Spielberg",
+      "controller": "lqr",
+      "rivals": 0,
+      "frenet_overtake": true,
+      "laps_completed": 2,
+      "collisions": 0,
+      "lap1_sec": 67.03,
+      "lap2_sec": 43.41,
+      "best_lap_sec": 43.41,
+      "avg_speed_mps": 6.131,
+      "sim_time_sec": 110.43,
+      "wall_time_sec": 66.747,
+      "seed": 42,
+      "race_profile": "championship",
+      "max_speed_mps": 9.0,
+      "adaptive_grip": {
+        "mu_nom": 1.0489,
+        "mu_hat": 1.0446,
+        "speed_scale": 1.0,
+        "last_ratio": 0.129,
+        "updates": 137.0
+      },
+      "fault_profile": {
+        "lidar_noise_std_m": 0.025,
+        "lidar_dropout_prob": 0.03,
+        "action_delay_steps": 2
+      }
+    },
+    "curved_frenet_h2h": {
+      "ok": true,
+      "runs": [
+        {
+          "ok": true,
+          "map": "Spielberg",
+          "controller": "lqr",
+          "rivals": 2,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 66.66,
+          "lap2_sec": 45.72,
+          "best_lap_sec": 45.72,
+          "avg_speed_mps": 6.024,
+          "sim_time_sec": 112.37,
+          "wall_time_sec": 82.441,
+          "seed": 42,
+          "race_profile": "championship",
+          "max_speed_mps": 11.06,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0206,
+            "speed_scale": 1.0,
+            "last_ratio": 0.492,
+            "updates": 269.0
+          },
+          "oracle_rival": false
+        },
+        {
+          "ok": true,
+          "map": "Monza",
+          "controller": "lqr",
+          "rivals": 2,
+          "frenet_overtake": true,
+          "laps_completed": 2,
+          "collisions": 0,
+          "lap1_sec": 86.19,
+          "lap2_sec": 48.86,
+          "best_lap_sec": 48.86,
+          "avg_speed_mps": 6.546,
+          "sim_time_sec": 135.04,
+          "wall_time_sec": 97.999,
+          "seed": 42,
+          "race_profile": "championship",
+          "max_speed_mps": 10.619,
+          "adaptive_grip": {
+            "mu_nom": 1.0489,
+            "mu_hat": 1.0411,
+            "speed_scale": 1.0,
+            "last_ratio": 0.6019,
+            "updates": 226.0
+          },
+          "oracle_rival": false
+        }
+      ]
+    },
+    "cpu_latency_budget": {
+      "ok": true,
+      "iterations": 250,
+      "thresholds_ms": {
+        "amcl_p50_lt": 0.85,
+        "lqr_p95_lt": 0.3,
+        "map_p95_lt": 0.3,
+        "frenet_p95_lt": 1.25
+      },
+      "amcl_total": {
+        "p50_ms": 0.4436,
+        "p95_ms": 0.4798,
+        "p99_ms": 0.535
+      },
+      "lqr_dare": {
+        "p50_ms": 0.1066,
+        "p95_ms": 0.1257,
+        "p99_ms": 0.1428
+      },
+      "map_v2": {
+        "p50_ms": 0.0965,
+        "p95_ms": 0.111,
+        "p99_ms": 0.122
+      },
+      "curved_frenet_2rivals": {
+        "p50_ms": 0.5312,
+        "p95_ms": 0.6123,
+        "p99_ms": 0.7099
+      }
+    },
+    "sysid_roundtrip": {
+      "ok": true,
+      "truth": {
+        "mu": 0.88,
+        "a_max": 7.8,
+        "a_brake": 7.2,
+        "tau_vel_sec": 0.14
+      },
+      "fitted": {
+        "samples_total": 1200,
+        "samples_moving": 1199,
+        "wheelbase_m": 0.3302,
+        "mass_kg": 3.74,
+        "mu": 0.8797,
+        "K_us": 0.002495,
+        "C_Sf": 4.8375,
+        "C_Sr": 5.4,
+        "tau_steer_sec": 0.0349,
+        "a_max": 7.8,
+        "a_brake": 7.2,
+        "v_switch": 7.3,
+        "tau_vel_sec": 0.14,
+        "diagnostics": {
+          "yaw_rate_rmse_rps": 0.0038,
+          "speed_rmse_mps": 0.0,
+          "peak_lat_accel_mps2": 8.652
+        }
+      },
+      "relative_error": {
+        "mu": 0.0003,
+        "a_max": 0.0,
+        "a_brake": 0.0,
+        "tau_vel_sec": 0.0
+      }
+    }
+  },
+  "summary": {
+    "multi_seed_ok": true,
+    "map_v2_ok": true,
+    "hidden_low_grip_ok": true,
+    "s2r_faults_ok": true,
+    "curved_frenet_h2h_ok": true,
+    "cpu_latency_ok": true,
+    "sysid_roundtrip_ok": true,
+    "total_collisions": 0,
+    "total_race_episodes": 20
+  }
+}
