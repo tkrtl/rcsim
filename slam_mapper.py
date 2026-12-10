@@ -10,6 +10,14 @@ import cv2
 import numpy as np
 
 try:
+    from numba import njit as _numba_njit
+
+    _HAS_NUMBA = True
+except ImportError:  # pragma: no cover
+    _numba_njit = None
+    _HAS_NUMBA = False
+
+try:
     from scipy.optimize import Bounds as _ScipyBounds
     from scipy.optimize import minimize as _scipy_minimize
 
@@ -23,6 +31,122 @@ except ImportError:  # pragma: no cover
 def _wrap_angle(angle: np.ndarray) -> np.ndarray:
     """Wrap angles in radians to [-pi, pi)."""
     return (angle + np.pi) % (2.0 * np.pi) - np.pi
+
+
+if _HAS_NUMBA:
+
+    @_numba_njit(cache=True)
+    def _amcl_score_particles_numba(
+        particles: np.ndarray,
+        r_sub: np.ndarray,
+        a_sub: np.ndarray,
+        probs: np.ndarray,
+        field: np.ndarray,
+        origin_x: float,
+        origin_y: float,
+        resolution_m: float,
+        nx: int,
+        ny: int,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Fused Numba kernel for metric likelihood-field beam scoring + pose prior."""
+        n_p = particles.shape[0]
+        m_r = r_sub.shape[0]
+        log_likelihood = np.empty(n_p, dtype=np.float64)
+        mean_obs_like = np.empty(n_p, dtype=np.float64)
+        log_p_bad = math.log(0.05)
+
+        for i in range(n_p):
+            px = particles[i, 0]
+            py = particles[i, 1]
+            pth = particles[i, 2]
+            pgx = int(math.floor((px - origin_x) / resolution_m))
+            pgy = int(math.floor((py - origin_y) / resolution_m))
+            if 0 <= pgx < nx and 0 <= pgy < ny and probs[pgy, pgx] < 0.55:
+                pose_prior = 1.0
+                log_prior = 0.0
+            else:
+                pose_prior = 0.05
+                log_prior = log_p_bad
+
+            sum_log = 0.0
+            for j in range(m_r):
+                wa = pth + a_sub[j]
+                ex = px + r_sub[j] * math.cos(wa)
+                ey = py + r_sub[j] * math.sin(wa)
+                gx = int(math.floor((ex - origin_x) / resolution_m))
+                gy = int(math.floor((ey - origin_y) / resolution_m))
+                sc = field[gy, gx] if (0 <= gx < nx and 0 <= gy < ny) else 0.0
+                sum_log += math.log(0.90 * sc + 0.10)
+
+            log_likelihood[i] = 0.35 * sum_log + log_prior
+            mean_obs_like[i] = math.exp(sum_log / float(m_r)) * pose_prior
+
+        return log_likelihood, mean_obs_like
+
+    @_numba_njit(cache=True)
+    def _amcl_estimate_pose_numba(
+        particles: np.ndarray,
+        w: np.ndarray,
+        r2: float,
+    ) -> Tuple[float, float, float]:
+        """Fused Numba kernel for best-cluster weighted circular pose mean."""
+        n_p = particles.shape[0]
+        two_pi = 2.0 * math.pi
+        best_i = 0
+        best_cw = -1.0
+
+        for i in range(n_p):
+            xi = particles[i, 0]
+            yi = particles[i, 1]
+            thi = particles[i, 2]
+            cw = 0.0
+            for j in range(n_p):
+                dx = xi - particles[j, 0]
+                dy = yi - particles[j, 1]
+                if dx * dx + dy * dy <= r2:
+                    dth = ((thi - particles[j, 2] + math.pi) % two_pi) - math.pi
+                    if abs(dth) <= 0.65:
+                        cw += w[j]
+            if cw > best_cw:
+                best_cw = cw
+                best_i = i
+
+        bx = particles[best_i, 0]
+        by = particles[best_i, 1]
+        bth = particles[best_i, 2]
+        w_sub_sum = 0.0
+        sx = 0.0
+        sy = 0.0
+        ssin = 0.0
+        scos = 0.0
+        for j in range(n_p):
+            dx = bx - particles[j, 0]
+            dy = by - particles[j, 1]
+            if dx * dx + dy * dy <= r2:
+                dth = ((bth - particles[j, 2] + math.pi) % two_pi) - math.pi
+                if abs(dth) <= 0.65:
+                    wj = w[j]
+                    w_sub_sum += wj
+                    sx += wj * particles[j, 0]
+                    sy += wj * particles[j, 1]
+                    ssin += wj * math.sin(particles[j, 2])
+                    scos += wj * math.cos(particles[j, 2])
+
+        if w_sub_sum > 0.0:
+            inv = 1.0 / w_sub_sum
+            return sx * inv, sy * inv, math.atan2(ssin * inv, scos * inv)
+
+        sx = 0.0
+        sy = 0.0
+        ssin = 0.0
+        scos = 0.0
+        for j in range(n_p):
+            wj = w[j]
+            sx += wj * particles[j, 0]
+            sy += wj * particles[j, 1]
+            ssin += wj * math.sin(particles[j, 2])
+            scos += wj * math.cos(particles[j, 2])
+        return sx, sy, math.atan2(ssin, scos)
 
 
 def _discrete_curvature(pts: np.ndarray) -> np.ndarray:
@@ -640,24 +764,40 @@ class ParticleFilterLocalizer:
 
         probs, field = self._get_cached_probs_and_field()
 
-        world_angles = self.particles[:, 2:3] + a_sub[None, :]
-        end_x = self.particles[:, 0:1] + r_sub[None, :] * np.cos(world_angles)
-        end_y = self.particles[:, 1:2] + r_sub[None, :] * np.sin(world_angles)
+        if _HAS_NUMBA:
+            gm = self.grid_mapper
+            log_likelihood, mean_obs_like = _amcl_score_particles_numba(
+                self.particles,
+                np.ascontiguousarray(r_sub, dtype=np.float64),
+                np.ascontiguousarray(a_sub, dtype=np.float64),
+                probs,
+                field,
+                float(gm.origin_x),
+                float(gm.origin_y),
+                float(gm.resolution_m),
+                int(gm.nx),
+                int(gm.ny),
+            )
+        else:
+            world_angles = self.particles[:, 2:3] + a_sub[None, :]
+            end_x = self.particles[:, 0:1] + r_sub[None, :] * np.cos(world_angles)
+            end_y = self.particles[:, 1:2] + r_sub[None, :] * np.sin(world_angles)
 
-        gx, gy = self.grid_mapper._world_to_grid_batch(end_x, end_y)
-        inb = self.grid_mapper._in_bounds_mask(gx, gy)
-        scores = np.zeros_like(end_x, dtype=np.float64)
-        scores[inb] = field[gy[inb], gx[inb]]
+            gx, gy = self.grid_mapper._world_to_grid_batch(end_x, end_y)
+            inb = self.grid_mapper._in_bounds_mask(gx, gy)
+            scores = np.zeros_like(end_x, dtype=np.float64)
+            scores[inb] = field[gy[inb], gx[inb]]
 
-        # Penalize particles whose own center falls outside bounds or inside occupied walls
-        pgx, pgy = self.grid_mapper._world_to_grid_batch(self.particles[:, 0], self.particles[:, 1])
-        pinb = self.grid_mapper._in_bounds_mask(pgx, pgy)
-        pose_prior = np.full(self.num_particles, 0.05, dtype=np.float64)
-        pose_prior[pinb] = np.where(probs[pgy[pinb], pgx[pinb]] < 0.55, 1.0, 0.05)
+            # Penalize particles whose own center falls outside bounds or inside occupied walls
+            pgx, pgy = self.grid_mapper._world_to_grid_batch(self.particles[:, 0], self.particles[:, 1])
+            pinb = self.grid_mapper._in_bounds_mask(pgx, pgy)
+            pose_prior = np.full(self.num_particles, 0.05, dtype=np.float64)
+            pose_prior[pinb] = np.where(probs[pgy[pinb], pgx[pinb]] < 0.55, 1.0, 0.05)
 
-        beam_likelihood = 0.90 * scores + 0.10
-        log_beam = np.log(beam_likelihood)
-        log_likelihood = 0.35 * np.sum(log_beam, axis=1) + np.log(pose_prior)
+            beam_likelihood = 0.90 * scores + 0.10
+            log_beam = np.log(beam_likelihood)
+            log_likelihood = 0.35 * np.sum(log_beam, axis=1) + np.log(pose_prior)
+            mean_obs_like = np.exp(np.mean(log_beam, axis=1)) * pose_prior
 
         log_w = np.log(np.maximum(self.weights, 1e-300)) + log_likelihood
         log_w -= np.max(log_w)
@@ -669,7 +809,6 @@ class ParticleFilterLocalizer:
         self.weights = w / w_sum
 
         # Normalized observation quality in (0, 1] for Augmented-MCL w_slow / w_fast
-        mean_obs_like = np.exp(np.mean(log_beam, axis=1)) * pose_prior
         w_avg = float(np.sum(self.weights * mean_obs_like))
         if not self._w_initialized:
             self.w_slow = w_avg
@@ -682,7 +821,7 @@ class ParticleFilterLocalizer:
         p_rand = 0.0
         if self.w_slow > 1e-6:
             ratio_drop = max(0.0, 1.0 - self.w_fast / self.w_slow)
-            if ratio_drop > 0.15:
+            if ratio_drop > 0.22 and self.w_fast < 0.68:
                 p_rand = min(0.65, ratio_drop)
 
         n_eff = 1.0 / float(np.sum(self.weights * self.weights))
@@ -701,6 +840,8 @@ class ParticleFilterLocalizer:
 
         n = self.num_particles
         r2 = float(cluster_radius_m) * float(cluster_radius_m)
+        if _HAS_NUMBA and n <= 800:
+            return _amcl_estimate_pose_numba(self.particles, w, r2)
         if n <= 800:
             dx = self.particles[:, 0:1] - self.particles[:, 0:1].T
             dy = self.particles[:, 1:2] - self.particles[:, 1:2].T

@@ -8,13 +8,14 @@ Pure-Pursuit AI rakiplerle kafa kafaya (head-to-head) geçiş senaryoları sunar
 """
 
 import argparse
+from collections import deque
 import inspect
 import json
 import math
 import shutil
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -23,6 +24,7 @@ from control_modules import (
     DynamicTireLookupTable,
     ForzaETHMAPController,
     FrenetOvertakePlanner,
+    OnlineFrictionEstimator,
     RacelineLQRController,
 )
 from core_racing_brain import CoreRacingBrain
@@ -499,6 +501,11 @@ def run_f1tenth_race(
     frenet_overtake: bool = True,
     controller_params: Optional[Dict[str, Any]] = None,
     race_profile: str = "standard",
+    adaptive_grip: bool = True,
+    track_mu_override: Optional[float] = None,
+    lidar_noise_std_m: float = 0.0,
+    lidar_dropout_prob: float = 0.0,
+    action_delay_steps: int = 0,
 ) -> Dict[str, Any]:
     """Resmi F1TENTH Gym ortamında yarış koşturur ve özet metrik sözlüğü döndürür."""
     ctrl_mode = str(controller).strip().lower()
@@ -556,6 +563,27 @@ def run_f1tenth_race(
     a_max_env = float(params.get("a_max", 9.51))
     v_switch_env = float(params.get("v_switch", 7.319))
     sv_max_env = float(params.get("sv_max", 3.2))
+
+    # Optional hidden track grip override for Sim-to-Real / low-grip resilience testing;
+    # deliberately applied ONLY to the simulator physics so controllers stay 100% zero-oracle.
+    if track_mu_override is not None:
+        mu_sim = max(0.25, float(track_mu_override))
+        if hasattr(unwrapped, "params") and isinstance(unwrapped.params, dict):
+            unwrapped.params["mu"] = mu_sim
+        if hasattr(unwrapped, "sim"):
+            if hasattr(unwrapped.sim, "params") and isinstance(unwrapped.sim.params, dict):
+                unwrapped.sim.params["mu"] = mu_sim
+            for ag in getattr(unwrapped.sim, "agents", ()) or ():
+                if hasattr(ag, "params") and isinstance(ag.params, dict):
+                    ag.params["mu"] = mu_sim
+
+    fault_rng = (
+        np.random.default_rng(int(seed) + 997)
+        if (float(lidar_noise_std_m) > 0.0 or float(lidar_dropout_prob) > 0.0)
+        else None
+    )
+    delay_len = max(0, int(action_delay_steps))
+    action_queue: Deque[Tuple[float, float]] = deque(maxlen=max(1, delay_len + 1))
 
     scan_sim = unwrapped.sim.agents[0].scan_simulator
     scan_fov_rad = float(getattr(scan_sim, "fov", 4.7))
@@ -671,17 +699,21 @@ def run_f1tenth_race(
                 "err_speed_damp",
                 "min_target_speed_mps",
                 "sideslip_ff_gain",
+                "epsi_damp_gain",
+                "yaw_rate_damp_gain",
             }
             map_kwargs = {k: v for k, v in ctrl_params.items() if k in map_allowed_keys}
             # Linear-ST dynamic model under-predicts sideslip damping on entry transients;
-            # disable feedforward beta_ss shift unless explicitly requested.
-            map_kwargs.setdefault("sideslip_ff_gain", 0.0)
+            # disable feedforward beta_ss shift and enable active yaw/heading damping.
+            map_kwargs.setdefault("sideslip_ff_gain", 0.35)
             if profile_mode == "championship":
-                map_kwargs.setdefault("l1_base_m", 0.55)
-                map_kwargs.setdefault("l1_speed_gain", 0.13)
-                map_kwargs.setdefault("brake_preview_base_m", 0.55)
-                map_kwargs.setdefault("brake_preview_gain", 0.10)
-                map_kwargs.setdefault("brake_preview_max_m", 2.00)
+                map_kwargs.setdefault("l1_base_m", 0.68)
+                map_kwargs.setdefault("l1_speed_gain", 0.14)
+                map_kwargs.setdefault("brake_preview_base_m", 0.50)
+                map_kwargs.setdefault("brake_preview_gain", 0.09)
+                map_kwargs.setdefault("brake_preview_max_m", 2.85)
+                map_kwargs.setdefault("epsi_damp_gain", 0.05)
+                map_kwargs.setdefault("yaw_rate_damp_gain", 0.03)
             map_ctrl = ForzaETHMAPController(tire_lut=tire_lut, **map_kwargs)
         if frenet_overtake:
             if profile_mode == "championship":
@@ -693,6 +725,19 @@ def run_f1tenth_race(
                 )
             else:
                 frenet_planner = FrenetOvertakePlanner(s_horizon_m=5.5)
+
+    friction_est: Optional[OnlineFrictionEstimator] = (
+        OnlineFrictionEstimator(
+            mu_nom=mu_env,
+            C_Sf=float(params.get("C_Sf", 4.718)),
+            C_Sr=float(params.get("C_Sr", 5.4562)),
+            lf=float(params.get("lf", 0.15875)),
+            lr=float(params.get("lr", 0.17145)),
+            m=float(params.get("m", 3.74)),
+        )
+        if (slam_racing and adaptive_grip)
+        else None
+    )
 
     t_wall0 = time.perf_counter()
     steps = 0
@@ -726,6 +771,23 @@ def run_f1tenth_race(
                 scan_angles = np.linspace(
                     -0.5 * scan_fov_rad, 0.5 * scan_fov_rad, len(ego_scan), dtype=np.float32
                 )
+
+            if fault_rng is not None:
+                ego_scan = ego_scan.copy()
+                if float(lidar_noise_std_m) > 0.0:
+                    ego_scan += fault_rng.normal(0.0, float(lidar_noise_std_m), size=ego_scan.shape).astype(np.float32)
+                    ego_scan = np.clip(ego_scan, 0.05, float(scan_max_range))
+                if float(lidar_dropout_prob) > 0.0:
+                    drop = fault_rng.random(ego_scan.shape) < float(lidar_dropout_prob)
+                    ego_scan[drop] = float(scan_max_range)
+
+            if ego_scan.size >= 3:
+                a_s = ego_scan[:-2]
+                b_s = ego_scan[1:-1]
+                c_s = ego_scan[2:]
+                med_s = np.maximum(np.minimum(a_s, b_s), np.minimum(np.maximum(a_s, b_s), c_s))
+                ego_scan = ego_scan.copy()
+                ego_scan[1:-1] = med_s
 
             if oracle_rival:
                 rivals_rel_state = _all_rivals_state_rel(
@@ -877,8 +939,8 @@ def run_f1tenth_race(
                         if 0.0 < rx < 13.5 and (abs(ry) < 1.25 or min_pred_r < 1.05):
                             if ego_speed > 6.5 or (abs(ry) < 0.75 and dist_r < 5.0):
                                 rival_vx_est = max(1.2, ego_speed + float(vxr))
-                                decel_pass = 4.6 if profile_mode == "championship" else 3.8
-                                gap_margin = 1.45 if profile_mode == "championship" else 0.90
+                                decel_pass = 4.2 if profile_mode == "championship" else 3.8
+                                gap_margin = 1.65 if profile_mode == "championship" else 0.90
                                 v_gap = rival_vx_est + math.sqrt(2.0 * decel_pass * max(0.0, dist_r - gap_margin))
                                 if dist_r < 1.15 and min_pred_r < 0.55 and rx > 0.0:
                                     v_gap = min(v_gap, max(0.8, 0.75 * rival_vx_est))
@@ -908,6 +970,7 @@ def run_f1tenth_race(
                         s_max=s_max,
                         lateral_offset_m=rival_lat_offset,
                         dt=timestep,
+                        yaw_rate_rad_s=ego_yaw_rate,
                     )
                 elif ctrl_mode == "lqr" and lqr_ctrl is not None:
                     rl_steer, rl_speed, _ = lqr_ctrl.compute_control(
@@ -949,8 +1012,8 @@ def run_f1tenth_race(
                     min_front_ramp_span = 0.40
                     min_any_slow = 0.38
                     min_front_slow = 0.82
-                    a_brake_safe = float(ctrl_params.get("a_brake_safe", 8.2))
-                    d_stop_margin = 0.35
+                    a_brake_safe = float(ctrl_params.get("a_brake_safe", 7.8))
+                    d_stop_margin = 0.38
                 else:
                     min_any_override = 0.34
                     min_any_ramp_span = 0.15
@@ -982,6 +1045,20 @@ def run_f1tenth_race(
                     w_rl_base = float(ctrl_params.get("w_rl", default_w_rl))
                     w_rl = float(np.clip(w_rl_base, 0.0, 1.0)) * w_wall * w_corr
                     raw_steer = float(np.clip(w_rl * rl_steer + (1.0 - w_rl) * ctrl.steering_rad, s_min, s_max))
+                    # Deadbanded pure-sensor ESC yaw-stability damper (active only on severe oversteer/spinout)
+                    if profile_mode == "championship" and ego_speed > 4.5:
+                        if friction_est is not None:
+                            r_nom = friction_est.yaw_rate_reference(ego_speed, raw_steer)
+                        else:
+                            r_nom = raw_steer * ego_speed / max(
+                                0.1 * wheelbase, wheelbase + 0.0022 * ego_speed * ego_speed
+                            )
+                        yaw_excess = ego_yaw_rate - r_nom
+                        oversteer_excess = abs(ego_yaw_rate) - abs(r_nom)
+                        spin_reversal = abs(ego_yaw_rate) > 1.8 and (raw_steer * ego_yaw_rate < -0.06)
+                        if spin_reversal or (oversteer_excess > 1.15 and abs(ego_yaw_rate) > 2.4):
+                            excess_signed = math.copysign(max(0.0, abs(yaw_excess) - 0.85), yaw_excess)
+                            raw_steer = float(np.clip(raw_steer - 0.10 * excess_signed, s_min, s_max))
                     max_delta = sv_max_env * timestep
                     steer_cmd = float(
                         np.clip(
@@ -991,21 +1068,38 @@ def run_f1tenth_race(
                         )
                     )
 
-                    corr_mask = (scan_angles >= steer_cmd - 0.16) & (scan_angles <= steer_cmd + 0.16)
-                    d_corr = float(np.percentile(ego_scan[corr_mask], 15)) if np.any(corr_mask) else min_any
-                    if (
-                        profile_mode == "championship"
-                        and num_agents == 1
-                        and min_any > 0.36
-                        and eff_front_dist > 1.20
-                    ):
-                        half_mask = (scan_angles >= 0.5 * steer_cmd - 0.16) & (
-                            scan_angles <= 0.5 * steer_cmd + 0.16
-                        )
-                        if np.any(half_mask):
-                            d_corr = max(d_corr, float(np.percentile(ego_scan[half_mask], 15)))
-                    v_safe = math.sqrt(2.0 * max(1.0, a_brake_safe) * max(0.15, d_corr - d_stop_margin))
+                    # Physical swept-width corridor along steer_cmd prevents wide-angle side-wall truncation
+                    # on high-speed straights while keeping tight frontal/rival clearance.
+                    ang_rel = scan_angles - steer_cmd
+                    x_s = ego_scan * np.cos(ang_rel)
+                    y_s = ego_scan * np.sin(ang_rel)
+                    swept_half_w = 0.33 if num_agents > 1 else 0.29
+                    swept_mask = np.isfinite(x_s) & (x_s > 0.10) & (np.abs(y_s) <= swept_half_w)
+                    if np.any(swept_mask):
+                        pct_sw = 5.0 if num_agents > 1 else 10.0
+                        d_swept = float(np.percentile(x_s[swept_mask], pct_sw))
+                    else:
+                        d_swept = min_any
+
+                    solo_clear_straight = (
+                        (num_agents == 1)
+                        and (abs(steer_cmd) < 0.055)
+                        and (d_rl_corr > 2.8)
+                        and (min_any > 0.38)
+                    )
+                    if solo_clear_straight:
+                        d_corr = d_swept
+                    else:
+                        corr_mask = (scan_angles >= steer_cmd - 0.16) & (scan_angles <= steer_cmd + 0.16)
+                        d_wedge = float(np.percentile(ego_scan[corr_mask], 15)) if np.any(corr_mask) else min_any
+                        d_corr = min(d_swept, d_wedge)
+
+                    grip_scale = friction_est.speed_scale() if friction_est is not None else 1.0
+                    a_brake_eff = a_brake_safe * (grip_scale * grip_scale) if grip_scale < 0.96 else a_brake_safe
+                    v_safe = math.sqrt(2.0 * max(1.0, a_brake_eff) * max(0.15, d_corr - d_stop_margin))
                     blended_spd = min(rl_speed, v_safe, rival_pass_cap, float(max_speed), float(v_max_env))
+                    if grip_scale < 1.0:
+                        blended_spd *= grip_scale
                     if frenet_planner is not None and rivals_rel_state:
                         blended_spd *= overtake_speed_scale
                     elif abs(rival_lat_offset) > 0.05:
@@ -1016,11 +1110,23 @@ def run_f1tenth_race(
                         blended_spd = min(blended_spd, float(ctrl.target_speed_mps))
                     speed_cmd = float(np.clip(blended_spd, max(-1.5, v_min), min(max_speed, v_max_env)))
                     status_str = f"SLAM-P2 AMCL+{ctrl_mode.upper()} (v={speed_cmd:.2f})"
+
+            if friction_est is not None:
+                friction_est.update(ego_speed, ego_yaw_rate, steer_cmd, dt=timestep)
             prev_steer_cmd = steer_cmd
 
+            if delay_len > 0:
+                action_queue.append((steer_cmd, speed_cmd))
+                if len(action_queue) > delay_len:
+                    exec_steer, exec_speed = action_queue[0]
+                else:
+                    exec_steer, exec_speed = action_queue[0]
+            else:
+                exec_steer, exec_speed = steer_cmd, speed_cmd
+
             actions = np.zeros((num_agents, 2), dtype=np.float32)
-            actions[0, 0] = steer_cmd
-            actions[0, 1] = speed_cmd
+            actions[0, 0] = exec_steer
+            actions[0, 1] = exec_speed
 
             if recorder is not None:
                 extra: Dict[str, Any] = {
@@ -1104,11 +1210,17 @@ def run_f1tenth_race(
                         )
                         phase2_half_width_m = half_width_m
                         if profile_mode == "championship":
+                            mu_plan = (
+                                min(mu_env, friction_est.mu_hat)
+                                if (friction_est is not None and friction_est.speed_scale() < 1.0)
+                                else mu_env
+                            )
+                            grip_ratio = mu_plan / max(0.2, mu_env)
                             opt_kwargs: Dict[str, Any] = {
                                 "half_width_m": half_width_m,
                                 "margin_m": float(ctrl_params.get("opt_margin_m", 0.48)),
-                                "mu_lat": float(ctrl_params.get("opt_mu_lat", min(0.90, 0.86 * mu_env))),
-                                "a_brake": float(ctrl_params.get("opt_a_brake", min(7.6, 0.80 * a_max_env))),
+                                "mu_lat": float(ctrl_params.get("opt_mu_lat", min(0.90, 0.86 * mu_plan))),
+                                "a_brake": float(ctrl_params.get("opt_a_brake", min(7.4, 0.78 * a_max_env * grip_ratio))),
                                 "a_accel": float(ctrl_params.get("opt_a_accel", min(7.5, 0.79 * a_max_env))),
                                 "v_max": min(float(max_speed), v_max_env),
                                 "iters": 40,
@@ -1213,6 +1325,8 @@ def run_f1tenth_race(
     }
     if slam_opt_info is not None:
         report["slam_info"] = slam_opt_info
+    if friction_est is not None:
+        report["adaptive_grip"] = friction_est.snapshot()
     if recorder is not None:
         report["telemetry_path"] = str(recorder.path)
         report["telemetry_records"] = int(recorder.record_count)

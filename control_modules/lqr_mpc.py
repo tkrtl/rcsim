@@ -138,7 +138,7 @@ class RacelineLQRController:
         kappa_ref: float,
         dt: float,
     ) -> Tuple[float, float, float]:
-        """Solve 2-state lateral DARE via pure-NumPy Riccati iteration."""
+        """Solve 2-state lateral DARE via allocation-free scalar Riccati iteration."""
         delta_ff = math.atan(wheelbase * kappa_ref)
         cos_ff = max(0.35, math.cos(delta_ff))
         l_eff = max(0.05, wheelbase * (cos_ff * cos_ff))
@@ -147,34 +147,68 @@ class RacelineLQRController:
         b1 = v_dt / l_eff
         b0 = 0.5 * v_dt * b1
 
-        a_mat = np.array([[1.0, v_dt], [0.0, 1.0]], dtype=np.float64)
-        b_vec = np.array([[b0], [b1]], dtype=np.float64)
-        q_mat = np.diag([self.q_ey, self.q_epsi]).astype(np.float64)
+        q0 = self.q_ey
+        q1 = self.q_epsi
         r_val = self.r_steer
 
-        p_mat = q_mat.copy()
-        k_vec = np.zeros((1, 2), dtype=np.float64)
+        p00 = q0
+        p01 = 0.0
+        p11 = q1
+        k0 = 0.0
+        k1 = 0.0
         for _ in range(self.n_dare_iters):
-            btp = b_vec.T @ p_mat
-            denom = float((btp @ b_vec)[0, 0]) + r_val
-            k_vec = (btp @ a_mat) / max(denom, 1e-12)
-            a_cl = a_mat - b_vec @ k_vec
-            p_next = q_mat + a_cl.T @ p_mat @ a_cl + (k_vec.T * r_val) @ k_vec
-            if float(np.max(np.abs(p_next - p_mat))) < 1e-7:
-                p_mat = p_next
-                break
-            p_mat = p_next
+            g0 = b0 * p00 + b1 * p01
+            g1 = b0 * p01 + b1 * p11
+            denom = g0 * b0 + g1 * b1 + r_val
+            if denom < 1e-12:
+                denom = 1e-12
+            inv_denom = 1.0 / denom
+            k0 = g0 * inv_denom
+            k1 = (g0 * v_dt + g1) * inv_denom
 
-        return delta_ff, float(k_vec[0, 0]), float(k_vec[0, 1])
+            a00 = 1.0 - b0 * k0
+            a01 = v_dt - b0 * k1
+            a10 = -b1 * k0
+            a11 = 1.0 - b1 * k1
+
+            t00 = p00 * a00 + p01 * a10
+            t01 = p00 * a01 + p01 * a11
+            t10 = p01 * a00 + p11 * a10
+            t11 = p01 * a01 + p11 * a11
+
+            pn00 = q0 + a00 * t00 + a10 * t10 + r_val * k0 * k0
+            pn01 = a00 * t01 + a10 * t11 + r_val * k0 * k1
+            pn11 = q1 + a01 * t01 + a11 * t11 + r_val * k1 * k1
+
+            dmax = max(abs(pn00 - p00), abs(pn01 - p01), abs(pn11 - p11))
+            p00, p01, p11 = pn00, pn01, pn11
+            if dmax < 1e-7:
+                break
+
+        return delta_ff, k0, k1
 
     @staticmethod
     def _sample_closed_scalar(arr: np.ndarray, cum_s: np.ndarray, total_len: float, s_query: float) -> float:
         sq = float(s_query) % total_len
         n = len(arr)
-        wrapped = np.empty(n + 1, dtype=np.float64)
-        wrapped[:n] = arr
-        wrapped[n] = arr[0]
-        return float(np.interp(sq, cum_s, wrapped))
+        i0 = int(np.searchsorted(cum_s, sq, side="right")) - 1
+        if i0 < 0:
+            i0 = 0
+        elif i0 >= n:
+            i0 = n - 1
+        s0 = float(cum_s[i0])
+        s1 = float(cum_s[i0 + 1])
+        span = s1 - s0
+        if span <= 1e-12:
+            return float(arr[i0])
+        t = (sq - s0) / span
+        if t <= 0.0:
+            return float(arr[i0])
+        if t >= 1.0:
+            return float(arr[(i0 + 1) % n])
+        v0 = float(arr[i0])
+        v1 = float(arr[(i0 + 1) % n])
+        return v0 + t * (v1 - v0)
 
     def compute_control(
         self,

@@ -354,6 +354,8 @@ class ForzaETHMAPController:
         err_speed_damp: float = 0.30,
         min_target_speed_mps: float = 0.5,
         sideslip_ff_gain: float = 1.0,
+        epsi_damp_gain: float = 0.0,
+        yaw_rate_damp_gain: float = 0.0,
     ) -> None:
         self.tire_lut = tire_lut if tire_lut is not None else DynamicTireLookupTable()
         self.l1_base_m = max(0.1, float(l1_base_m))
@@ -370,6 +372,8 @@ class ForzaETHMAPController:
         self.err_speed_damp = max(0.0, float(err_speed_damp))
         self.min_target_speed_mps = max(0.2, float(min_target_speed_mps))
         self.sideslip_ff_gain = float(np.clip(sideslip_ff_gain, 0.0, 1.5))
+        self.epsi_damp_gain = float(max(0.0, min(1.2, epsi_damp_gain)))
+        self.yaw_rate_damp_gain = float(max(0.0, min(0.5, yaw_rate_damp_gain)))
 
         self._geom_cache_key: Optional[Tuple[Any, ...]] = None
         self._geom_cache_val: Optional[Dict[str, Any]] = None
@@ -439,10 +443,24 @@ class ForzaETHMAPController:
     def _sample_closed_scalar(arr: np.ndarray, cum_s: np.ndarray, total_len: float, s_query: float) -> float:
         sq = float(s_query) % total_len
         n = len(arr)
-        wrapped = np.empty(n + 1, dtype=np.float64)
-        wrapped[:n] = arr
-        wrapped[n] = arr[0]
-        return float(np.interp(sq, cum_s, wrapped))
+        i0 = int(np.searchsorted(cum_s, sq, side="right")) - 1
+        if i0 < 0:
+            i0 = 0
+        elif i0 >= n:
+            i0 = n - 1
+        s0 = float(cum_s[i0])
+        s1 = float(cum_s[i0 + 1])
+        span = s1 - s0
+        if span <= 1e-12:
+            return float(arr[i0])
+        t = (sq - s0) / span
+        if t <= 0.0:
+            return float(arr[i0])
+        if t >= 1.0:
+            return float(arr[(i0 + 1) % n])
+        v0 = float(arr[i0])
+        v1 = float(arr[(i0 + 1) % n])
+        return v0 + t * (v1 - v0)
 
     def compute_control(
         self,
@@ -457,6 +475,7 @@ class ForzaETHMAPController:
         s_max: float,
         lateral_offset_m: float = 0.0,
         dt: float = 0.01,
+        yaw_rate_rad_s: Optional[float] = None,
     ) -> Tuple[float, float, Dict[str, float]]:
         """
         Compute steering angle (rad) and target speed (m/s) along a closed raceline.
@@ -561,17 +580,29 @@ class ForzaETHMAPController:
         w_ff = self.kappa_ff_blend * max(0.0, 1.0 - abs(e_y) / 0.45) * max(0.0, 1.0 - abs(lat_off) / 0.25)
         a_lat_des = (1.0 - w_ff) * a_lat_pp + w_ff * a_lat_ff
 
-        steer_rad = self.tire_lut.lookup_steer(v_raw, a_lat_des, s_lo, s_hi)
+        steer_lut = self.tire_lut.lookup_steer(v_raw, a_lat_des, s_lo, s_hi)
+
+        # Optional active heading + yaw-rate damping stabilizer for high-speed cornering
+        steer_raw = steer_lut
+        if self.epsi_damp_gain > 0.0 or (self.yaw_rate_damp_gain > 0.0 and yaw_rate_rad_s is not None):
+            speed_gate = float(np.clip((v_abs - 3.5) / 3.5, 0.0, 1.0))
+            if self.epsi_damp_gain > 0.0:
+                steer_raw -= speed_gate * self.epsi_damp_gain * e_psi
+            if self.yaw_rate_damp_gain > 0.0 and yaw_rate_rad_s is not None and math.isfinite(yaw_rate_rad_s):
+                yaw_err = float(yaw_rate_rad_s) - v_eff * kappa_ref
+                steer_raw -= speed_gate * self.yaw_rate_damp_gain * yaw_err
+        steer_rad = float(np.clip(steer_raw, s_lo, s_hi))
 
         # Clean GGV speed lookup over short latency/braking preview arc (no double-throttling)
         if len(spd_arr) == n and np.any(np.isfinite(spd_arr)):
             finite_spds = np.where(np.isfinite(spd_arr), spd_arr, 2.0)
             mean_ds = total_len / max(1, n)
+            brake_quad = 0.008 * v_abs * v_abs if v_abs > 6.5 else 0.0
             brake_arc = float(
                 np.clip(
-                    self.brake_preview_base_m + self.brake_preview_gain * v_abs,
+                    self.brake_preview_base_m + self.brake_preview_gain * v_abs + brake_quad,
                     self.brake_preview_base_m,
-                    self.brake_preview_max_m,
+                    max(self.brake_preview_max_m, self.brake_preview_base_m),
                 )
             )
             horizon_pts = max(2, min(n, int(math.ceil(brake_arc / max(mean_ds, 0.05))) + 1))
@@ -581,8 +612,14 @@ class ForzaETHMAPController:
             base_speed = 3.0
             v_prof_max = 6.5 * self.speed_scale
 
+        if abs(e_y) > 0.55:
+            kappa_cap = max(abs(kappa_here), abs(kappa_ref), 1e-4)
+            v_lat_cap = math.sqrt((0.90 * self.tire_lut.mu * self.tire_lut.g) / kappa_cap)
+            base_speed = min(base_speed, v_lat_cap)
+
         ey_excess = max(0.0, abs(e_y) - self.err_speed_deadzone_m)
-        err_scale = max(0.55, 1.0 / (1.0 + self.err_speed_damp * ey_excess))
+        epsi_excess = max(0.0, abs(e_psi) - 0.28)
+        err_scale = max(0.50, (1.0 / (1.0 + self.err_speed_damp * ey_excess)) * math.exp(-0.35 * epsi_excess))
         target_speed = base_speed * self.speed_scale * err_scale
         if not math.isfinite(target_speed):
             target_speed = 1.5

@@ -73,6 +73,8 @@ class FrenetOvertakePlanner:
         self.committed_side: int = 0
         self.hold_steps: int = 0
         self._clear_steps: int = 0
+        self._rl_cache_key: Optional[Tuple[Any, ...]] = None
+        self._rl_cache_val: Optional[Dict[str, Any]] = None
 
     def reset(self) -> None:
         """Reset lateral offset memory and directional hysteresis state."""
@@ -80,6 +82,8 @@ class FrenetOvertakePlanner:
         self.committed_side = 0
         self.hold_steps = 0
         self._clear_steps = 0
+        self._rl_cache_key = None
+        self._rl_cache_val = None
 
     @staticmethod
     def _normalize_rivals(
@@ -147,29 +151,16 @@ class FrenetOvertakePlanner:
             keep &= d2 > rad2
         return pts[keep]
 
-    @staticmethod
-    def _sample_closed_raceline_frame(
-        ego_x: float,
-        ego_y: float,
-        ego_theta: float,
-        raceline: Optional[np.ndarray],
-        s_grid: np.ndarray,
-    ) -> Tuple[float, np.ndarray, np.ndarray]:
-        """
-        Return ``(e_y_ego, ref_pts_ego, normals_ego)`` along ``s_grid`` in ego frame.
-        Falls back to a straight forward axis if ``raceline`` is omitted.
-        """
+    def _get_raceline_geom(self, raceline: Optional[np.ndarray]) -> Optional[Dict[str, Any]]:
         if raceline is None:
-            ref_pts = np.column_stack([s_grid, np.zeros_like(s_grid)])
-            normals = np.tile(np.array([[0.0, 1.0]], dtype=np.float64), (len(s_grid), 1))
-            return 0.0, ref_pts, normals
-
+            return None
         rl = np.asarray(raceline, dtype=np.float64)
         n = len(rl)
         if rl.ndim != 2 or n < 3 or rl.shape[1] != 2 or not np.all(np.isfinite(rl)):
-            ref_pts = np.column_stack([s_grid, np.zeros_like(s_grid)])
-            normals = np.tile(np.array([[0.0, 1.0]], dtype=np.float64), (len(s_grid), 1))
-            return 0.0, ref_pts, normals
+            return None
+        key = (id(raceline), rl.shape, float(rl[0, 0]), float(rl[0, 1]), float(rl[n // 2, 0]), float(rl[-1, 1]))
+        if self._rl_cache_key == key and self._rl_cache_val is not None:
+            return self._rl_cache_val
 
         nxt = np.roll(rl, -1, axis=0)
         prv = np.roll(rl, 1, axis=0)
@@ -177,36 +168,68 @@ class FrenetOvertakePlanner:
         cum_s = np.concatenate([[0.0], np.cumsum(seg_ds)])
         total_len = max(float(cum_s[-1]), 1e-6)
 
-        dx = rl[:, 0] - float(ego_x)
-        dy = rl[:, 1] - float(ego_y)
-        closest_idx = int(np.argmin(dx * dx + dy * dy))
-
         tan_vecs = nxt - prv
         tan_norms = np.maximum(np.linalg.norm(tan_vecs, axis=1, keepdims=True), 1e-9)
         tangents = tan_vecs / tan_norms
         normals_w = np.stack([-tangents[:, 1], tangents[:, 0]], axis=1)
 
-        # Compute current lateral offset of ego relative to closest raceline point
+        geom = {
+            "rl": rl,
+            "n": n,
+            "cum_s": cum_s,
+            "total_len": total_len,
+            "tangents": tangents,
+            "normals_w": normals_w,
+            "rl_wrap": np.vstack([rl, rl[0:1]]),
+            "nrm_wrap": np.vstack([normals_w, normals_w[0:1]]),
+        }
+        self._rl_cache_key = key
+        self._rl_cache_val = geom
+        return geom
+
+    def _sample_closed_raceline_frame(
+        self,
+        ego_x: float,
+        ego_y: float,
+        ego_theta: float,
+        raceline: Optional[np.ndarray],
+        s_grid: np.ndarray,
+    ) -> Tuple[float, np.ndarray, np.ndarray, Optional[Dict[str, Any]]]:
+        """
+        Return ``(e_y_ego, ref_pts_ego, normals_ego, cached_geom)`` along ``s_grid`` in ego frame.
+        Falls back to a straight forward axis if ``raceline`` is omitted.
+        """
+        geom = self._get_raceline_geom(raceline)
+        if geom is None:
+            ref_pts = np.column_stack([s_grid, np.zeros_like(s_grid)])
+            normals = np.tile(np.array([[0.0, 1.0]], dtype=np.float64), (len(s_grid), 1))
+            return 0.0, ref_pts, normals, None
+
+        rl = geom["rl"]
+        cum_s = geom["cum_s"]
+        total_len = geom["total_len"]
+        normals_w = geom["normals_w"]
+
+        dx = rl[:, 0] - float(ego_x)
+        dy = rl[:, 1] - float(ego_y)
+        closest_idx = int(np.argmin(dx * dx + dy * dy))
+
         e_y_ego = float(
             (ego_x - rl[closest_idx, 0]) * normals_w[closest_idx, 0]
             + (ego_y - rl[closest_idx, 1]) * normals_w[closest_idx, 1]
         )
 
-        # Sample closed raceline world points & normals at s_0 + s_grid
         s0 = float(cum_s[closest_idx])
         s_queries = (s0 + s_grid) % total_len
 
-        rl_wrap = np.vstack([rl, rl[0:1]])
-        nrm_wrap = np.vstack([normals_w, normals_w[0:1]])
-        wx = np.interp(s_queries, cum_s, rl_wrap[:, 0])
-        wy = np.interp(s_queries, cum_s, rl_wrap[:, 1])
-        nx = np.interp(s_queries, cum_s, nrm_wrap[:, 0])
-        ny = np.interp(s_queries, cum_s, nrm_wrap[:, 1])
+        wx = np.interp(s_queries, cum_s, geom["rl_wrap"][:, 0])
+        wy = np.interp(s_queries, cum_s, geom["rl_wrap"][:, 1])
+        nx = np.interp(s_queries, cum_s, geom["nrm_wrap"][:, 0])
+        ny = np.interp(s_queries, cum_s, geom["nrm_wrap"][:, 1])
         n_len = np.maximum(np.hypot(nx, ny), 1e-9)
         nx /= n_len
         ny /= n_len
 
-        # Transform into ego frame (+x forward, +y left)
         cos_t = math.cos(ego_theta)
         sin_t = math.sin(ego_theta)
         dw_x = wx - float(ego_x)
@@ -216,7 +239,7 @@ class FrenetOvertakePlanner:
         rel_nx = cos_t * nx + sin_t * ny
         rel_ny = -sin_t * nx + cos_t * ny
 
-        return e_y_ego, np.column_stack([rel_x, rel_y]), np.column_stack([rel_nx, rel_ny])
+        return e_y_ego, np.column_stack([rel_x, rel_y]), np.column_stack([rel_nx, rel_ny]), geom
 
     def plan(
         self,
@@ -281,122 +304,150 @@ class FrenetOvertakePlanner:
         u_pred = np.clip((s_pred - s_start) / max(1e-6, self.s_horizon_m - s_start), 0.0, 1.0)
         hermite_pred = 3.0 * (u_pred ** 2) - 2.0 * (u_pred ** 3)
 
-        e_y_ego, ref_pts_ego, normals_ego = self._sample_closed_raceline_frame(
+        e_y_ego, ref_pts_ego, normals_ego, geom = self._sample_closed_raceline_frame(
             ego_x, ego_y, ego_theta, raceline, s_grid
         )
         d_start = float(np.clip(0.5 * (e_y_ego + self.prev_d), -max_lat, max_lat))
         wall_pts = self._extract_wall_points_ego(scan, scan_angles, rivals_norm)
 
         d_candidates = np.linspace(-max_lat, max_lat, self.num_candidates, dtype=np.float64)
+        n_cand = len(d_candidates)
 
-        # Precompute multi-step intercept times per rival: t_k in pred_horizons_s plus
-        # longitudinal crossing time t_cross when closing (vx_rel < -0.1, rx > 0).
-        n_r = len(forward_rivals)
-        rival_eval_times: List[np.ndarray] = []
-        rival_d_preds: List[np.ndarray] = []
-        rival_world_pts: List[np.ndarray] = []
+        # Batched trajectory generation: arc_all has shape (C, H, 2)
+        d_prof_all = d_start + (d_candidates[:, None] - d_start) * hermite[None, :]
+        arc_all = ref_pts_ego[None, :, :] + d_prof_all[:, :, None] * normals_ego[None, :, :]
+
+        # 1. Batched LiDAR wall corridor clearance across all C candidates
+        if len(wall_pts) > 0:
+            diffs_w = arc_all[:, :, None, :] - wall_pts[None, None, :, :]
+            dists_w = np.sqrt(np.sum(diffs_w * diffs_w, axis=3))
+            min_wall_c = np.min(dists_w, axis=(1, 2))
+            wall_costs = np.zeros(n_cand, dtype=np.float64)
+            bad_w = min_wall_c < self.wall_safe_dist_m
+            buf_w = (~bad_w) & (min_wall_c < self.wall_buffer_dist_m)
+            wall_costs[bad_w] = 1200.0 + 600.0 * (self.wall_safe_dist_m - min_wall_c[bad_w])
+            wall_costs[buf_w] = self.w_wall * ((self.wall_buffer_dist_m - min_wall_c[buf_w]) ** 2)
+        else:
+            min_wall_c = np.full(n_cand, float("inf"), dtype=np.float64)
+            wall_costs = np.zeros(n_cand, dtype=np.float64)
+
+        # 2. Curved-Frenet (when raceline is available) + linear intercept rival trajectory predictions
+        cos_e = math.cos(ego_theta)
+        sin_e = math.sin(ego_theta)
+        rival_costs = np.zeros(n_cand, dtype=np.float64)
+        min_rival_c = np.full(n_cand, float("inf"), dtype=np.float64)
+        min_int_c = np.full(n_cand, float("inf"), dtype=np.float64)
+
         for rx, ry, vx_rel, vy_rel in forward_rivals:
             t_list = [0.04, 0.08, 0.12, *t_pred]
             if vx_rel < -0.10 and rx > 0.0:
-                t_cross = min(2.5, -rx / vx_rel)
-                t_list.append(t_cross)
+                t_list.append(min(2.5, -rx / vx_rel))
             t_arr = np.asarray(t_list, dtype=np.float64)
-            rival_eval_times.append(t_arr)
 
             s_k = np.clip(v_eff * t_arr, s_start, self.s_horizon_m)
             u_k = np.clip((s_k - s_start) / max(1e-6, self.s_horizon_m - s_start), 0.0, 1.0)
-            rival_d_preds.append(3.0 * (u_k ** 2) - 2.0 * (u_k ** 3))
+            herm_k = 3.0 * (u_k ** 2) - 2.0 * (u_k ** 3)
+            # Shape (C, K): candidate lateral offset at each intercept time t_k
+            d_pred_ck = d_start + (d_candidates[:, None] - d_start) * herm_k[None, :]
 
-            # Spatial corridor check only for non-crossing corridor obstacles (|vy_rel| < 0.45);
-            # fast lateral crossers are evaluated strictly at matched intercept times so old lanes are not ghosted.
-            if abs(vy_rel) < 0.45:
-                pts_r = np.column_stack(
-                    [rx + vx_rel * np.concatenate([[0.0], t_pred]), ry + vy_rel * np.concatenate([[0.0], t_pred])]
+            if geom is not None:
+                rl = geom["rl"]
+                cum_s = geom["cum_s"]
+                total_len = geom["total_len"]
+                normals_w = geom["normals_w"]
+                tangents = geom["tangents"]
+
+                wr_x = ego_x + cos_e * rx - sin_e * ry
+                wr_y = ego_y + sin_e * rx + cos_e * ry
+                jr = int(np.argmin((rl[:, 0] - wr_x) ** 2 + (rl[:, 1] - wr_y) ** 2))
+                s_r0 = float(cum_s[jr])
+                d_r0 = float((wr_x - rl[jr, 0]) * normals_w[jr, 0] + (wr_y - rl[jr, 1]) * normals_w[jr, 1])
+
+                # Absolute rival world velocity components projected onto raceline tangent & normal
+                vx_riv_e = v_eff + vx_rel
+                vy_riv_e = vy_rel
+                wv_x = cos_e * vx_riv_e - sin_e * vy_riv_e
+                wv_y = sin_e * vx_riv_e + cos_e * vy_riv_e
+                v_r_s = float(np.clip(wv_x * tangents[jr, 0] + wv_y * tangents[jr, 1], 0.0, 14.0))
+                v_r_d = float(np.clip(wv_x * normals_w[jr, 0] + wv_y * normals_w[jr, 1], -2.5, 2.5))
+
+                # Ego future arc along raceline at t_arr vs rival curved future arc
+                je = int(np.argmin((rl[:, 0] - ego_x) ** 2 + (rl[:, 1] - ego_y) ** 2))
+                s_e0 = float(cum_s[je])
+                s_riv_k = s_r0 + v_r_s * t_arr
+                ds_int = ((s_riv_k - (s_e0 + v_eff * t_arr) + 0.5 * total_len) % total_len) - 0.5 * total_len
+                d_riv_k = d_r0 + v_r_d * np.minimum(t_arr, 0.65)
+                d_int_ck = np.hypot(ds_int[None, :], d_riv_k[None, :] - d_pred_ck)
+
+                # World-space predicted rival coordinates mapped back to ego frame for spatial check
+                s_q_r = s_riv_k % total_len
+                rx_w_k = np.interp(s_q_r, cum_s, geom["rl_wrap"][:, 0]) + d_riv_k * np.interp(
+                    s_q_r, cum_s, geom["nrm_wrap"][:, 0]
+                )
+                ry_w_k = np.interp(s_q_r, cum_s, geom["rl_wrap"][:, 1]) + d_riv_k * np.interp(
+                    s_q_r, cum_s, geom["nrm_wrap"][:, 1]
+                )
+                pts_r_ego = np.column_stack(
+                    [
+                        cos_e * (rx_w_k - ego_x) + sin_e * (ry_w_k - ego_y),
+                        -sin_e * (rx_w_k - ego_x) + cos_e * (ry_w_k - ego_y),
+                    ]
                 )
             else:
-                pts_r = None
-            rival_world_pts.append(pts_r)
-
-        best_score = float("inf")
-        best_d = 0.0
-        best_wall_dist = float("inf")
-        best_rival_dist = float("inf")
-        best_intercept_dist = float("inf")
-        candidate_scores: List[Tuple[float, float]] = []
-
-        for d_target in d_candidates:
-            d_val = float(d_target)
-            d_prof = d_start + (d_val - d_start) * hermite
-            arc_ego = ref_pts_ego + d_prof[:, None] * normals_ego
-
-            # 1. LiDAR wall corridor clearance
-            min_wall_dist = float("inf")
-            wall_cost = 0.0
-            if len(wall_pts) > 0:
-                diffs_w = arc_ego[:, None, :] - wall_pts[None, :, :]
-                dists_w = np.sqrt(np.sum(diffs_w * diffs_w, axis=2))
-                min_wall_dist = float(np.min(dists_w))
-                if min_wall_dist < self.wall_safe_dist_m:
-                    wall_cost += 1200.0 + 600.0 * (self.wall_safe_dist_m - min_wall_dist)
-                elif min_wall_dist < self.wall_buffer_dist_m:
-                    pen = self.wall_buffer_dist_m - min_wall_dist
-                    wall_cost += self.w_wall * (pen * pen)
-
-            # 2. Multi-step predictive rival clearance (intercept-time + corridor clearance)
-            min_rival_dist = float("inf")
-            min_int_dist = float("inf")
-            rival_cost = 0.0
-            for r_i, (rx, ry, vx_rel, vy_rel) in enumerate(forward_rivals):
-                t_arr = rival_eval_times[r_i]
-                d_pred_r = d_start + (d_val - d_start) * rival_d_preds[r_i]
-
                 dx_int = rx + vx_rel * t_arr
-                dy_int = (ry + e_y_ego + vy_rel * t_arr) - d_pred_r
-                d_int = np.hypot(dx_int, dy_int)
-                r_int_min = float(np.min(d_int))
+                dy_int = (ry + e_y_ego + vy_rel * t_arr)[None, :] - d_pred_ck
+                d_int_ck = np.hypot(dx_int[None, :], dy_int)
+                pts_r_ego = (
+                    np.column_stack(
+                        [rx + vx_rel * np.concatenate([[0.0], t_pred]), ry + vy_rel * np.concatenate([[0.0], t_pred])]
+                    )
+                    if abs(vy_rel) < 0.45
+                    else None
+                )
 
-                if rival_world_pts[r_i] is not None:
-                    diffs_r = arc_ego[:, None, :] - rival_world_pts[r_i][None, :, :]
-                    d_spatial = np.sqrt(np.sum(diffs_r * diffs_r, axis=2))
-                    r_spatial_min = float(np.min(d_spatial))
-                    r_min = min(r_int_min, r_spatial_min)
-                else:
-                    r_min = r_int_min
-                if r_int_min < min_int_dist:
-                    min_int_dist = r_int_min
-                if r_min < min_rival_dist:
-                    min_rival_dist = r_min
+            r_int_min_c = np.min(d_int_ck, axis=1)
+            if pts_r_ego is not None:
+                diffs_r = arc_all[:, :, None, :] - pts_r_ego[None, None, :, :]
+                r_spatial_c = np.min(np.sqrt(np.sum(diffs_r * diffs_r, axis=3)), axis=(1, 2))
+                r_min_c = np.minimum(r_int_min_c, r_spatial_c)
+            else:
+                r_min_c = r_int_min_c
 
-                if r_min < self.rival_safe_dist_m:
-                    rival_cost += 950.0 + 450.0 * (self.rival_safe_dist_m - r_min)
-                elif r_min < self.rival_buffer_dist_m:
-                    pen = self.rival_buffer_dist_m - r_min
-                    rival_cost += self.w_rival * (pen * pen)
+            min_int_c = np.minimum(min_int_c, r_int_min_c)
+            min_rival_c = np.minimum(min_rival_c, r_min_c)
 
-                # Side-by-side pass-holding guard: never cut back toward a rival
-                # that is still alongside or slightly ahead (-0.15 <= rx <= 0.95).
-                if -0.15 <= rx <= 0.95 and abs(ry) < 1.25:
-                    target_sep = abs((ry + e_y_ego) - d_val)
-                    if target_sep < self.rival_buffer_dist_m * 0.72:
-                        lat_pen = (self.rival_buffer_dist_m * 0.72) - target_sep
-                        rival_cost += 420.0 * lat_pen + 180.0 * (lat_pen * lat_pen)
+            bad_r = r_min_c < self.rival_safe_dist_m
+            buf_r = (~bad_r) & (r_min_c < self.rival_buffer_dist_m)
+            rival_costs[bad_r] += 950.0 + 450.0 * (self.rival_safe_dist_m - r_min_c[bad_r])
+            rival_costs[buf_r] += self.w_rival * ((self.rival_buffer_dist_m - r_min_c[buf_r]) ** 2)
 
-            # 3. Smoothness, raceline preference, and directional hysteresis
-            smooth_cost = self.w_smooth * abs(d_val - self.prev_d) + 0.35 * ((d_val - self.prev_d) ** 2)
-            center_cost = self.w_center * (d_val * d_val)
-            hyst_cost = 0.0
-            if self.committed_side != 0 and (d_val * self.committed_side) < -0.04:
-                hyst_cost = self.w_hysteresis
+            # Side-by-side pass-holding guard: never cut back toward a rival
+            # that is still alongside or slightly ahead (-0.15 <= rx <= 0.95).
+            if -0.15 <= rx <= 0.95 and abs(ry) < 1.25:
+                sep = np.abs((ry + e_y_ego) - d_candidates)
+                hold_lim = self.rival_buffer_dist_m * 0.72
+                too_close = sep < hold_lim
+                if np.any(too_close):
+                    lat_pen = hold_lim - sep[too_close]
+                    rival_costs[too_close] += 420.0 * lat_pen + 180.0 * (lat_pen * lat_pen)
 
-            total_cost = wall_cost + rival_cost + smooth_cost + center_cost + hyst_cost
-            candidate_scores.append((round(d_val, 3), round(total_cost, 3)))
+        # 3. Batched smoothness, raceline preference, and directional hysteresis
+        smooth_costs = self.w_smooth * np.abs(d_candidates - self.prev_d) + 0.35 * ((d_candidates - self.prev_d) ** 2)
+        center_costs = self.w_center * (d_candidates * d_candidates)
+        hyst_costs = np.zeros(n_cand, dtype=np.float64)
+        if self.committed_side != 0:
+            hyst_costs[(d_candidates * self.committed_side) < -0.04] = self.w_hysteresis
 
-            if total_cost < best_score:
-                best_score = total_cost
-                best_d = d_val
-                best_wall_dist = min_wall_dist
-                best_rival_dist = min_rival_dist
-                best_intercept_dist = min_int_dist
+        total_costs = wall_costs + rival_costs + smooth_costs + center_costs + hyst_costs
+        best_idx = int(np.argmin(total_costs))
+        best_d = float(d_candidates[best_idx])
+        best_score = float(total_costs[best_idx])
+        best_wall_dist = float(min_wall_c[best_idx])
+        best_rival_dist = float(min_rival_c[best_idx])
+        best_intercept_dist = float(min_int_c[best_idx])
+        candidate_scores = [
+            (round(float(d_candidates[i]), 3), round(float(total_costs[i]), 3)) for i in range(n_cand)
+        ]
 
         # Update hysteresis commitment
         if abs(best_d) >= 0.12:
