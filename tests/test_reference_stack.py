@@ -35,6 +35,7 @@ def _make_circular_raceline(radius_m: float = 8.0, n_pts: int = 240, speed_mps: 
     return pts, spds
 
 
+@pytest.mark.skipif(not _HAS_NUMBA, reason="numba is not installed")
 def test_numba_amcl_kernels_match_numpy_fallback():
     mapper = OccupancyGridMapper(resolution_m=0.10, width_m=24.0, height_m=24.0, origin_xy=(-12.0, -12.0))
     angles = np.linspace(-2.35, 2.35, 360, dtype=np.float32)

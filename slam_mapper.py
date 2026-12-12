@@ -147,6 +147,9 @@ if _HAS_NUMBA:
             ssin += wj * math.sin(particles[j, 2])
             scos += wj * math.cos(particles[j, 2])
         return sx, sy, math.atan2(ssin, scos)
+else:  # pragma: no cover
+    _amcl_score_particles_numba = None
+    _amcl_estimate_pose_numba = None
 
 
 def _discrete_curvature(pts: np.ndarray) -> np.ndarray:
