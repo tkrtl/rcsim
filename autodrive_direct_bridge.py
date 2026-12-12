@@ -830,6 +830,7 @@ class AutoDriveUnityBridgeServer:
         cmd_dict = build_unity_bridge_command(ctrl, current_speed_mps=speed, reset=False)
 
         now = time.monotonic()
+        self.watchdog.record_valid_scan(now=now)
         pos = tel["position"]
         should_log = False
         fps_snapshot = 0.0
@@ -896,9 +897,12 @@ class AutoDriveUnityBridgeServer:
             if not self.running or self._stop_event.is_set():
                 break
             with self._state_lock:
+                if not self.running or self._stop_event.is_set():
+                    break
                 clients = list(self._active_clients)
+                total_frames = int(self.total_frames)
                 last_speed = float(self.last_telemetry["speed_mps"]) if isinstance(self.last_telemetry, dict) else 0.0
-            if not clients:
+            if not clients or total_frames <= 0:
                 continue
             now = time.monotonic()
             was_tripped = self.watchdog.watchdog_tripped
