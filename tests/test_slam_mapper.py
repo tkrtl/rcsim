@@ -1,4 +1,5 @@
 import math
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -632,6 +633,7 @@ def test_f1tenth_runner_slam_racing_and_telemetry_integration(monkeypatch, tmp_p
             self.closed = True
 
     fake_env = _FakeF1TenthEnv()
+    monkeypatch.setitem(sys.modules, "f1tenth_gym", SimpleNamespace())
     monkeypatch.setattr(f1tenth_gym_runner, "gym", SimpleNamespace(make=lambda *a, **kw: fake_env))
     monkeypatch.setattr(f1tenth_gym_runner, "_ensure_f1tenth_map_compat", lambda *a, **kw: None)
 
@@ -710,6 +712,7 @@ def test_f1tenth_runner_closes_telemetry_recorder_on_error(monkeypatch, tmp_path
 
     fake_env = _ExplodingEnv()
     monkeypatch.setattr(f1tenth_gym_runner, "TelemetryRecorder", _TrackedRecorder)
+    monkeypatch.setitem(sys.modules, "f1tenth_gym", SimpleNamespace())
     monkeypatch.setattr(f1tenth_gym_runner, "gym", SimpleNamespace(make=lambda *a, **kw: fake_env))
     monkeypatch.setattr(f1tenth_gym_runner, "_ensure_f1tenth_map_compat", lambda *a, **kw: None)
 

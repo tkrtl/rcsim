@@ -1536,7 +1536,6 @@ def _create_onnx_session_with_fallback(
             if opts is None:
                 opts = ort_mod.SessionOptions()
                 opts.graph_optimization_level = ort_mod.GraphOptimizationLevel.ORT_ENABLE_ALL
-                opts.intra_op_num_threads = max(1, min(4, (os.cpu_count() or 4) // 2))
 
             sess = ort_mod.InferenceSession(onnx_path, sess_options=opts, providers=providers)
             active_provs = list(sess.get_providers()) if hasattr(sess, "get_providers") else []
@@ -1682,6 +1681,7 @@ class ONNXCascadeRunner:
         self._cls_adapter: Optional[_IOBindingSessionAdapter] = None
         self._letterbox_buf: Optional[np.ndarray] = None
         self._letterbox_pad: Optional[Tuple[int, int, int, int]] = None
+        self._blob_buf: Optional[np.ndarray] = None
 
         self._load_sessions()
 
@@ -1697,7 +1697,6 @@ class ONNXCascadeRunner:
     def _build_session_options(ort_mod: Any) -> Any:
         opts = ort_mod.SessionOptions()
         opts.graph_optimization_level = ort_mod.GraphOptimizationLevel.ORT_ENABLE_ALL
-        opts.intra_op_num_threads = max(1, min(4, (os.cpu_count() or 4) // 2))
         return opts
 
     def _create_bound_bundle(
@@ -1932,18 +1931,17 @@ class ONNXCascadeRunner:
     def preprocess_stage1(
         self, frame_bgr: np.ndarray
     ) -> Tuple[np.ndarray, float, Tuple[float, float]]:
-        """Ön-tahsisli letterbox + `cv2.dnn.blobFromImage` ile NCHW float32 tensör üretir."""
+        """Ön-tahsisli letterbox + NCHW float32 tamponu ile tam eşlenikli tensör üretir."""
         in_h, in_w = self.input_hw
         padded, scale, (dw, dh) = self._letterbox_into_buffer(frame_bgr)
-        blob = cv2.dnn.blobFromImage(
-            padded,
-            scalefactor=1.0 / 255.0,
-            size=(in_w, in_h),
-            mean=(0.0, 0.0, 0.0),
-            swapRB=True,
-            crop=False,
-        )
-        return np.ascontiguousarray(blob, dtype=np.float32), scale, (dw, dh)
+        if self._blob_buf is None or self._blob_buf.shape != (1, 3, in_h, in_w):
+            self._blob_buf = np.empty((1, 3, in_h, in_w), dtype=np.float32)
+        b_ch, g_ch, r_ch = cv2.split(padded)
+        f32_255 = np.float32(255.0)
+        np.divide(r_ch, f32_255, out=self._blob_buf[0, 0], dtype=np.float32)
+        np.divide(g_ch, f32_255, out=self._blob_buf[0, 1], dtype=np.float32)
+        np.divide(b_ch, f32_255, out=self._blob_buf[0, 2], dtype=np.float32)
+        return self._blob_buf, scale, (dw, dh)
 
     def run_stage1_raw(self, blob: np.ndarray) -> Tuple[np.ndarray, float]:
         """Ön-işlenmiş 1. kademe tensörü üzerinden ham ONNX çıktısı üretir."""

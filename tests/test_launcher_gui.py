@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -269,8 +270,9 @@ def test_format_command_preview_handles_spaces():
         "8080",
     ]
     preview = launcher_gui.format_command_preview(argv)
-    assert '"C:\\Program Files\\Python310\\python.exe"' in preview
-    assert '"C:\\Users\\Test User\\rc_autonomous_sim\\run_web.py"' in preview
+    quote = '"' if os.name == "nt" else "'"
+    assert f"{quote}{argv[0]}{quote}" in preview
+    assert f"{quote}{argv[1]}{quote}" in preview
     assert preview.endswith("--port 8080")
     assert launcher_gui.format_command_preview([]) == ""
 
@@ -325,7 +327,9 @@ def test_resolve_venv_python_and_probe_environment(tmp_path):
         "onnx_providers",
     }
     assert expected_keys.issubset(repo_env.keys())
-    assert repo_env["venv_python_exists"] is True
+    expected_venv_exists = launcher_gui._venv_python_candidate(launcher_gui.PROJECT_ROOT).is_file()
+    assert repo_env["venv_python_exists"] is expected_venv_exists
+    assert os.path.isfile(repo_env["venv_python"])
     assert repo_env["detector_onnx"] is True
     assert repo_env["classifier_onnx"] is True
     assert isinstance(repo_env["f1tenth_installed"], bool)

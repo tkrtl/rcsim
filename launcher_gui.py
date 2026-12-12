@@ -328,10 +328,13 @@ def terminate_process_tree(
             pass
 
         if proc.poll() is None:
+            sig_kill = getattr(signal, "SIGKILL", signal.SIGTERM)
             try:
                 pgid = os.getpgid(pid)
-                os.killpg(pgid, signal.SIGKILL)
+                os.killpg(pgid, sig_kill)
             except Exception:
+                pass
+            if proc.poll() is None:
                 try:
                     proc.kill()
                 except Exception:

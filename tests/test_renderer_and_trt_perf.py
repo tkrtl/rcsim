@@ -258,6 +258,11 @@ def test_trt_graceful_fallback_to_cuda_and_cpu(monkeypatch):
 
     monkeypatch.setattr(ort, "InferenceSession", _trt_silent_cpu_fallback)
     has_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
+    monkeypatch.setattr(
+        ort,
+        "get_available_providers",
+        lambda: ["TensorrtExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"],
+    )
 
     sess, meta = load_onnx_session_with_cuda(
         DET_MODEL, enable_cuda_graph=True, enable_trt=True, return_metadata=True
