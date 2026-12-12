@@ -439,12 +439,16 @@ if (!document.body.getAttribute('data-result')) {{
                 "--headless",
                 "--disable-gpu",
                 "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--no-first-run",
+                "--disable-extensions",
+                "--disable-background-networking",
                 "--dump-dom",
                 tmp_path.as_uri(),
             ],
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=60,
             check=False,
         )
         assert res.returncode == 0, f"Chrome exited with {res.returncode}: {res.stderr}"
