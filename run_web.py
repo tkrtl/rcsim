@@ -466,8 +466,11 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
             if req_path == "/api/gpu_yolo_infer":
                 raw, err_status, err_msg = self._read_request_body()
-                if err_status is not None:
-                    self._send_json({"ok": False, "error": err_msg}, status=err_status)
+                if err_status is not None or raw is None:
+                    self._send_json(
+                        {"ok": False, "error": err_msg or "Invalid request body"},
+                        status=err_status or 400,
+                    )
                     return
 
                 ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -580,8 +583,11 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
                 global FRAME_COUNTER
                 raw, err_status, err_msg = self._read_request_body()
-                if err_status is not None:
-                    self._send_json({"ok": False, "error": err_msg}, status=err_status)
+                if err_status is not None or raw is None:
+                    self._send_json(
+                        {"ok": False, "error": err_msg or "Invalid request body"},
+                        status=err_status or 400,
+                    )
                     return
 
                 try:

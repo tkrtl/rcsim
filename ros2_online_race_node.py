@@ -102,6 +102,9 @@ def apply_race_phase_profile(
     return dict(profile)
 
 
+_ROS2_IMAGE_DECODE_WARNED = False
+
+
 def decode_ros2_image_to_bgr(msg) -> Optional[np.ndarray]:
     """
     cv_bridge bağımlılığı olmadan doğrudan np.frombuffer ile sensor_msgs/msg/Image mesajını
@@ -150,8 +153,11 @@ def decode_ros2_image_to_bgr(msg) -> Optional[np.ndarray]:
         # Bilinmeyen formatta 3 kanal varsayımı
         if buf.size >= h * w * 3:
             return buf[: h * w * 3].reshape((h, w, 3)).copy()
-    except Exception:
-        pass
+    except Exception as e:
+        global _ROS2_IMAGE_DECODE_WARNED
+        if not _ROS2_IMAGE_DECODE_WARNED:
+            _ROS2_IMAGE_DECODE_WARNED = True
+            print(f"[ROS2] Kamera kare çözümleme hatası (ilk uyarı): {e}", file=sys.stderr)
     return None
 
 

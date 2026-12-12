@@ -1319,8 +1319,10 @@ def _print_f1tenth_bench_summary(report: Dict[str, Any]) -> None:
     for entry in report.get("comparisons", []):
         lqr = entry.get("lqr") or {}
         pp = entry.get("pure_pursuit") or {}
+        map_ctrl = entry.get("map_controller") or {}
         print(
-            f" [CMP] {entry['map']:<10s} | LQR lap2={lqr.get('lap2_sec')}s col={lqr.get('collisions')} | "
+            f" [CMP] {entry['map']:<10s} | MAP lap2={map_ctrl.get('lap2_sec')}s col={map_ctrl.get('collisions')} | "
+            f"LQR lap2={lqr.get('lap2_sec')}s col={lqr.get('collisions')} | "
             f"PP lap2={pp.get('lap2_sec')}s col={pp.get('collisions')} | dLap2={entry.get('lqr_minus_pp_lap2_sec')}s"
         )
     for riv in report.get("frenet_rivals", []):

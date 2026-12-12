@@ -9,6 +9,9 @@ on:
     - cron: "0 3 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   PYTHONUTF8: "1"
   HEADLESS: "1"
@@ -19,6 +22,8 @@ jobs:
   fast-ci:
     name: Tier 1 - Fast Compile, Unit Tests & Protocol Gate
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     strategy:
       matrix:
         python-version: ["3.10", "3.11"]
@@ -91,6 +96,8 @@ jobs:
   full-eval-nightly:
     name: Tier 2 - Full Verification & Unseen Track Endurance
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     needs: fast-ci
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
 

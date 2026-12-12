@@ -300,9 +300,6 @@ class FrenetOvertakePlanner:
 
         # Multi-step intercept-time prediction grid t_k in (0.15, 0.35, 0.60, 0.90, 1.25) s
         t_pred = np.asarray(self.pred_horizons_s, dtype=np.float64)
-        s_pred = np.clip(v_eff * t_pred, s_start, self.s_horizon_m)
-        u_pred = np.clip((s_pred - s_start) / max(1e-6, self.s_horizon_m - s_start), 0.0, 1.0)
-        hermite_pred = 3.0 * (u_pred ** 2) - 2.0 * (u_pred ** 3)
 
         e_y_ego, ref_pts_ego, normals_ego, geom = self._sample_closed_raceline_frame(
             ego_x, ego_y, ego_theta, raceline, s_grid

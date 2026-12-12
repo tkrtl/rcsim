@@ -230,6 +230,8 @@ class YOLOInferenceEngine:
         self.device_label = "CPU"
         self.last_infer_ms = 0.0
         self.last_cls_ms = 0.0
+        self._stage1_onnx_err_logged = False
+        self._stage1_pt_err_logged = False
 
         self._init_models()
 
@@ -624,8 +626,8 @@ class YOLOInferenceEngine:
                         self.stage2_names = _parse_model_names(self.cls_model.names, DEFAULT_STAGE2_NAMES)
                     self.has_stage2_cls = True
                     print(f"[+] 2. Kademe Ultralytics Sınıflandırıcı Yüklendi: {self.cls_model_path}")
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"[!] 2. Kademe Ultralytics yükleme uyarısı: {e}")
 
     def _classify_stage2_crop(self, frame_bgr, x1, y1, x2, y2, stage1_cls_id, stage1_conf):
         """
@@ -706,8 +708,10 @@ class YOLOInferenceEngine:
                     dx1, dy1, dx2, dy2, d_conf, d_cls = int(d[0]), int(d[1]), int(d[2]), int(d[3]), float(d[4]), int(d[5])
                     d_cls, d_conf = self._rescue_pole_traffic_light(frame_bgr, dx1, dy1, dx2, dy2, d_cls, d_conf)
                     stage1_dets.append([dx1, dy1, dx2, dy2, d_conf, d_cls])
-            except Exception:
-                pass
+            except Exception as e:
+                if not getattr(self, "_stage1_onnx_err_logged", False):
+                    self._stage1_onnx_err_logged = True
+                    print(f"[!] 1. Kademe ONNX çıkarım hatası (ilk uyarı): {e}")
 
         # Ultralytics PyTorch Çıkarımı
         elif self.is_real_model and self.model is not None:
@@ -732,8 +736,10 @@ class YOLOInferenceEngine:
                             continue
                         if cls_id in TARGET_CLASSES:
                             stage1_dets.append([x1, y1, x2, y2, conf, cls_id])
-            except Exception:
-                pass
+            except Exception as e:
+                if not getattr(self, "_stage1_pt_err_logged", False):
+                    self._stage1_pt_err_logged = True
+                    print(f"[!] 1. Kademe Ultralytics çıkarım hatası (ilk uyarı): {e}")
 
         # Saf ONNX / GT'siz mod: her Stage-1 tespitinde 2. kademeyi bir kez çalıştır
         if not gt_boxes:
@@ -2224,7 +2230,8 @@ class SensorFusionAndController:
                 self.stop_timer -= dt
                 self.active_sign_rule = f"SIGN_STOP DURUSU ({max(0.0, self.stop_timer):.1f}s / {self.stop_duration:.1f}s)"
             else:
-                self.active_sign_rule = f"SIGN_STOP FRENLEME (v={abs(current_speed):.2f} m/s)"
+                v_disp = abs(current_speed) if current_speed is not None else 0.0
+                self.active_sign_rule = f"SIGN_STOP FRENLEME (v={v_disp:.2f} m/s)"
             if self.stop_timer <= 0.0:
                 self.is_stopped_for_sign = False
                 cooldown_sec = 6.0 if strict_stop_hold else float(self.semantics.get("stop_cooldown_sec", 5.0))
@@ -2592,6 +2599,7 @@ class SensorFusionAndController:
             "bev_vis": None,
         }
 
+        t_steer = 0.0
         if is_autonomous:
             was_warm_before_ftg = self._has_prev_steer
             prev_cmd_before_ftg = self.prev_steer_cmd

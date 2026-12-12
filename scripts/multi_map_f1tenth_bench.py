@@ -214,7 +214,7 @@ def run_benchmark(
             "map": map_name,
             "lqr": lqr_sum,
             "pure_pursuit": pp_sum,
-            "map": map_sum,
+            "map_controller": map_sum,
             "lqr_minus_pp_lap2_sec": delta_lap2,
             "map_minus_pp_lap2_sec": map_minus_pp_lap2,
         }

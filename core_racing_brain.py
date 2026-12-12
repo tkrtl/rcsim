@@ -436,8 +436,8 @@ class YOLO11nFastDetector:
                     if hasattr(self.cls_pt_model, "names") and self.cls_pt_model.names:
                         self.stage2_names = _parse_model_names(self.cls_pt_model.names, DEFAULT_STAGE2_NAMES)
                     self.has_stage2_cls = True
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"[CoreRacingBrain] 2. Kademe Ultralytics uyarısı: {e}")
 
     def _verify_stage2(self, frame_bgr: np.ndarray, x1: int, y1: int, x2: int, y2: int, cid: int, p_det: float) -> Tuple[int, float, str]:
         """
@@ -2764,7 +2764,7 @@ class CoreRacingBrain:
         l_arr = None
         l_angles = None
         angle_inc_d = 0.02
-        if has_lidar:
+        if has_lidar and lidar_ranges is not None:
             n_rays = len(lidar_ranges)
             half_fov = math.radians(90.0) if n_rays <= 100 else math.radians(135.0)
             prep_l = self._preprocess_lidar_scan(np.asarray(lidar_ranges, dtype=np.float32), -half_fov, half_fov)
@@ -2773,7 +2773,7 @@ class CoreRacingBrain:
             else:
                 has_lidar = False
 
-        if has_lidar and opponents_rel_xy:
+        if has_lidar and l_arr is not None and l_angles is not None and opponents_rel_xy:
             for ox, oy in opponents_rel_xy:
                 opp_dist = math.hypot(ox, oy)
                 if ox > -0.25 and 0.2 < opp_dist < 5.0:
@@ -2786,7 +2786,7 @@ class CoreRacingBrain:
             detections = []
         elif detections_fresh or self._last_tracked_detections is None:
             if raw_detections:
-                if has_lidar:
+                if has_lidar and l_arr is not None and l_angles is not None:
                     self._fuse_detections_with_lidar(raw_detections, l_arr, l_angles)
                 tracked = self._apply_temporal_tracking(raw_detections, frame_bgr)
                 detections = tracked if tracked else [d for d in raw_detections if d.conf >= 0.45]
@@ -2974,7 +2974,7 @@ class CoreRacingBrain:
         min_lidar_front = 12.0
         min_side_dist = 12.0
         max_open_front_donkey = 5.0
-        if has_lidar:
+        if has_lidar and l_arr is not None and l_angles is not None:
             n_rays = len(l_arr)
             angle_inc_d = max(1e-3, float(angle_inc_d))
             mid = n_rays // 2
@@ -3234,7 +3234,7 @@ class CoreRacingBrain:
                 length = i - cur_start
                 mean_depth = float(np.mean(np.minimum(ranges[cur_start:i], 6.0)))
                 score = length * (0.6 + 0.4 * mean_depth)
-                if use_ref:
+                if use_ref and angles is not None and ref_angle is not None:
                     mid_ang = 0.5 * (float(angles[cur_start]) + float(angles[end_idx]))
                     score *= math.exp(-0.55 * abs(mid_ang - float(ref_angle)))
                 if score > best_score:
@@ -3248,7 +3248,7 @@ class CoreRacingBrain:
             length = len(open_mask) - cur_start
             mean_depth = float(np.mean(np.minimum(ranges[cur_start:], 6.0)))
             score = length * (0.6 + 0.4 * mean_depth)
-            if use_ref:
+            if use_ref and angles is not None and ref_angle is not None:
                 mid_ang = 0.5 * (float(angles[cur_start]) + float(angles[end_idx]))
                 score *= math.exp(-0.55 * abs(mid_ang - float(ref_angle)))
             if score > best_score:
