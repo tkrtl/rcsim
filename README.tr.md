@@ -1,0 +1,396 @@
+<div align="center">
+
+<p>
+  <a href="README.md"><img src="https://img.shields.io/badge/Language-English-30363d?style=flat-square" alt="English"></a>
+  <a href="README.tr.md"><img src="https://img.shields.io/badge/Dil-T%C3%BCrk%C3%A7e-00d8ff?style=flat-square" alt="Türkçe"></a>
+</p>
+
+<img src="docs/media/hero_banner.png" alt="Otonom RC Yarış Yığını Kapak Görseli" width="100%">
+
+<br/>
+
+<p>
+  <a href="https://github.com/tkrtl/rcsim/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/tkrtl/rcsim/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Durumu"></a>
+  <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776ab?style=for-the-badge&logo=python&logoColor=white" alt="Python">
+  <img src="https://img.shields.io/badge/ONNX-CUDA%20Graph%20%7C%20TRT-005CED?style=for-the-badge&logo=onnx&logoColor=white" alt="ONNX Runtime">
+  <img src="https://img.shields.io/badge/F1TENTH-12.5%20m%2Fs%20Sertifikal%C4%B1-00d8ff?style=for-the-badge" alt="12.5 m/s Sertifikalı">
+  <img src="https://img.shields.io/badge/20%2F20%20Yar%C4%B1%C5%9F-0%20%C3%87arp%C4%B1%C5%9Fma-10b981?style=for-the-badge" alt="0 Çarpışma">
+  <img src="https://img.shields.io/badge/Saf--Sens%C3%B6r-S%C4%B1f%C4%B1r%20Oracle-a371f7?style=for-the-badge" alt="Saf-Sensör">
+</p>
+
+<p>
+  <b><a href="#-canl%C4%B1-demolar--galeri">Demolar</a></b> ·
+  <b><a href="#-%C5%9Fampiyona-sonu%C3%A7lar%C4%B1">Sonuçlar</a></b> ·
+  <b><a href="#-sistem-mimarisi">Mimari</a></b> ·
+  <b><a href="#-desteklenen-platformlar--yar%C4%B1%C5%9Fmalar">Platformlar</a></b> ·
+  <b><a href="#-h%C4%B1zl%C4%B1-ba%C5%9Flang%C4%B1%C3%A7">Kurulum</a></b> ·
+  <b><a href="#-teknik-referans">Referans</a></b>
+</p>
+
+</div>
+
+---
+
+<table>
+<tr>
+  <td align="center" width="25%">
+    <h3>⚡ 12.5 m/s</h3>
+    <sub>Spielberg, Monza, Austin ve Budapest pistlerinde sertifikalı — F1TENTH Gym referansından <b>11.74 sn'ye kadar daha hızlı</b>.</sub>
+  </td>
+  <td align="center" width="25%">
+    <h3>🛡️ 0 Çarpışma</h3>
+    <sub>Çoklu seed, 2 rakipli H2H, gizli kaygan zemin (<code>μ=0.65</code>) ve sensör arızası dahil <b>20 / 20</b> yarış tertemiz.</sub>
+  </td>
+  <td align="center" width="25%">
+    <h3>⏱️ &lt; 0.55 ms</h3>
+    <sub>Medyan CPU kontrol ve SLAM döngüsü: MAP v2 <code>0.097 ms</code>, DARE LQR <code>0.107 ms</code>, Numba AMCL <code>0.444 ms</code>.</sub>
+  </td>
+  <td align="center" width="25%">
+    <h3>👁️ %100 Saf-Sensör</h3>
+    <sub><code>oracle_rival=false</code> — yalnızca LiDAR, kamera ve IMU. Sıfır ground-truth sızıntısı, sıfır harita ezberi.</sub>
+  </td>
+</tr>
+</table>
+
+> 1:10 ölçekli RC araçlar için **referans otonom yarış ve sensör füzyonu yazılım yığını** — **çift kademeli Cascade YOLO11** (14 sınıf dedektör + 10 sınıf tabela/ışık sınıflandırıcı), **Numba Augmented-MCL SLAM**, **TUM Minimum-Curvature QP**, **ForzaETH MAP v2**, **tahsisatsız skaler DARE LQR**, **eğrisel Frenet sollama** ve **canlı adaptif tutuş kestirimi** ile F1TENTH Gym, AutoDRIVE 2026-IROS, DonkeyCar Unity, ROS 2, Three.js Web 3B ve fiziksel ESP32 donanımını tek çatıda birleştirir.
+
+---
+
+## 🎬 Canlı Demolar &amp; Galeri
+
+<table>
+<tr>
+  <td width="50%" align="center">
+    <img src="docs/media/demo_web3d.gif" alt="Three.js 3B Web Simülatörü canlı AI rakip yarışı" width="100%">
+    <br/><sub><b>Three.js 3B Web Simülatörü (<code>roboracer_f1tenth</code>)</b> — 270° LiDAR yelpazesi, AI rakip RC #7 ve ESP32 UART HUD ile saf-sensör yarış</sub>
+  </td>
+  <td width="50%" align="center">
+    <img src="docs/media/demo_donkeycar.gif" alt="DonkeyCar Unity canlı otonom sürüş demosu" width="100%">
+    <br/><sub><b>DonkeyCar Unity (<code>roboracingleague_1</code>)</b> — TCP 9091 canlı otonom sürüş, BEV şerit takibi ve koni kaçınma</sub>
+  </td>
+</tr>
+<tr>
+  <td width="50%" align="center">
+    <img src="docs/media/demo_autodrive.gif" alt="AutoDRIVE 2026-IROS canlı köprü ve telemetri HUD demosu" width="100%">
+    <br/><sub><b>AutoDRIVE 2026-IROS (Port 4567)</b> — <b>92+ FPS</b> ve <b>5.8 ms</b> YOLO11 ile canlı WebSocket köprüsü ve OpenCV HUD</sub>
+  </td>
+  <td width="50%" align="center">
+    <img src="docs/media/screenshot_launcher.png" alt="Dark Motorsport Başlatıcı Arayüzü" width="100%">
+    <br/><sub><b>Dark Motorsport Başlatıcı (GUI)</b> — Tüm simülatörler, ROS 2, telemetri kaydı ve testler için tek tık yönetim</sub>
+  </td>
+</tr>
+<tr>
+  <td colspan="2" align="center">
+    <img src="docs/media/screenshot_sim_hud.png" alt="BFMC Akıllı Şehir 3B Kamera, YOLO11, BEV ve LiDAR HUD" width="90%">
+    <br/><sub><b>BFMC Akıllı Şehir HUD</b> — 3B kamera + Cascade YOLO11 tespiti, HLS/Sobel BEV şerit pencereleri, 270° LiDAR koridoru ve canlı grafikler</sub>
+  </td>
+</tr>
+</table>
+
+---
+
+## 🏆 Şampiyona Sonuçları
+
+Aşağıdaki tüm metrikler doğrudan [`benchmarks/championship_results.json`](benchmarks/championship_results.json) ve [`benchmarks/reference_certification.json`](benchmarks/reference_certification.json) çıktılarından (`oracle_rival=false`, sıfır çarpışma) alınmıştır.
+
+<p align="center">
+  <img src="docs/media/chart_lap_times.png" alt="4 Pist F1TENTH Şampiyona Tur Süreleri" width="100%">
+</p>
+
+| Pist | 1. Tur (SLAM) | Gym Ref | **2. Tur (12.5 m/s)** | Gym Ref Farkı | 2 Rakip H2H | Çoklu Seed Aralığı | MAP v2 (11.5 m/s) | Çarpışma |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Spielberg** | `65.95 s` | `45.05 s` | **`35.99 s`** | **`-9.06 s`** | `45.72 s` | `35.79–35.99 s` | `37.06 s` | **0** |
+| **Monza** | `85.23 s` | `55.68 s` | **`43.94 s`** | **`-11.74 s`** | `48.86 s` | `43.63–44.08 s` | `45.19 s` | **0** |
+| **Austin** | `93.99 s` | `59.02 s` | **`51.11 s`** | **`-7.91 s`** | — | `51.11–53.14 s` | `51.74 s` | **0** |
+| **Budapest** | `77.76 s` | `53.82 s` | **`45.28 s`** | **`-8.54 s`** | — | `45.28–46.20 s` | `45.77 s` | **0** |
+
+> Eşit **6.5 m/s** standart kıyaslamasında (0 çarpışma) **ForzaETH MAP** hem **DARE LQR** hem **Pure-Pursuit** önünde 1. sıradadır: Spielberg (`53.52 s` / `53.75 s` / `53.99 s`), Monza (`69.01 s` / `69.24 s` / `69.32 s`).
+
+<p align="center">
+  <img src="docs/media/raceline_heatmap.png" alt="Spielberg ve Monza TUM Minimum-Curvature QP Optimize Yarış Çizgisi" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/media/chart_cpu_latency.png" alt="Gerçek-Zamanlı CPU Gecikme Bütçesi" width="100%">
+</p>
+
+### 7 Eksenli Dünya Referansı Sertifikasyonu (`20/20` Yarış · `0` Çarpışma)
+
+| # | Eksen | Koşul | Doğrulanan Sonuç | Durum |
+| :-: | :--- | :--- | :--- | :-: |
+| 1 | **Çoklu-Seed LQR** | 4 pist × 3 seed (`42, 7, 101`) @ `12.5 m/s` | `12/12` tamamlandı, `0` çarpışma | ✅ |
+| 2 | **ForzaETH MAP v2** | 4 pist @ `11.5 m/s`, aktif yaw sönümleme | `4/4` tamamlandı, `0` çarpışma | ✅ |
+| 3 | **Gizli Düşük Tutuş** | Spielberg `μ = 0.65` (sıfır oracle) | `69.38 s`, `μ̂ = 0.456`, `speed_scale = 0.6594`, `0` çrp. | ✅ |
+| 4 | **Sim-to-Real Arıza** | `9.0 m/s`, `2.5 cm` gürültü, `%3` dropout, `20 ms` gecikme | `43.41 s`, `0` çarpışma | ✅ |
+| 5 | **Eğrisel Frenet H2H** | 2 saf-sensör AI rakip @ `12.5 m/s` | Spielberg `45.72 s`, Monza `48.86 s`, `0` çrp. | ✅ |
+| 6 | **CPU RT Bütçesi** | Çekirdek başına 250 sıcak iterasyon | Tümü `p99 ≤ 0.71 ms` (`< 1.0 ms` 1 kHz bütçesi) | ✅ |
+| 7 | **SysID Geri-Çatım** | Otomatik JSONL telemetri kalibrasyonu | `μ = 0.8797` (`%0.03` hata), `a_max/a_brake/τ_v = %0.0` | ✅ |
+
+---
+
+## 🧠 Sistem Mimarisi
+
+```mermaid
+flowchart LR
+  subgraph SENSORS["Sensörler"]
+    CAM["Kamera (RGB / 87° HFOV)"]
+    LID["270° 2B LiDAR"]
+    IMU["IMU / Odom / Hız"]
+  end
+
+  subgraph PERC["Algılama & Füzyon"]
+    YOLO["Cascade YOLO11 (14 + 10 sınıf)"]
+    BEV["BEV Şerit Takibi (HLS + Sobel)"]
+    RIV["LidarRivalTracker + Despiker"]
+  end
+
+  subgraph PLAN["SLAM & Planlama"]
+    AMCL["Numba Augmented-MCL"]
+    QP["TUM Min-Curvature QP + GGV"]
+    FRN["Eğrisel Frenet Sollama (7 yay)"]
+    ASTAR["Şehir A* Yönlendirici (BFMC)"]
+  end
+
+  subgraph CTRL["Kontrol & Adaptasyon"]
+    LQR["Skaler DARE LQR (0.107 ms)"]
+    MAP["ForzaETH MAP v2 (0.097 ms)"]
+    GRIP["Canlı Tutuş Kestiricisi"]
+    SEM["Semantik Kural Makinesi"]
+  end
+
+  subgraph OUT["Hedef Platformlar"]
+    F1["F1TENTH Gym"]
+    AD["AutoDRIVE 2026-IROS"]
+    DK["DonkeyCar Unity"]
+    ROS["ROS 2 Düğümü"]
+    HW["ESP32 CRC-16 UART"]
+  end
+
+  CAM --> YOLO & BEV
+  LID --> RIV & AMCL & FRN
+  IMU --> AMCL & GRIP
+  YOLO & BEV --> SEM
+  AMCL --> QP --> LQR & MAP
+  RIV --> FRN --> LQR & MAP
+  ASTAR --> LQR
+  GRIP --> QP & LQR & MAP
+  SEM --> LQR & MAP
+  LQR & MAP --> F1 & AD & DK & ROS & HW
+```
+
+---
+
+## 🌍 Desteklenen Platformlar &amp; Yarışmalar
+
+| Platform / Profil | Protokol / Arayüz | Öne Çıkan Özellikler |
+| :--- | :--- | :--- |
+| **F1TENTH Gym** | Yerel Python (`--slam-racing`) | 2 fazlı SLAM + TUM QP + MAP v2 / DARE LQR + 2 rakipli eğrisel Frenet H2H |
+| **AutoDRIVE 2026-IROS** | WebSocket / Socket.IO (`:4567`) | Doğrudan Unity köprüsü, negatif gazla aktif frenleme, 0.30 sn LiDAR watchdog |
+| **DonkeyCar Unity** | TCP (`:9091`) | Otomatik yeniden bağlanma, `SO_KEEPALIVE`, BEV şerit + Disparity Extender |
+| **ROS 2 Evrensel Düğüm** | `autodrive` / `f1tenth` | `--race-phase`, `--use-sim-time`, `BEST_EFFORT` QoS, 0.30 sn deadman watchdog |
+| **Three.js 3B Web Sim** | HTTP/1.1 (`:8080/web/`) | 30 Hz ikili JPEG ONNX, 3B hız ısı haritası, Ghost-Car JSONL, AI rakipler |
+| **`bfmc_smart_city`** | `competition_env.py` | İki şeritli şehir, dinamik A* detour, DUR/ışık/yaya/park canlı hakem |
+| **`roboracer_f1tenth`** | `competition_env.py` | Yüksek hızlı zamana karşı ve H2H AI rakipler, tanh/sürtünme elipsi fiziği |
+| **`carolo_cup`** | `competition_env.py` | Beyaz şerit disiplini, engel geçişi, yaya geçidi ve DUR tabelası denetimi |
+| **Fiziksel 1:10 RC** | ESP32 Seri (`16-bayt CRC-16`) | `sysid` JSONL kalibrasyon aracı, donanıma hazır güvenli duruş paketi |
+
+---
+
+## 🚀 Hızlı Başlangıç
+
+### Windows 11 + RTX / CUDA 12 (Önerilen)
+
+```powershell
+# 1. Python 3.10 sanal ortamını oluşturun
+py -3.10 -m venv .venv
+
+# 2. Windows GPU bağımlılıklarını kurun (pip CUDA 12 DLL'leriyle onnxruntime-gpu)
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements-windows.txt
+
+# 3. Ortamı, CUDA sağlayıcısını ve ONNX modellerini doğrulayın
+.\run_windows.ps1 doctor
+```
+
+> **Tek tıkla GUI:** **`START_LAUNCHER.bat`** dosyasına çift tıklayarak (veya `.\run_windows.ps1 launcher`) tüm simülatörleri, ROS 2 düğümünü, telemetri kaydını ve doğrulama araçlarını Dark Motorsport arayüzünden yönetebilirsiniz.
+
+### Linux / Genel Kurulum
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python orchestrator.py doctor
+```
+
+### Öne Çıkan Komutlar
+
+```bash
+python main.py --profile bfmc_smart_city --realism realistic --pure-onnx
+python f1tenth_gym_runner.py --map Spielberg --rivals 2 --slam-racing --race-profile championship
+python run_web.py                                    # http://localhost:8080/web/
+python orchestrator.py reference-cert --save-json benchmarks/reference_certification.json
+python orchestrator.py full-verify --quick
+```
+
+---
+
+## 📚 Teknik Referans
+
+<details>
+<summary><b>Kanonik ONNX Modeller ve 14 Tespit Sınıfı</b></summary>
+
+| Dosya | Görev | Girdi | Sınıf |
+| :--- | :--- | :---: | :---: |
+| `models/best_detector.onnx` | 1. kademe ana dedektör | `768×768` | 14 |
+| `models/best_sign_cls.onnx` | 2. kademe tabela/ışık doğrulayıcı | `128×128` | 10 |
+
+- **1. Kademe sınıflar:** `0: rc_car`, `1: box_obstacle`, `2: traffic_cone`, `3: pedestrian`, `4: sign_stop`, `5: sign_crosswalk`, `6: sign_parking`, `7: sign_priority`, `8: sign_highway_entry`, `9: sign_highway_exit`, `10: sign_no_entry`, `11: traffic_light`, `12: road_line_marking`, `13: zebra_crossing`
+- **2. Kademe ışık durumları:** `light_red` (14), `light_yellow` (15), `light_green` (16)
+- Tüm modüller bu dosyaları merkezi `config.yaml` (`RC_SIM_CONFIG`) üzerinden okur.
+- Hızlandırma: asenkron çıkarım iş parçacığı, `ORT_ENABLE_ALL`, kalıcı GPU `OrtValue` + `IOBinding` + CUDA Graph ve isteğe bağlı FP16 TensorRT motor önbelleği (`RC_SIM_ENABLE_TRT=1`) + otomatik CUDA/CPU geri dönüşü.
+
+</details>
+
+<details>
+<summary><b>Orkestratör, Windows CLI ve Değerlendirme Komutları</b></summary>
+
+```powershell
+# PowerShell başlatıcıları (CMD eşdeğeri: run_windows.bat)
+.\run_windows.ps1 launcher
+.\run_windows.ps1 install-sims --all
+.\run_windows.ps1 autodrive-live
+.\run_windows.ps1 donkey-live --scene roboracingleague_1
+.\run_windows.ps1 f1tenth-live --map Spielberg --rivals 1 --slam-racing
+.\run_windows.ps1 ros2 --mode autodrive --race-phase qualification --self-test
+.\run_windows.ps1 web
+.\run_windows.ps1 competition --quick --use-onnx
+.\run_windows.ps1 unseen-tracks --quick
+.\run_windows.ps1 sim-to-real --json
+.\run_windows.ps1 benchmark --frames 100
+.\run_windows.ps1 test
+.\run_windows.ps1 full-verify --quick
+```
+
+```bash
+# Merkezi CLI (orchestrator.py)
+python orchestrator.py doctor
+python orchestrator.py test
+python orchestrator.py eval --quick --baseline benchmarks/baseline.json
+python orchestrator.py robustness --quick --html eval_outputs/robustness.html
+python orchestrator.py f1tenth-bench --quick
+python orchestrator.py championship-bench --save-json benchmarks/championship_results.json
+python orchestrator.py reference-cert --save-json benchmarks/reference_certification.json
+python orchestrator.py sysid logs/run.jsonl
+python orchestrator.py competition --use-onnx --realism realistic
+python orchestrator.py visual-eval --quick
+python orchestrator.py unseen-tracks --quick
+python orchestrator.py sim-to-real --json
+python orchestrator.py full-verify --quick
+
+# Telemetri ve Replay
+python main.py --profile carolo_cup --realism realistic --record-telemetry logs/carolo.jsonl
+python main.py --replay-telemetry logs/carolo.jsonl
+python telemetry_recorder.py logs/carolo.jsonl --html-out eval_outputs/telemetry_report.html
+
+# Fiziksel ESP32 UART (Linux: /dev/ttyUSB0, Windows: COM3)
+python main.py --serial-port /dev/ttyUSB0
+```
+
+</details>
+
+<details>
+<summary><b>Docker ve NVIDIA GPU Container Kurulumu</b></summary>
+
+```bash
+docker compose up autodrive_agent
+docker compose up f1tenth_agent
+DONKEY_SIM_HOST=127.0.0.1 docker compose up donkeycar_agent
+
+# AutoDRIVE RoboRacer 2026-IROS Unity WebSocket 4567
+python autodrive_direct_bridge.py --mode server --launch-sim --show-hud
+docker compose -f docker-compose.autodrive.yml up
+
+# GPU container
+docker run --rm -it --gpus all --net=host --ipc=host \
+  tr_autonomous/universal_racing_stack:latest
+```
+
+İmaj `models/`, `config.yaml`, `control_modules/`, `hardware/`, `perception_modules/`, köprüler ve `assets/` dosyalarını içerir; `~/.bashrc` dosyasını değiştirmeden `autodrive_devkit.sh` ile başlar.
+
+</details>
+
+<details>
+<summary><b>Dayanıklılık, Sim-to-Real ve Fizik Ayrıntıları</b></summary>
+
+- **Gerçekçi 1:10 Fizik (`RealismConfig`):** Smooth `tanh` yanal lastik doygunluğu, eşleşik boylamsal/yanal sürtünme elipsi, zaman-enterpolasyonlu ESC/servo gecikmesi, hızlanma/fren pitch (squat/dive), IMU/enkoder/ToF sensörleri, 3-daireli `rc_car` kapsül `LiDAR2D` taraması ve duvar sonrası yeniden projeksiyon.
+- **BEV Şerit Takipçisi (`perception_modules/bev_lane_tracker.py`):** Satır-bazlı 1B yatay top-hat filtresi ve yatay şerit bastırma ile çapraz gölge, parlama ve zebra çizgilerine karşı dayanıklıdır (`bev_white_line`: **110.0 / Grade A** hakem puanı).
+- **Sim-to-Real Katmanı (`sim_to_real_harness.py`):** `SensorLatencyBuffer`, LiDAR gürültü/dropout enjeksiyonu, servo ölü-bölge/lag/slew limitleri ve `DynamicSlipEstimator` (understeer + simetrik oversteer telafisi).
+- **Domain Randomization Matrisi (`scripts/robustness_matrix.py`):** 4 ışık önayarı (`daylight_hall`, `glare`, `dim_indoor`, `fog`) × `tire_grip_mu ∈ {0.55, 0.75, 0.90}` × `fusion`/`core` ile koyu tema HTML ısı haritası.
+- **ESP32 Seri Köprü (`hardware/esp32_serial.py`):** CRC-16/CCITT-FALSE doğrulamalı 16 baytlık ikili UART çerçeveleme ve otomatik güvenli duruş paketleri.
+
+</details>
+
+<details>
+<summary><b>Dosya Yapısı</b></summary>
+
+```text
+rc_autonomous_sim/
+├── docs/media/                       # Kapak görseli, social preview, demo GIF'leri ve grafikler
+├── models/
+│   ├── best_detector.onnx            # Kanonik 14 sınıflı 1. kademe YOLO11 dedektör
+│   └── best_sign_cls.onnx            # Kanonik 10 sınıflı 2. kademe sınıflandırıcı
+├── control_modules/
+│   ├── lqr_mpc.py                    # Tahsisatsız skaler DARE LQR kontrolcüsü
+│   ├── map_controller.py             # ForzaETH MAP v2 + Lastik LuT + aktif yaw sönümleme
+│   ├── frenet_overtake.py            # Önbellekli eğrisel 7-yay Frenet sollama planlayıcısı
+│   ├── adaptive_friction.py          # Çift modlu saf-sensör OnlineFrictionEstimator
+│   └── city_router.py                # CityRoadGraph & dinamik A* detour planlayıcı (BFMC/Carolo-Cup)
+├── perception_modules/
+│   └── bev_lane_tracker.py           # IPM HLS/Sobel/Top-Hat BEV şerit takipçisi
+├── hardware/
+│   └── esp32_serial.py               # 16 baytlık CRC-16/CCITT-FALSE ESP32 UART köprüsü
+├── benchmarks/
+│   ├── baseline.json                 # orchestrator eval regresyon referans tabanı
+│   ├── championship_results.json     # 4 pist + 2 rakipli saf-sensör şampiyona sonuçları
+│   └── reference_certification.json  # 7 eksenli (20 yarış + CPU + SysID) sertifikasyon raporu
+├── scripts/
+│   ├── reference_certification.py    # 7 eksenli dünya referansı sertifikasyon aracı
+│   ├── championship_benchmark.py     # 4 pist + 2 rakipli şampiyona kıyaslama aracı
+│   ├── multi_map_f1tenth_bench.py    # Çoklu harita MAP vs LQR vs Pure-Pursuit & Frenet kıyaslaması
+│   ├── sysid_calibrate.py            # JSONL telemetriden otomatik araç fizik SysID kalibrasyonu
+│   ├── robustness_matrix.py          # Işık × lastik tutuşu dayanıklılık matrisi & HTML ısı haritası
+│   ├── unseen_track_benchmark.py     # Görülmemiş Fourier pistlerde saf LiDAR stres testi
+│   ├── install_official_sims.py      # DonkeySimWin, AutoDRIVE & F1TENTH Gym kurulumu
+│   └── setup_autodrive.py            # AutoDRIVE Docker/Unity kurulum doğrulayıcı
+├── slam_mapper.py                    # OccupancyGridMapper, Numba Augmented-MCL, TUM QP raceline
+├── core_racing_brain.py              # Ortak asenkron algılama, takip, semantik FSM & kontrol çekirdeği
+├── fusion_and_controller.py          # Cascade YOLO11, füzyon, FTG, semantik FSM & UART kontrolcü
+├── perception_tracker.py             # AsyncInferenceWorker, TRT FP16 önbelleği, LidarRivalTracker
+├── f1tenth_gym_runner.py             # Resmi F1TENTH Gym 2 fazlı SLAM & şampiyona koşucusu
+├── autodrive_direct_bridge.py        # AutoDRIVE 2026-IROS WebSocket/Socket.IO 4567 köprüsü
+├── donkey_online_client.py           # DonkeyCar TCP 9091 otomatik yeniden bağlanan istemci
+├── ros2_online_race_node.py          # Evrensel AutoDRIVE / F1TENTH ROS 2 düğümü
+├── competition_env.py                # BFMC / RoboRacer / Carolo-Cup profilleri & hakem motoru
+├── track_and_physics.py              # Pist, Ackermann fiziği, kapsül LiDAR & AIRivalDriver
+├── camera_3d_renderer.py             # Vektörize 640×640 87° HFOV 3B kamera motoru
+├── sim_to_real_harness.py            # Gecikme tamponu, sensör arızaları & DynamicSlipEstimator
+├── telemetry_recorder.py             # JSONL kayıt, replay & HTML anomali raporlayıcı
+├── sim_hud.py                        # Ortak OpenCV HUD (YOLO + BEV + LiDAR radar)
+├── launcher_gui.py                   # Dark Motorsport Tkinter başlatıcı arayüzü
+├── orchestrator.py                   # Merkezi CLI orkestratörü
+├── run_web.py / web/                 # Three.js 3B WebGL simülatörü & Ghost-Car sunucusu
+├── visual_eval_suite.py              # 6 ortamlı 1920×1080 görsel tanı paketi
+├── headless_eval.py                  # Headless tur süresi ve çarpışma değerlendirici
+├── tests/                            # Kapsamlı pytest test paketi
+├── config.yaml / config.py           # Tekil yapılandırma ve yol çözümleyici
+├── pyproject.toml                    # Paket meta verisi, Ruff & pytest-xdist ayarları
+└── Dockerfile / docker-compose*.yml  # GPU container tanımları
+```
+
+</details>
+
+---
+
+<div align="center">
+  <sub>Saf-sensör 1:10 otonom yarış için geliştirildi · <a href="CHANGELOG.md">Sürüm Geçmişi</a> · <a href="README.md">English Documentation</a></sub>
+</div>
