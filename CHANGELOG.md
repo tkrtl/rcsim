@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [7.0.0] - 2026-12-26
+
+### Added
+- **World-Reference Pure-Sensor Racing Stack (`12.5 m/s`, `oracle_rival=false`)**:
+  - Added Numba `@njit(cache=True)` Augmented-MCL AMCL kernels (`_amcl_score_particles_numba`, `_amcl_estimate_pose_numba`) with NumPy fallback and self-kidnapping guard (`slam_mapper.py`).
+  - Added zero-allocation scalar 2×2 DARE `RacelineLQRController` (`control_modules/lqr_mpc.py`) and active yaw/heading-damped `ForzaETHMAPController` v2 (`control_modules/map_controller.py`).
+  - Added cached curved-raceline 7-arc `FrenetOvertakePlanner` (`control_modules/frenet_overtake.py`), dual-mode pure-sensor `OnlineFrictionEstimator` (`control_modules/adaptive_friction.py`), and dynamic A* detour planner (`control_modules/city_router.py`).
+  - Added automated JSONL vehicle SysID calibration (`scripts/sysid_calibrate.py`) and 7-axis 20-race certification harness (`scripts/reference_certification.py`, `benchmarks/reference_certification.json`), wired into `orchestrator.py` (`reference-cert`, `sysid`).
+- **Refreshed 4-Track Championship Benchmarks (`benchmarks/championship_results.json`)**:
+  - Certified `12.5 m/s` pure-sensor Lap 2 times with **0 collisions**: Spielberg `35.99 s` (`-9.06 s` vs Gym ref), Monza `43.94 s` (`-11.74 s`), Austin `51.11 s` (`-7.91 s`), Budapest `45.28 s` (`-8.54 s`), plus 2-rival H2H (`Spielberg 45.72 s`, `Monza 48.86 s`), hidden `μ=0.65` low-grip (`69.38 s`), and Sim-to-Real fault stress (`43.41 s`).
+  - CPU real-time budget (250 warm iterations): MAP v2 `0.097 ms`, DARE LQR `0.107 ms`, Numba AMCL `0.444 ms`, 2-rival Curved Frenet `0.531 ms` (`p50`).
+- **Bilingual Visual GitHub Showcase & Licensing**:
+  - Redesigned `README.md` (English) and added `README.tr.md` (Turkish) with 100% real project-rendered assets in `docs/media/` (non-AI hero banner & social preview, live Three.js Web 3D / DonkeyCar / AutoDRIVE demo GIFs, Launcher GUI & BFMC HUD screenshots, benchmark charts, and Spielberg/Monza TUM QP raceline heatmap).
+  - Added official GNU General Public License v3.0 (`LICENSE`).
+
+### Fixed
+- **Security & Static Analysis Hardening**:
+  - Restricted `GITHUB_TOKEN` permissions to `contents: read` at workflow and job levels in `.github/workflows/ci.yml` (CodeQL CWE-275).
+  - Fixed duplicate `"map"` dictionary key overwrite in `scripts/multi_map_f1tenth_bench.py` (`"map_controller": map_sum`) and updated `orchestrator.py` summary formatting.
+  - Removed unused `s_pred`/`u_pred`/`hermite_pred` dead code in `control_modules/frenet_overtake.py`.
+  - Replaced silent `except Exception: pass` blocks in `fusion_and_controller.py`, `core_racing_brain.py`, and `ros2_online_race_node.py` with rate-limited/single-shot warning logs preserving fallback behavior.
+  - Added `None` / `UnboundLocalError` runtime safety guards across `fusion_and_controller.py` (`t_steer`, `current_speed`), `run_web.py` (`raw`), and `core_racing_brain.py` (`l_arr`, `l_angles`, `angles`, `ref_angle`).
+- **Linux / CPU-Only CI Compatibility**:
+  - Added missing `scipy>=1.11.0` dependency to `requirements.txt` and `pyproject.toml`.
+  - Fixed CPU-only `ONNXCascadeRunner.preprocess_stage1` parity (`max_diff` `0.5 -> 0.0`) by matching ORT default thread pool and dividing by `np.float32(255.0)`.
+  - Added `proc.kill()` fallback after `os.killpg` in POSIX `terminate_process_tree` (`launcher_gui.py`).
+  - Fixed optional `numba` `None` fallbacks in `slam_mapper.py`, armed AutoDRIVE WebSocket LiDAR watchdog only after the first telemetry frame (`autodrive_direct_bridge.py`), hardened headless Chrome flags/timeout in `tests/test_competition_compliance.py`, and updated `tests/test_slam_mapper.py`, `tests/test_launcher_gui.py`, `tests/test_renderer_and_trt_perf.py`, `tests/test_reference_stack.py`, and `tests/test_tum_qp_raceline.py` for clean cross-platform CI runs.
+
 ## [6.0.0] - 2026-11-23
 
 ### Added

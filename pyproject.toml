@@ -4,14 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rc-autonomous-sim"
-version = "6.0.0"
+version = "7.0.0"
 description = "1:10 Autonomous RC Simulator, Sensor Fusion, BEV Lane Tracker, and Competition Evaluation Suite"
 readme = "README.md"
+license = { text = "GPL-3.0-only" }
+authors = [{ name = "Taha Kiratli" }]
 requires-python = ">=3.10"
 dependencies = [
     "opencv-python>=4.8.0",
     "pygame-ce>=2.5.0",
     "numpy>=1.26.0,<2.3.0",
+    "scipy>=1.11.0",
     "pyserial>=3.5",
     "onnxruntime>=1.16.0",
     "PyYAML>=6.0",

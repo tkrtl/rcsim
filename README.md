@@ -16,6 +16,7 @@
   <img src="https://img.shields.io/badge/F1TENTH-12.5%20m%2Fs%20Certified-00d8ff?style=for-the-badge" alt="12.5 m/s Certified">
   <img src="https://img.shields.io/badge/20%2F20%20Races-0%20Collisions-10b981?style=for-the-badge" alt="0 Collisions">
   <img src="https://img.shields.io/badge/Pure--Sensor-Zero%20Oracle-a371f7?style=for-the-badge" alt="Pure-Sensor">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue?style=for-the-badge" alt="License: GPL v3"></a>
 </p>
 
 <p>
@@ -388,6 +389,16 @@ rc_autonomous_sim/
 ```
 
 </details>
+
+---
+
+## ⚖️ License &amp; Attribution
+
+Copyright © 2026 **Taha Kıratlı**. Licensed under the **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**.
+
+- **Attribution required:** Any copy, fork, or presentation must retain copyright and license notices and credit the original author.
+- **Copyleft (no closed-source copying):** Modified or derivative versions distributed or deployed as part of another project must also be released under **GPL-3.0** with full source code.
+- **Alternative licensing:** For closed-source, proprietary competition, or commercial use, contact the author for written permission.
 
 ---
 

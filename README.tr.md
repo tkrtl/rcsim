@@ -16,6 +16,7 @@
   <img src="https://img.shields.io/badge/F1TENTH-12.5%20m%2Fs%20Sertifikal%C4%B1-00d8ff?style=for-the-badge" alt="12.5 m/s Sertifikalı">
   <img src="https://img.shields.io/badge/20%2F20%20Yar%C4%B1%C5%9F-0%20%C3%87arp%C4%B1%C5%9Fma-10b981?style=for-the-badge" alt="0 Çarpışma">
   <img src="https://img.shields.io/badge/Saf--Sens%C3%B6r-S%C4%B1f%C4%B1r%20Oracle-a371f7?style=for-the-badge" alt="Saf-Sensör">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/Lisans-GPLv3-blue?style=for-the-badge" alt="Lisans: GPL v3"></a>
 </p>
 
 <p>
@@ -388,6 +389,16 @@ rc_autonomous_sim/
 ```
 
 </details>
+
+---
+
+## ⚖️ Lisans &amp; Atıf
+
+Telif Hakkı © 2026 **Taha Kıratlı**. **[GNU Genel Kamu Lisansı v3.0 (GPL-3.0)](LICENSE)** ile lisanslanmıştır.
+
+- **Atıf zorunludur:** Her türlü kopyalama, fork veya sunumda telif/lisans bildirimi ve yazar adı korunmalıdır.
+- **Kapalı kaynak kopyalamaya karşı koruma (Copyleft):** Türev veya değiştirilmiş sürümler dağıtıldığında ya da başka bir projeye dahil edildiğinde aynı **GPL-3.0** lisansıyla açık kaynak paylaşılmak zorundadır.
+- **Alternatif lisans / özel izin:** Kapalı kaynak, özel yarışma veya ticari kullanım için yazarın yazılı izni gereklidir.
 
 ---
 
