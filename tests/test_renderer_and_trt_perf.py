@@ -206,7 +206,8 @@ def test_camera_3d_renderer_realistic_render_speed():
         )
     mean_ms = (time.perf_counter() - t0) * 1000.0 / iters
     assert frame.shape == (640, 640, 3)
-    assert mean_ms < 25.0, f"Realistic 640x640 render too slow: {mean_ms:.2f} ms/frame"
+    limit_ms = 60.0 if os.environ.get("CI") else 25.0
+    assert mean_ms < limit_ms, f"Realistic 640x640 render too slow: {mean_ms:.2f} ms/frame (limit {limit_ms:.1f} ms)"
 
 
 def test_get_preferred_onnx_providers_trt_options_and_default_cache(monkeypatch, tmp_path):

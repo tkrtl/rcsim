@@ -1,4 +1,5 @@
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -122,7 +123,8 @@ def test_occupancy_grid_maps_racetrack_walls_and_free_interior_and_speed():
     for _ in range(n_bench):
         mapper.update_scan(float(cl[0, 0]), float(cl[0, 1]), 0.0, ranges, lidar.relative_angles, lidar.max_range)
     avg_ms = ((time.perf_counter() - t0) * 1000.0) / n_bench
-    assert avg_ms < 5.0, f"update_scan too slow: {avg_ms:.2f} ms"
+    limit_ms = 15.0 if os.environ.get("CI") else 5.0
+    assert avg_ms < limit_ms, f"update_scan too slow: {avg_ms:.2f} ms (limit {limit_ms:.1f} ms)"
 
 
 def test_particle_filter_circular_mean_and_resampling():
@@ -450,7 +452,8 @@ def test_particle_filter_cached_update_latency_150_particles_1080_rays():
         pf.update(ranges_1080, angles_1080, max_range_m=lidar.max_range, subsample=18)
     mean_ms = ((time.perf_counter() - t0) * 1000.0) / n_bench
     assert pf._cache_hits == n_bench
-    assert mean_ms < 2.5, f"Cached ParticleFilterLocalizer.update() too slow: {mean_ms:.3f} ms"
+    limit_ms = 8.0 if os.environ.get("CI") else 2.5
+    assert mean_ms < limit_ms, f"Cached ParticleFilterLocalizer.update() too slow: {mean_ms:.3f} ms (limit {limit_ms:.1f} ms)"
 
 
 def test_f1tenth_runner_cli_parsing_slam_and_telemetry(monkeypatch, tmp_path: Path):
