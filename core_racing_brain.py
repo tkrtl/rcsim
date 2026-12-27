@@ -490,7 +490,8 @@ class YOLO11nFastDetector:
             return cid, conf, TARGET_CLASSES.get(cid, f"cls_{cid}")
         bw = max(1, int(x2) - int(x1))
         bh = max(1, int(y2) - int(y1))
-        if (bh / float(bw)) <= 1.6:
+        min_aspect = 1.15 if int(y1) <= 6 else 1.6
+        if (bh / float(bw)) <= min_aspect:
             return cid, conf, TARGET_CLASSES.get(cid, f"cls_{cid}")
         if cid == 4 and conf >= 0.88:
             return cid, conf, TARGET_CLASSES.get(cid, "sign_stop")
@@ -1172,6 +1173,22 @@ class CoreRacingBrain:
             elif cname == "pedestrian" or cid == 3:
                 if not getattr(det, "lidar_confirmed", True):
                     continue
+                is_light_pole_dup = any(
+                    ldet.cls_id in (11, 14, 15, 16)
+                    and (
+                        (
+                            abs(det.theta_center - ldet.theta_center) < math.radians(12.0)
+                            and abs(det.est_dist_m - ldet.est_dist_m) < 0.70
+                        )
+                        or (
+                            min(det.x2, ldet.x2) > max(det.x1, ldet.x1)
+                            and min(det.y2, ldet.y2) > max(det.y1, ldet.y1)
+                        )
+                    )
+                    for ldet in detections
+                )
+                if is_light_pole_dup:
+                    continue
                 theta = det.theta_center
                 lat_offset = dist * math.sin(theta)
                 long_dist = dist * math.cos(theta)
@@ -1517,10 +1534,13 @@ class CoreRacingBrain:
         n_fov = len(fov_ranges)
 
         base_half_width = 0.5 * self.car_width_m + self.safety_margin_m
-        effective_half_width = max(
-            base_half_width,
-            min(0.34, base_half_width + 0.06 + 0.012 * max(0.0, float(current_speed_mps))),
-        ) * dynamic_margin_scale
+        effective_half_width = min(
+            0.38,
+            max(
+                base_half_width,
+                min(0.34, base_half_width + 0.06 + 0.012 * max(0.0, float(current_speed_mps))),
+            ) * dynamic_margin_scale,
+        )
 
         raw_fov = fov_ranges.copy()
         self._apply_disparity_extender(raw_fov, fov_ranges, angle_inc, effective_half_width, self.disparity_thresh_m)
@@ -3240,7 +3260,9 @@ class CoreRacingBrain:
                 score = length * (0.6 + 0.4 * mean_depth)
                 if use_ref and angles is not None and ref_angle is not None:
                     mid_ang = 0.5 * (float(angles[cur_start]) + float(angles[end_idx]))
-                    score *= math.exp(-0.55 * abs(mid_ang - float(ref_angle)))
+                    score *= math.exp(-1.15 * abs(mid_ang - float(ref_angle)))
+                    if abs(mid_ang) > math.radians(55.0):
+                        score *= math.exp(-1.8 * (abs(mid_ang) - math.radians(55.0)))
                 if score > best_score:
                     best_score = score
                     best_start = cur_start
@@ -3254,7 +3276,9 @@ class CoreRacingBrain:
             score = length * (0.6 + 0.4 * mean_depth)
             if use_ref and angles is not None and ref_angle is not None:
                 mid_ang = 0.5 * (float(angles[cur_start]) + float(angles[end_idx]))
-                score *= math.exp(-0.55 * abs(mid_ang - float(ref_angle)))
+                score *= math.exp(-1.15 * abs(mid_ang - float(ref_angle)))
+                if abs(mid_ang) > math.radians(55.0):
+                    score *= math.exp(-1.8 * (abs(mid_ang) - math.radians(55.0)))
             if score > best_score:
                 best_score = score
                 best_start = cur_start

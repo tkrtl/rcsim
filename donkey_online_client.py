@@ -141,7 +141,7 @@ class EmbeddedDonkeySimServer:
             conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             conn.settimeout(1.0)
             try:
-                conn.sendall((json.dumps({"msg_type": "protocol_version", "version": "2"}) + "\n").encode("utf-8"))
+                conn.sendall((json.dumps({"msg_type": "protocol_version", "version": "2", "sim_type": "embedded"}) + "\n").encode("utf-8"))
             except Exception:
                 return
 
@@ -673,6 +673,8 @@ class DonkeyOnlineRaceClient:
         msg_type = pkt.get("msg_type", "")
 
         if msg_type == "protocol_version":
+            if str(pkt.get("sim_type", "")).strip().lower() == "embedded":
+                self.is_external_unity = False
             if (not self._is_manual_scene_mode()) and (not self.in_scene) and (not self.scene_loaded) and (not self.scene_requested):
                 self.scene_requested = True
                 self.scene_loaded = True

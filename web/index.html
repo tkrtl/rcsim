@@ -35,18 +35,19 @@
         <!-- ========================================================================= -->
         <!-- 1. ÜST NAVİGASYON VE KONTROL ÇUBUĞU                                       -->
         <!-- ========================================================================= -->
-        <header class="h-14 bg-slate-900/90 border-b border-slate-800 px-4 py-2 flex items-center justify-between shrink-0 shadow-lg z-20">
+        <header class="min-h-[3.25rem] h-auto bg-slate-900/90 border-b border-slate-800 px-3 py-1.5 gap-2 flex items-center justify-between shrink-0 shadow-lg z-20">
             <!-- Sol: Başlık ve Model Durumu -->
-            <div class="flex items-center gap-3">
+            <div class="flex items-center gap-2 shrink-0">
                 <div class="relative flex items-center justify-center">
                     <div class="w-3 h-3 rounded-full bg-emerald-400"></div>
                     <div class="w-3 h-3 rounded-full bg-emerald-400 animate-ping absolute"></div>
                 </div>
                 <div>
-                    <h1 class="text-sm font-bold tracking-wider text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-cyan-400 to-blue-500">
-                        1:10 OTONOM RC ARAC 3B THREE.JS TEST PLATFORMU
+                    <h1 class="text-xs 2xl:text-sm font-bold tracking-wider whitespace-nowrap text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-cyan-400 to-blue-500">
+                        <span class="2xl:hidden">1:10 RC 3B SIM</span>
+                        <span class="hidden 2xl:inline">1:10 OTONOM RC ARAC 3B THREE.JS TEST PLATFORMU</span>
                     </h1>
-                    <div class="flex items-center gap-2 text-[11px] text-slate-400">
+                    <div class="hidden 2xl:flex items-center gap-2 text-[11px] text-slate-400">
                         <span id="ai-model-tag" class="text-cyan-400 font-semibold">YOLO11n AI (best_detector.onnx)</span>
                         <span>•</span>
                         <span>RealSense D435i (87° HFOV)</span>
@@ -57,27 +58,35 @@
             </div>
 
             <!-- Orta: Ekran Düzeni & Kamera Seçici -->
-            <div class="flex items-center gap-2 bg-slate-950/80 p-1 rounded-lg border border-slate-800 text-xs">
-                <span class="text-slate-400 font-bold px-2">DÜZEN:</span>
-                <button id="btn-layout-split" class="px-2.5 py-1 rounded font-bold bg-blue-600 text-white transition hover:bg-blue-500 shadow">
-                    Çift Ekran Kokpit (Sol 640 + Sağ 3B)
+            <div class="flex items-center gap-1 bg-slate-950/80 p-1 rounded-lg border border-slate-800 text-[11px] 2xl:text-xs whitespace-nowrap shrink-0">
+                <span class="hidden 2xl:inline text-slate-400 font-bold px-2">DÜZEN:</span>
+                <button id="btn-layout-split" class="px-2 py-1 rounded font-bold bg-blue-600 text-white transition hover:bg-blue-500 shadow">
+                    <span class="2xl:hidden">Kokpit</span>
+                    <span class="hidden 2xl:inline">Çift Ekran Kokpit (Sol 640 + Sağ 3B)</span>
                 </button>
-                <button id="btn-layout-full" class="px-2.5 py-1 rounded font-bold bg-slate-800 text-slate-300 transition hover:bg-slate-700">
-                    Tam Ekran 3B
+                <button id="btn-layout-full" class="px-2 py-1 rounded font-bold bg-slate-800 text-slate-300 transition hover:bg-slate-700">
+                    <span class="2xl:hidden">Tam 3B</span>
+                    <span class="hidden 2xl:inline">Tam Ekran 3B</span>
                 </button>
                 <span class="text-slate-600">|</span>
-                <span class="text-slate-400 font-bold px-1">KAMERA [C]:</span>
-                <button id="btn-cam-chase" class="px-2 py-1 rounded font-bold bg-blue-600 text-white transition">Takip (3. Şahıs)</button>
-                <button id="btn-cam-orbit" class="px-2 py-1 rounded font-bold bg-slate-800 text-slate-300 transition hover:bg-slate-700">Kuşbakışı (Serbest)</button>
+                <span class="hidden 2xl:inline text-slate-400 font-bold px-1">KAMERA [C]:</span>
+                <button id="btn-cam-chase" class="px-2 py-1 rounded font-bold bg-blue-600 text-white transition">
+                    <span class="2xl:hidden">Takip</span>
+                    <span class="hidden 2xl:inline">Takip (3. Şahıs)</span>
+                </button>
+                <button id="btn-cam-orbit" class="px-2 py-1 rounded font-bold bg-slate-800 text-slate-300 transition hover:bg-slate-700">
+                    <span class="2xl:hidden">Kuşbakışı</span>
+                    <span class="hidden 2xl:inline">Kuşbakışı (Serbest)</span>
+                </button>
                 <button id="btn-cam-bumper" class="px-2 py-1 rounded font-bold bg-slate-800 text-slate-300 transition hover:bg-slate-700">Tampon</button>
             </div>
 
             <!-- Sağ: Yarışma Profili, Hava, Veri Kaydı, Mühendislik Ayarları ve ESP32 Bağlantısı -->
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-1.5 whitespace-nowrap shrink-0">
                 <!-- Tek Tıkla Yarışma Pisti Profili Seçici -->
-                <div class="flex items-center gap-1.5 bg-slate-950/90 px-2 py-1 rounded-lg border border-cyan-500/35 text-xs">
+                <div class="flex items-center gap-1 bg-slate-950/90 px-1.5 py-1 rounded-lg border border-cyan-500/35 text-[11px] 2xl:text-xs">
                     <span class="text-cyan-400 font-bold text-[10px]">PİST:</span>
-                    <select id="sel-track-profile" class="bg-transparent text-slate-100 font-bold text-xs focus:outline-none cursor-pointer" title="Tek Tıkla Yarışma Pisti Profili">
+                    <select id="sel-track-profile" class="bg-transparent text-slate-100 font-bold text-[11px] 2xl:text-xs focus:outline-none cursor-pointer" title="Tek Tıkla Yarışma Pisti Profili">
                         <option value="default" class="bg-slate-900">Default</option>
                         <option value="bfmc_smart_city" class="bg-slate-900">BFMC Smart City</option>
                         <option value="carolo_cup" class="bg-slate-900">Carolo-Cup White-Line</option>
@@ -85,25 +94,26 @@
                     </select>
                 </div>
                 <!-- Gece / Sis / Gündüz Hızlı Geçiş -->
-                <button id="btn-weather-mode" class="px-2.5 py-1.5 text-xs rounded-lg font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition" title="Işık ve Hava Koşulu [N]">
+                <button id="btn-weather-mode" class="px-2 py-1.5 text-[11px] 2xl:text-xs rounded-lg font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition" title="Işık ve Hava Koşulu [N]">
                     ☀️ GÜNDÜZ
                 </button>
                 <!-- Otomatik YOLO Veri Seti Kaydedici [K] -->
-                <button id="btn-dataset-rec" class="px-2.5 py-1.5 text-xs rounded-lg font-bold bg-slate-800 hover:bg-slate-700 text-rose-400 border border-rose-500/30 transition flex items-center gap-1" title="Otomatik YOLO Veri Seti Kaydı [K]">
+                <button id="btn-dataset-rec" class="px-2 py-1.5 text-[11px] 2xl:text-xs rounded-lg font-bold bg-slate-800 hover:bg-slate-700 text-rose-400 border border-rose-500/30 transition flex items-center gap-1" title="Otomatik YOLO Veri Seti Kaydı [K]">
                     <span id="dot-rec" class="w-2 h-2 rounded-full bg-rose-500"></span>
-                    <span id="txt-dataset-rec">VERİ KAYDI [K]: 0</span>
+                    <span id="txt-dataset-rec">KAYIT [K]: 0</span>
                 </button>
                 <!-- Mühendislik & PID Ayar Çekmecesi [T] -->
-                <button id="btn-toggle-lab" class="px-2.5 py-1.5 text-xs rounded-lg font-bold bg-indigo-600 hover:bg-indigo-500 text-white transition shadow" title="Canlı Parametre, Görev, Osiloskop ve Pist Editörü [T]">
-                    ⚙️ MÜHENDİSLİK LAB [T]
+                <button id="btn-toggle-lab" class="px-2 py-1.5 text-[11px] 2xl:text-xs rounded-lg font-bold bg-indigo-600 hover:bg-indigo-500 text-white transition shadow" title="Canlı Parametre, Görev, Osiloskop ve Pist Editörü [T]">
+                    <span class="2xl:hidden">⚙️ LAB [T]</span>
+                    <span class="hidden 2xl:inline">⚙️ MÜHENDİSLİK LAB [T]</span>
                 </button>
-                <button id="btn-drive-mode" class="px-3 py-1.5 text-xs rounded-lg font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition flex items-center gap-1.5 shadow">
+                <button id="btn-drive-mode" class="px-2.5 py-1.5 text-[11px] 2xl:text-xs rounded-lg font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition flex items-center gap-1.5 shadow">
                     <span class="w-2 h-2 rounded-full bg-white animate-pulse"></span>
-                    <span id="txt-drive-mode">OTONOM (AI + FTG)</span>
+                    <span id="txt-drive-mode">OTONOM</span>
                 </button>
-                <button id="btn-connect-esp32" class="px-3 py-1.5 text-xs rounded-lg font-bold bg-amber-600 hover:bg-amber-500 text-white transition flex items-center gap-1.5 shadow">
+                <button id="btn-connect-esp32" class="px-2 py-1.5 text-[11px] 2xl:text-xs rounded-lg font-bold bg-amber-600 hover:bg-amber-500 text-white transition flex items-center gap-1 shadow">
                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                    <span id="txt-esp32-btn">ESP32 BAĞLA (USB)</span>
+                    <span id="txt-esp32-btn">ESP32</span>
                 </button>
             </div>
         </header>
@@ -114,7 +124,7 @@
         <main id="main-viewport" class="flex-1 flex overflow-hidden relative">
 
             <!-- SOL PANEL: 640x640 KAMERA PERSPEKTİFİ + CANLI YOLO11n ÇIKARIMI -->
-            <div id="left-panel" class="w-[580px] xl:w-[640px] shrink-0 bg-black flex flex-col border-r border-slate-800 relative z-10 transition-all duration-300">
+            <div id="left-panel" class="w-[470px] xl:w-[500px] 2xl:w-[640px] shrink-0 bg-black flex flex-col border-r border-slate-800 relative z-10 transition-all duration-300">
                 <!-- Sol Panel Başlık -->
                 <div class="h-8 bg-slate-900 px-3 flex items-center justify-between text-xs font-bold border-b border-slate-800">
                     <span class="text-slate-300 flex items-center gap-1.5">
@@ -147,34 +157,34 @@
                 <canvas id="three-canvas" class="w-full h-full block"></canvas>
 
                 <!-- Sağ Üst: Engel ve Trafik Görev Levhası Yerleştirme Araç Kutusu -->
-                <div class="absolute top-3 left-3 glass-panel p-2.5 rounded-xl shadow-2xl flex flex-col gap-1.5 border border-slate-700/60 z-10">
-                    <div class="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-1 flex justify-between">
-                        <span>Engel & Görev Levhası Ekle</span>
-                        <span id="active-mission-badge" class="text-emerald-400">GÖREV: YARIŞ</span>
+                <div class="absolute top-3 left-3 glass-panel p-2 rounded-xl shadow-2xl flex flex-col gap-1 border border-slate-700/60 z-10 max-w-[calc(100%-275px)]">
+                    <div class="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-1 flex justify-between gap-2">
+                        <span class="truncate">Engel & Görev Levhası Ekle</span>
+                        <span id="active-mission-badge" class="text-emerald-400 whitespace-nowrap">GÖREV: YARIŞ</span>
                     </div>
-                    <div class="grid grid-cols-7 gap-1">
-                        <button data-tool="0" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-500/30">1: RC Araç</button>
-                        <button data-tool="1" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-blue-600 text-white border border-blue-400 shadow">2: Kutu</button>
-                        <button data-tool="2" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-orange-400 border border-orange-500/30">3: Koni</button>
-                        <button data-tool="3" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-green-400 border border-green-500/30">4: Yaya</button>
-                        <button data-tool="4" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-red-400 border border-red-500/30">5: DUR</button>
-                        <button data-tool="5" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-blue-300 border border-blue-500/30">6: Yaya Gçd</button>
-                        <button data-tool="6" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-400 border border-sky-500/30">7: PARK</button>
-                        <button data-tool="7" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-yellow-400 border border-yellow-500/30">8: Öncelik</button>
-                        <button data-tool="8" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/30">9: Oto.Giriş</button>
-                        <button data-tool="9" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-teal-400 border border-teal-500/30">0: Oto.Çıkış</button>
-                        <button data-tool="10" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-rose-400 border border-rose-500/30">Q: Girilmez</button>
-                        <button data-tool="11" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-purple-400 border border-purple-500/30">E: Işık (K)</button>
-                        <button data-tool="14" class="tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-lime-400 border border-lime-500/30">Y: Işık (Y)</button>
+                    <div class="grid grid-cols-5 2xl:grid-cols-7 gap-1">
+                        <button data-tool="0" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-500/30 whitespace-nowrap">1: RC Araç</button>
+                        <button data-tool="1" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-blue-600 text-white border border-blue-400 shadow whitespace-nowrap">2: Kutu</button>
+                        <button data-tool="2" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-orange-400 border border-orange-500/30 whitespace-nowrap">3: Koni</button>
+                        <button data-tool="3" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-green-400 border border-green-500/30 whitespace-nowrap">4: Yaya</button>
+                        <button data-tool="4" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-red-400 border border-red-500/30 whitespace-nowrap">5: DUR</button>
+                        <button data-tool="5" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-blue-300 border border-blue-500/30 whitespace-nowrap">6: Yaya Gçd</button>
+                        <button data-tool="6" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-400 border border-sky-500/30 whitespace-nowrap">7: PARK</button>
+                        <button data-tool="7" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-yellow-400 border border-yellow-500/30 whitespace-nowrap">8: Öncelik</button>
+                        <button data-tool="8" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/30 whitespace-nowrap">9: Oto.Giriş</button>
+                        <button data-tool="9" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-teal-400 border border-teal-500/30 whitespace-nowrap">0: Oto.Çıkış</button>
+                        <button data-tool="10" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-rose-400 border border-rose-500/30 whitespace-nowrap">Q: Girilmez</button>
+                        <button data-tool="11" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-purple-400 border border-purple-500/30 whitespace-nowrap">E: Işık (K)</button>
+                        <button data-tool="14" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-lime-400 border border-lime-500/30 whitespace-nowrap">Y: Işık (Y)</button>
                     </div>
-                    <div class="text-[10px] text-slate-400 px-1 mt-0.5 flex justify-between gap-3">
-                        <span>Sol Tık: Ekle | Sağ Tık: Sil | [P]: Park</span>
-                        <span id="lap-timer-hud" class="text-cyan-300 font-mono">Tur: 0.00s | En İyi: --</span>
+                    <div class="text-[10px] text-slate-400 px-1 mt-0.5 flex justify-between gap-2">
+                        <span class="truncate">Sol Tık: Ekle | Sağ Tık: Sil | [P]: Park</span>
+                        <span id="lap-timer-hud" class="text-cyan-300 font-mono whitespace-nowrap">Tur: 0.00s | En İyi: --</span>
                     </div>
                 </div>
 
                 <!-- Sol Alt: Avrupa Yarışma Modu Seçici & Canlı Kural Hakemi HUD -->
-                <div id="referee-hud" class="absolute bottom-3 left-3 glass-panel p-2.5 rounded-xl shadow-2xl border border-cyan-500/35 z-10 w-[395px] max-w-[calc(100%-1.5rem)] space-y-2">
+                <div id="referee-hud" class="absolute bottom-3 left-3 glass-panel p-2.5 rounded-xl shadow-2xl border border-cyan-500/35 z-10 w-[360px] max-w-[calc(100%-1.5rem)] space-y-2">
                     <div class="flex items-center justify-between gap-2">
                         <div class="flex items-center gap-1.5">
                             <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
@@ -222,7 +232,7 @@
                 </div>
 
                 <!-- Sağ Alt: Canlı Hayalet Araç (Ghost-Car) Delta Karşılaştırma Rozeti -->
-                <div id="ghost-delta-hud" class="hidden absolute bottom-3 right-3 glass-panel px-3 py-2 rounded-xl shadow-2xl border border-cyan-500/45 z-10 text-xs font-mono space-y-1">
+                <div id="ghost-delta-hud" class="hidden absolute bottom-[11.5rem] right-3 2xl:bottom-3 glass-panel px-3 py-2 rounded-xl shadow-2xl border border-cyan-500/45 z-10 text-xs font-mono space-y-1">
                     <div class="flex items-center justify-between gap-3 border-b border-slate-800 pb-1">
                         <span class="text-[10px] font-bold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
                             <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
@@ -1512,7 +1522,7 @@ function stepSemanticDetectionsState(detections, dtc) {
                 continue;
             }
 
-            if (!isStoppedForSign && parkingPhase === 0 && stopCooldown <= 0 && distM < 1.8 && Math.abs(thetaDeg) < 32.0) {
+            if (!isStoppedForSign && parkingPhase === 0 && stopCooldown <= 0 && distM < 2.35 && Math.abs(thetaDeg) < 42.0) {
                 if (sub === 'park' || clsId === 6 || clsName === 'sign_parking') {
                     parkingPhase = 1;
                     parkingTimer = 1.1;
@@ -1525,7 +1535,7 @@ function stepSemanticDetectionsState(detections, dtc) {
                     (clsId === 3 || clsId === 4 ||
                      sub === 'stop' ||
                      clsName === 'pedestrian' || clsName === 'sign_stop') &&
-                    distM < 1.65
+                    distM < 2.25
                 ) {
                     isStoppedForSign = true;
                     stopTimer = 3.0;
@@ -4301,20 +4311,20 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             }
 
             const postMesh = new THREE.Mesh(
-                new THREE.CylinderGeometry(0.016, 0.016, 0.82, 16),
+                new THREE.CylinderGeometry(0.016, 0.016, 0.42, 16),
                 new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.92, roughness: 0.22 })
             );
-            postMesh.position.y = 0.425;
+            postMesh.position.y = 0.22;
             postMesh.castShadow = true;
             grp.add(postMesh);
 
             const capMesh = new THREE.Mesh(new THREE.SphereGeometry(0.018, 12, 12), boltMat);
-            capMesh.position.y = 0.84;
+            capMesh.position.y = 0.44;
             grp.add(capMesh);
 
             const bracketMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.8, roughness: 0.4 });
-            const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.24, 0.025), bracketMat);
-            bracket.position.set(0, 0.72, -0.012);
+            const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.18, 0.025), bracketMat);
+            bracket.position.set(0, 0.36, -0.012);
             grp.add(bracket);
 
             let chosenTex = stopSignTex;
@@ -4375,16 +4385,16 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             }
 
             const backPlate = new THREE.Mesh(
-                new THREE.CylinderGeometry(0.24, 0.24, 0.014, subType === "park" ? 4 : 16),
+                new THREE.CylinderGeometry(0.18, 0.18, 0.014, subType === "park" ? 4 : 16),
                 new THREE.MeshStandardMaterial({ color: badgeCol, metalness: 0.5, roughness: 0.35 })
             );
             backPlate.rotation.x = Math.PI / 2;
-            backPlate.position.set(0, 0.72, 0);
+            backPlate.position.set(0, 0.36, 0);
             backPlate.castShadow = true;
             grp.add(backPlate);
 
             const signFace = new THREE.Mesh(
-                new THREE.PlaneGeometry(0.48, 0.48),
+                new THREE.PlaneGeometry(0.36, 0.36),
                 new THREE.MeshStandardMaterial({
                     map: chosenTex,
                     transparent: true,
@@ -4393,11 +4403,11 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                     metalness: 0.1
                 })
             );
-            signFace.position.set(0, 0.72, 0.009);
+            signFace.position.set(0, 0.36, 0.009);
             grp.add(signFace);
 
             let badge = createFloatingBadge(badgeText, badgeCol, badgeIcon);
-            badge.position.y = 1.15;
+            badge.position.y = 0.72;
             grp.add(badge);
 
             return grp;
@@ -4507,6 +4517,21 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
 
             } else if ((obs.cls >= 4 && obs.cls <= 11) || obs.cls >= 14) {
                 grp.add(createTrafficSign3D(obs.signSubType || TARGET_CLASSES[obs.cls] || "stop"));
+                if (typeof CENTERLINE !== 'undefined' && Array.isArray(CENTERLINE) && CENTERLINE.length > 1) {
+                    let bestI = 0;
+                    let bestD = 1e9;
+                    for (let i = 0; i < CENTERLINE.length; i++) {
+                        const d = Math.hypot(CENTERLINE[i][0] - obs.x, CENTERLINE[i][1] - obs.y);
+                        if (d < bestD) { bestD = d; bestI = i; }
+                    }
+                    const p0 = CENTERLINE[bestI];
+                    const p1 = CENTERLINE[(bestI + 1) % CENTERLINE.length];
+                    const segH = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]);
+                    // Sign face points along local +Z; face incoming traffic (-segDir in Three.js)
+                    const inX = -Math.cos(segH);
+                    const inZ = Math.sin(segH);
+                    grp.rotation.y = Math.atan2(inX, inZ);
+                }
             }
 
             grp.position.copy(worldToThree(obs.x, obs.y));

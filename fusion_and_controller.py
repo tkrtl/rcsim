@@ -22,6 +22,7 @@ from perception_modules.bev_lane_tracker import BevWhiteLineTracker
 from perception_tracker import (
     TemporalDetectionTracker,
     _inspect_traffic_light_hsv_details,
+    inspect_pole_traffic_light_candidate,
     letterbox_bgr,
     preload_nvidia_cuda_libs,
     resolve_stage2_classification,
@@ -744,6 +745,12 @@ class YOLOInferenceEngine:
         # Saf ONNX / GT'siz mod: her Stage-1 tespitinde 2. kademeyi bir kez çalıştır
         if not gt_boxes:
             for x1, y1, x2, y2, det_conf, det_cls in stage1_dets:
+                if det_cls in (3, 4):
+                    pole_lamp = inspect_pole_traffic_light_candidate(
+                        frame_bgr, x1, y1, x2, y2, stage1_cls_id=det_cls
+                    )
+                    if pole_lamp and pole_lamp in NAME_TO_CLS_ID:
+                        det_cls = NAME_TO_CLS_ID[pole_lamp]
                 if 4 <= det_cls <= 11 or det_cls in (14, 15, 16):
                     det_cls, det_conf, _ = self._classify_stage2_crop(
                         frame_bgr, x1, y1, x2, y2, det_cls, det_conf
@@ -798,6 +805,26 @@ class YOLOInferenceEngine:
         for det_idx, (x1, y1, x2, y2, det_conf, det_cls) in enumerate(stage1_dets):
             if det_idx in matched_det_indices:
                 continue
+            if det_cls in (3, 4):
+                pole_lamp = inspect_pole_traffic_light_candidate(
+                    frame_bgr, x1, y1, x2, y2, stage1_cls_id=det_cls
+                )
+                if pole_lamp and pole_lamp in NAME_TO_CLS_ID:
+                    det_cls = NAME_TO_CLS_ID[pole_lamp]
+            if det_cls == 3:
+                cx_det = 0.5 * (float(x1) + float(x2))
+                is_light_pole_dup = False
+                for existing in detections:
+                    if existing[5] in (11, 14, 15, 16):
+                        ex1, ey1, ex2, ey2 = existing[0], existing[1], existing[2], existing[3]
+                        iou_l = self._box_iou(x1, y1, x2, y2, ex1, ey1, ex2, ey2)
+                        horiz_aligned = (float(ex1) - 12.0) <= cx_det <= (float(ex2) + 12.0)
+                        vert_overlap = min(float(y2), float(ey2)) > max(float(y1), float(ey1))
+                        if iou_l >= 0.15 or (horiz_aligned and vert_overlap):
+                            is_light_pole_dup = True
+                            break
+                if is_light_pole_dup:
+                    continue
             if 4 <= det_cls <= 11 or det_cls in (14, 15, 16):
                 det_cls, det_conf, _ = self._classify_stage2_crop(
                     frame_bgr, x1, y1, x2, y2, det_cls, det_conf
@@ -1526,7 +1553,12 @@ class SensorFusionAndController:
                 bonus = 2.2
             else:
                 bonus = 1.0
-            return (span ** 0.8) * (depth ** 0.6) * math.exp(-angle_penalty * abs(center_a - ref_angle)) * bonus
+            wide_pen = (
+                math.exp(-2.0 * (abs(center_a) - math.radians(50.0)))
+                if abs(center_a) > math.radians(50.0)
+                else 1.0
+            )
+            return (span ** 0.8) * (depth ** 0.6) * math.exp(-angle_penalty * abs(center_a - ref_angle)) * bonus * wide_pen
 
         best_g = max(gaps, key=score)
         ga = fov_a[best_g]
@@ -2082,7 +2114,17 @@ class SensorFusionAndController:
                     self.crosswalk_slow_timer = max(self.crosswalk_slow_timer, 0.8)
                     self.active_sign_rule = f"YAYA GECISI TEMKINLI ({dist:.2f}m, kenarda d_lat={lat_offset:+.2f}m)"
 
-            elif (cname == "light_red" or cid == 14) and dist < self.semantics.get("red_light_stop_distance_m", 2.2) and abs(theta_deg) < 38.0:
+            if cid in (14, 15, 16) and self._ped_last_rel_xy is not None and not saw_pedestrian_in_corridor:
+                l_rad = math.radians(theta_deg)
+                lx = dist * math.cos(l_rad)
+                ly = dist * math.sin(l_rad)
+                if math.hypot(self._ped_last_rel_xy[0] - lx, self._ped_last_rel_xy[1] - ly) < 0.65:
+                    self._ped_last_rel_xy = None
+                    self._ped_track_ttl = 0.0
+                    self.pedestrian_stop_active = False
+                    self.pedestrian_clear_timer = 0.0
+
+            if (cname == "light_red" or cid == 14) and dist < self.semantics.get("red_light_stop_distance_m", 2.2) and abs(theta_deg) < 38.0:
                 saw_red_light_close = True
                 self.red_light_latched = True
                 is_stopped_now = (current_speed is not None and abs(current_speed) < 0.20)

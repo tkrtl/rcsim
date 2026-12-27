@@ -84,3 +84,75 @@ def test_championship_results_includes_mpcc_and_zero_collisions():
         assert {"pure_pursuit", "lqr", "map", "mpcc"}.issubset(set(ctrls.keys()))
         for name, item in ctrls.items():
             assert item["ok"] is True and item["collisions"] == 0, f"{row['map']}/{name} failed"
+
+
+def test_donkey_protocol_version_embedded_vs_unity_sign():
+    from donkey_online_client import DonkeyOnlineRaceClient
+
+    client = DonkeyOnlineRaceClient(host="127.0.0.1", port=9091, show_hud=False, no_viewer=True)
+    try:
+        client.is_external_unity = True
+        client.handle_packet({"msg_type": "protocol_version", "version": "2", "sim_type": "embedded"})
+        assert client.is_external_unity is False
+        assert client._uses_unity_steering_sign() is False
+
+        client.is_external_unity = True
+        client.handle_packet({"msg_type": "protocol_version", "version": "2"})
+        assert client.is_external_unity is True
+        assert client._uses_unity_steering_sign() is True
+    finally:
+        client.close()
+
+
+def test_traffic_light_pole_pedestrian_suppression_and_stale_clear():
+    from fusion_and_controller import SensorFusionAndController, YOLOInferenceEngine
+
+    yolo = YOLOInferenceEngine.__new__(YOLOInferenceEngine)
+    yolo.is_real_model = True
+    yolo.is_onnx = True
+    yolo.onnx_session = object()
+    yolo.has_stage2_cls = False
+    yolo.model = None
+    yolo.conf_thresh = 0.25
+    yolo.iou_thresh = 0.45
+    yolo.last_infer_ms = 0.0
+    yolo._box_iou = YOLOInferenceEngine._box_iou
+
+    frame = np.full((360, 480, 3), 60, dtype=np.uint8)
+    # Bright green lamp inside pole box
+    cv2.circle(frame, (240, 120), 18, (40, 240, 40), -1)
+
+    # Duplicate stage-1 pedestrian box aligned with GT traffic light must be suppressed
+    def _fake_run_stage1(_fr):
+        return [[210, 100, 270, 260, 0.80, 3]], 1.0
+
+    yolo._run_stage1_yolo = _fake_run_stage1
+    gt_boxes = [(215, 95, 265, 250, 16, 16, 1.5)]
+    dets = yolo.detect(frame, ground_truth_boxes=gt_boxes, pure_onnx=False)
+    assert all(d[5] != 3 for d in dets)
+
+    # Stale _ped_last_rel_xy must be cleared when a traffic light is seen at the same spot
+    ctrl = SensorFusionAndController()
+    ctrl._ped_last_rel_xy = (1.5, 0.1)
+    ctrl._ped_track_ttl = 4.0
+    ctrl.pedestrian_stop_active = True
+    ctrl.pedestrian_clear_timer = 0.35
+    ctrl._update_semantic_sign_state_machine(
+        dt=0.02,
+        fused_objects=[{"cls_id": 16, "cls_name": "light_green", "dist_m": 1.5, "theta_deg": 4.0, "lidar_confirmed": True}],
+        lidar_ranges=np.full(270, 5.0, dtype=np.float32),
+        current_speed=0.0,
+    )
+    assert ctrl._ped_last_rel_xy is None
+    assert ctrl.pedestrian_stop_active is False
+
+    # CoreRacingBrain must rescue a top-clipped (y1=0, aspect=1.25) green traffic light pole
+    from core_racing_brain import YOLO11nFastDetector
+
+    clipped = np.full((240, 320, 3), 25, dtype=np.uint8)
+    cv2.rectangle(clipped, (110, 0), (210, 110), (15, 15, 15), -1)  # dark housing
+    cv2.circle(clipped, (160, 52), 20, (40, 245, 40), -1)  # bright green circular lamp
+    rescued_cid, _rescued_conf, rescued_name = YOLO11nFastDetector._rescue_tall_pole_traffic_light(
+        clipped, 110, 0, 210, 125, 3, 0.72
+    )
+    assert rescued_cid == 16 and rescued_name == "light_green"

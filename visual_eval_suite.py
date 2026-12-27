@@ -647,7 +647,15 @@ def _run_fusion_or_bev_env(
     t_wall0 = time.perf_counter()
     dt = 0.025 if white_line_mode else 0.02
     target_laps = 1 if quick else 2
-    max_seconds = (45.0 if quick else (65.0 if white_line_mode else 60.0))
+    max_seconds = (
+        45.0
+        if quick
+        else (
+            (100.0 if white_line_mode else 90.0)
+            if realism == "realistic"
+            else (65.0 if white_line_mode else 60.0)
+        )
+    )
     max_steps = int(max_seconds / dt) + 1
 
     realism_cfg, rng = _resolve_realism_bundle(cfg, realism)
@@ -827,7 +835,7 @@ def _run_core_camera_or_ros2_env(
     t_wall0 = time.perf_counter()
     dt = 0.02
     target_laps = 1 if quick else 2
-    max_seconds = 45.0 if quick else 60.0
+    max_seconds = 45.0 if quick else (90.0 if realism == "realistic" else 60.0)
     max_steps = int(max_seconds / dt) + 1
 
     realism_cfg, rng = _resolve_realism_bundle(cfg, realism)
@@ -1003,7 +1011,7 @@ def _run_donkey_tcp_env(
 
     t_wall0 = time.perf_counter()
     free_port = _find_free_port()
-    max_packets = 280 if quick else 650
+    max_packets = 280 if quick else 1200
 
     server = EmbeddedDonkeySimServer(host="127.0.0.1", port=free_port, show_gui=False)
     server.start_in_background()
@@ -1011,6 +1019,7 @@ def _run_donkey_tcp_env(
         host="127.0.0.1",
         port=free_port,
         show_hud=False,
+        steering_sign="ackermann",
     )
     client.viewer.enabled = False
 
@@ -1157,7 +1166,7 @@ def _run_autodrive_socketio_env(
 
     t_wall0 = time.perf_counter()
     dt = 0.025
-    max_frames = 220 if quick else 560
+    max_frames = 220 if quick else 960
 
     realism_cfg, rng = _resolve_realism_bundle(cfg, realism)
     track = RaceTrack(cfg=cfg)
