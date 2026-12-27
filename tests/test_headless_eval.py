@@ -66,3 +66,20 @@ def test_orchestrator_eval_suite_quick_ok():
         assert item["ok"] is True, f"{name} failed: {item}"
         assert item["finished"] is True, f"{name} did not finish"
         assert item["collisions"] == 0, f"{name} had collisions: {item}"
+
+
+def test_headless_eval_realistic_core_with_obstacles_clean():
+    report = run_headless_evaluation(
+        max_seconds=45.0,
+        target_laps=1,
+        with_obstacles=True,
+        with_camera=False,
+        brain_type="core",
+        realism="realistic",
+        seed=42,
+    )
+    assert report["finished"] is True
+    assert report["laps_completed"] >= 1
+    assert report["collisions"] == 0
+    assert report["wall_collisions"] == 0
+    assert report["obstacle_collisions"] == 0

@@ -3260,9 +3260,9 @@ class CoreRacingBrain:
                 score = length * (0.6 + 0.4 * mean_depth)
                 if use_ref and angles is not None and ref_angle is not None:
                     mid_ang = 0.5 * (float(angles[cur_start]) + float(angles[end_idx]))
-                    score *= math.exp(-1.15 * abs(mid_ang - float(ref_angle)))
-                    if abs(mid_ang) > math.radians(55.0):
-                        score *= math.exp(-1.8 * (abs(mid_ang) - math.radians(55.0)))
+                    score *= math.exp(-0.55 * abs(mid_ang - float(ref_angle)))
+                    if abs(mid_ang) > math.radians(65.0):
+                        score *= math.exp(-1.8 * (abs(mid_ang) - math.radians(65.0)))
                 if score > best_score:
                     best_score = score
                     best_start = cur_start
@@ -3276,9 +3276,9 @@ class CoreRacingBrain:
             score = length * (0.6 + 0.4 * mean_depth)
             if use_ref and angles is not None and ref_angle is not None:
                 mid_ang = 0.5 * (float(angles[cur_start]) + float(angles[end_idx]))
-                score *= math.exp(-1.15 * abs(mid_ang - float(ref_angle)))
-                if abs(mid_ang) > math.radians(55.0):
-                    score *= math.exp(-1.8 * (abs(mid_ang) - math.radians(55.0)))
+                score *= math.exp(-0.55 * abs(mid_ang - float(ref_angle)))
+                if abs(mid_ang) > math.radians(65.0):
+                    score *= math.exp(-1.8 * (abs(mid_ang) - math.radians(65.0)))
             if score > best_score:
                 best_score = score
                 best_start = cur_start
