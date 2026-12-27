@@ -8,13 +8,6 @@ Cascade YOLO11 (models/best_detector.onnx + models/best_sign_cls.onnx), 3B Persp
 import os
 import sys
 
-# Eğer sistem python3 ile çağrıldıysa (Linux) otomatik olarak GPU destekli ai_env sanal ortamına geç
-if sys.platform != "win32":
-    AI_ENV_DIR = "/home/taha/ai_env"
-    AI_ENV_PYTHON = "/home/taha/ai_env/bin/python"
-    if os.path.exists(AI_ENV_PYTHON) and os.path.abspath(sys.prefix) != os.path.abspath(AI_ENV_DIR):
-        os.execv(AI_ENV_PYTHON, [AI_ENV_PYTHON] + sys.argv)
-
 import math
 import time
 import argparse

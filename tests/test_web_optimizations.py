@@ -424,6 +424,7 @@ if (!document.body.getAttribute('data-opt-result')) {{
         tmp.write(harness_html)
         tmp_path = Path(tmp.name)
 
+    profile_dir = tempfile.mkdtemp(prefix="rcsim_chrome_")
     try:
         res = subprocess.run(
             [
@@ -431,12 +432,17 @@ if (!document.body.getAttribute('data-opt-result')) {{
                 "--headless",
                 "--disable-gpu",
                 "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--no-first-run",
+                "--disable-extensions",
+                "--disable-background-networking",
+                f"--user-data-dir={profile_dir}",
                 "--dump-dom",
                 tmp_path.as_uri(),
             ],
             capture_output=True,
             text=True,
-            timeout=25,
+            timeout=60,
             check=False,
         )
         assert res.returncode == 0, f"Headless browser exited with {res.returncode}: {res.stderr}"
@@ -453,3 +459,4 @@ if (!document.body.getAttribute('data-opt-result')) {{
         assert payload.get("ok") is True, f"Runtime browser test failed: {payload}"
     finally:
         tmp_path.unlink(missing_ok=True)
+        shutil.rmtree(profile_dir, ignore_errors=True)

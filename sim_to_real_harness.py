@@ -170,7 +170,7 @@ class DynamicSlipEstimator:
         abs_meas = abs(meas_yaw)
         same_or_zero = (abs_exp < 1e-3) or (meas_yaw * expected_yaw >= 0.0)
 
-        if abs_exp >= 1e-3 and abs(speed) > 0.1 and abs_meas <= abs_exp:
+        if abs_exp >= 1e-3 and abs(speed) > 0.1 and same_or_zero and abs_meas <= abs_exp:
             turn_sign = 1.0 if expected_yaw >= 0.0 else -1.0
             deficit = max(0.0, abs_exp - meas_yaw * turn_sign)
             slip_residual_ratio = min(1.5, deficit / max(abs_exp, 0.25))
@@ -180,8 +180,8 @@ class DynamicSlipEstimator:
                     max(1.0, 1.0 + self.understeer_gradient * (speed * speed) * slip_residual_ratio),
                 )
                 understeer_detected = gain > 1.0
-        elif speed > 1.5 and same_or_zero and abs_meas > abs_exp + 1e-3:
-            excess = abs_meas - abs_exp
+        elif speed > 1.5 and (not same_or_zero or abs_meas > abs_exp + 1e-3):
+            excess = abs(meas_yaw - expected_yaw) if not same_or_zero else (abs_meas - abs_exp)
             oversteer_ratio = min(1.5, excess / max(abs_exp, 0.25))
             gain = max(self.min_gain, min(1.0, 1.0 - self.oversteer_damping * oversteer_ratio))
             countersteer_raw = -self.countersteer_gain * (meas_yaw - expected_yaw) / max(1.0, speed)

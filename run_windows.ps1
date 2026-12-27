@@ -37,8 +37,14 @@ function Show-Usage {
     Write-Host "   full-verify   -> Uctan uca dogrulama (doctor -> test -> eval -> benchmark)"
     Write-Host "   visual-eval   -> 6 ortamli 1920x1080 gorsel teshis raporu"
     Write-Host "   unseen-tracks -> Prosedurel Fourier pistlerinde saf LiDAR stres testi"
-    Write-Host "   sim-to-real   -> Sensor gecikmesi, gurultu, servo ve slip stres testi"
-    Write-Host "   help          -> Bu kullanim menusunu goster"
+    Write-Host "   sim-to-real        -> Sensor gecikmesi, gurultu, servo ve slip stres testi"
+    Write-Host "   robustness         -> Domain Randomization dayaniklilik matrisi"
+    Write-Host "   f1tenth-bench      -> Cok haritali F1TENTH benchmark"
+    Write-Host "   championship-bench -> 4-pist sampiyonluk benchmark paketi"
+    Write-Host "   reference-cert     -> 7-eksen referans yigin sertifikasyonu"
+    Write-Host "   sysid              -> Telemetri JSONL uzerinden SysID kalibrasyonu"
+    Write-Host "   launch             -> Orchestrator uzerinden coklu sim baslatici"
+    Write-Host "   help               -> Bu kullanim menusunu goster"
     Write-Host ""
     Write-Host " Ornekler / Examples:"
     Write-Host "   .\run_windows.ps1 install-sims --all"
@@ -110,7 +116,7 @@ switch ($cmdLower) {
         & $VenvPython (Join-Path $ProjectRoot "run_sim_suite.py") @ExtraArgs
         exit $LASTEXITCODE
     }
-    { $_ -in @("doctor", "test", "eval", "competition", "full-verify", "visual-eval", "unseen-tracks", "sim-to-real") } {
+    { $_ -in @("doctor", "test", "eval", "competition", "full-verify", "visual-eval", "unseen-tracks", "sim-to-real", "robustness", "f1tenth-bench", "championship-bench", "reference-cert", "sysid", "launch") } {
         & $VenvPython (Join-Path $ProjectRoot "orchestrator.py") $cmdLower @ExtraArgs
         exit $LASTEXITCODE
     }

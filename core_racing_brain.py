@@ -943,7 +943,7 @@ class CoreRacingBrain:
         self.parking_cooldown_until = 0.0
         self.detection_tracker.reset()
         self.bev_tracker.reset()
-        self.slip_estimator.last_estimate = None
+        self.slip_estimator.reset()
 
     def _infer_frame(self, frame_bgr: np.ndarray) -> List[VisualDetection]:
         """Asenkron iş parçacığının çağırdığı saf çıkarım fonksiyonu."""
@@ -1433,13 +1433,14 @@ class CoreRacingBrain:
             self._recovery_elapsed_sec += dt
             front_c_mask = (angles >= -math.radians(15.0)) & (angles <= math.radians(15.0))
             front_clr = float(np.percentile(proc_ranges[front_c_mask], 20)) if np.any(front_c_mask) else 0.0
-            if (self._recovery_elapsed_sec >= 0.25 and front_clr > 1.35) or self.recovery_remaining_sec <= 0.0:
+            cleared_exit = self._recovery_elapsed_sec >= 0.25 and front_clr > 1.35
+            timed_out = self.recovery_remaining_sec <= 0.0
+            if cleared_exit or timed_out:
                 self.recovery_remaining_sec = 0.0
                 self._recovery_elapsed_sec = 0.0
                 self._recovery_yaw_accum = 0.0
                 self.recovery_cooldown_until = now + 1.6
-                if self._recovery_elapsed_sec == 0.0 and front_clr > 1.35:
-                    return None
+                return None
             if self._recovery_yaw_accum >= math.radians(28.0):
                 rev_steer = 0.0
             else:
@@ -1936,6 +1937,7 @@ class CoreRacingBrain:
                     speed_f,
                     float(yaw_rate_rad_s),
                     max_steer_rad=self.max_steer_rad,
+                    dt=dt_safe,
                 )
                 target_slip_delta = comp_steer - base_steer
 
@@ -2792,8 +2794,9 @@ class CoreRacingBrain:
                 detections = tracked if tracked else [d for d in raw_detections if d.conf >= 0.45]
             else:
                 if self.detection_tracker.enabled:
-                    self._apply_temporal_tracking([], frame_bgr)
-                detections = []
+                    detections = self._apply_temporal_tracking([], frame_bgr)
+                else:
+                    detections = []
             self._last_tracked_detections = [replace(d) for d in detections]
             self._last_fresh_tracked_detections = [replace(d) for d in detections]
         elif self._last_tracked_detections:

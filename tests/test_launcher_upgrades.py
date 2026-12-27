@@ -354,7 +354,7 @@ def test_windows_wrappers_new_commands_and_bat_verbatim_forwarding(tmp_path):
     ps1_dispatch = re.search(r"\$_\s+-in\s+@\(([^)]+)\)", ps1_text)
     bat_dispatch = re.search(r"for %%C in \(([^)]+)\) do", bat_text)
     assert ps1_dispatch is not None and bat_dispatch is not None
-    expected_8 = {
+    expected_cmds = {
         "doctor",
         "test",
         "eval",
@@ -363,9 +363,15 @@ def test_windows_wrappers_new_commands_and_bat_verbatim_forwarding(tmp_path):
         "visual-eval",
         "unseen-tracks",
         "sim-to-real",
+        "robustness",
+        "f1tenth-bench",
+        "championship-bench",
+        "reference-cert",
+        "sysid",
+        "launch",
     }
-    assert set(re.findall(r'"([^"]+)"', ps1_dispatch.group(1))) == expected_8
-    assert set(bat_dispatch.group(1).split()) == expected_8
+    assert set(re.findall(r'"([^"]+)"', ps1_dispatch.group(1))) == expected_cmds
+    assert set(bat_dispatch.group(1).split()) == expected_cmds
 
     if sys.platform != "win32":
         return

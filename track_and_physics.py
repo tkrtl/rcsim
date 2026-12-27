@@ -481,11 +481,15 @@ class AckermannVehicle:
         else:
             steer_diff = self.target_steer - self.steer
 
+        if not math.isfinite(float(steer_diff)):
+            steer_diff = 0.0
         max_delta_steer = self.max_steer_rate * dt
         if abs(steer_diff) > max_delta_steer:
             self.steer += math.copysign(max_delta_steer, steer_diff)
         elif steer_diff != 0.0:
             self.steer += steer_diff
+        if not math.isfinite(float(self.steer)):
+            self.steer = 0.0
         self.steer = max(-self.max_steer, min(self.max_steer, self.steer))
 
         # 2. Hızlanma / Frenleme / Geri Vites Dinamiği
@@ -1157,6 +1161,33 @@ class RaceTrack:
             heading_alignment = 1.0
 
         return (float(s_m), lat_err_m, heading_alignment, idx)
+
+    def get_curvature_ahead(self, cl_idx: int, lookahead_m: float = 3.5) -> dict:
+        """Return peak/mean curvature and safe corner speed over `lookahead_m` ahead of `cl_idx`."""
+        n = len(self.curvatures)
+        if n == 0:
+            return {"max_curvature": 0.0, "mean_curvature": 0.0, "safe_corner_speed": 10.0}
+        idx0 = int(cl_idx) % n
+        s0 = float(self.cum_lengths[idx0])
+        window_m = max(0.5, float(lookahead_m))
+        curv_slice = [abs(float(self.curvatures[idx0]))]
+        for k in range(1, n):
+            idx_k = (idx0 + k) % n
+            s_k = float(self.cum_lengths[idx_k])
+            ds = (s_k - s0) if s_k >= s0 else (self.total_track_length - s0 + s_k)
+            curv_slice.append(abs(float(self.curvatures[idx_k])))
+            if ds >= window_m:
+                break
+        max_curv = float(max(curv_slice))
+        mean_curv = float(sum(curv_slice) / len(curv_slice))
+        realism_cfg = (self.cfg.get("realism") or {}) if isinstance(getattr(self, "cfg", None), dict) else {}
+        tire_mu = max(0.05, float(realism_cfg.get("tire_grip_mu", 0.85)))
+        safe_corner_speed = math.sqrt((tire_mu * 9.81) / max(0.04, max_curv))
+        return {
+            "max_curvature": max_curv,
+            "mean_curvature": mean_curv,
+            "safe_corner_speed": safe_corner_speed,
+        }
 
     def get_closest_centerline_info(self, x, y, lookahead_m=2.5, car_heading=None):
         """

@@ -1379,7 +1379,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--json", action="store_true", help="Sonucu JSON yazdır")
     args = parser.parse_args(argv)
 
-    eff_controller = args.controller if args.controller is not None else "lqr"
+    eff_controller = (
+        args.controller
+        if args.controller is not None
+        else ("map" if args.race_profile == "championship" else "lqr")
+    )
     eff_max_speed = float(args.max_speed) if args.max_speed is not None else (11.5 if args.race_profile == "championship" else 6.5)
 
     rep = run_f1tenth_race(

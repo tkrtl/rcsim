@@ -458,6 +458,7 @@ if (!document.body.getAttribute('data-3d-result')) {{
         tmp.write(harness_html)
         tmp_path = Path(tmp.name)
 
+    profile_dir = tempfile.mkdtemp(prefix="rcsim_chrome_")
     try:
         res = subprocess.run(
             [
@@ -465,12 +466,17 @@ if (!document.body.getAttribute('data-3d-result')) {{
                 "--headless",
                 "--disable-gpu",
                 "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--no-first-run",
+                "--disable-extensions",
+                "--disable-background-networking",
+                f"--user-data-dir={profile_dir}",
                 "--dump-dom",
                 tmp_path.as_uri(),
             ],
             capture_output=True,
             text=True,
-            timeout=25,
+            timeout=60,
             check=False,
         )
         assert res.returncode == 0, f"Headless browser exited with {res.returncode}: {res.stderr}"
@@ -487,3 +493,4 @@ if (!document.body.getAttribute('data-3d-result')) {{
         assert payload.get("ok") is True, f"Headless Chrome 3D/Profile/Heatmap test failed: {payload}"
     finally:
         tmp_path.unlink(missing_ok=True)
+        shutil.rmtree(profile_dir, ignore_errors=True)

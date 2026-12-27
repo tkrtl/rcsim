@@ -1029,10 +1029,14 @@ class DonkeyOnlineRaceClient:
 
                 batch = self._extract_packets_from_buffer(recv_buf)
                 if not batch:
+                    if (now - last_telemetry_ts) > 0.5 and self.in_scene:
+                        self.send_json(self.build_control_packet(0.0, 0.0, 1.0))
                     continue
 
                 if any(p.get("msg_type") == "telemetry" for p in batch):
                     last_telemetry_ts = now
+                elif (now - last_telemetry_ts) > 0.5 and self.in_scene:
+                    self.send_json(self.build_control_packet(0.0, 0.0, 1.0))
 
                 last_tel_idx = max(
                     (i for i, p in enumerate(batch) if p.get("msg_type") == "telemetry"),
@@ -1078,6 +1082,11 @@ class DonkeyOnlineRaceClient:
             self.embedded_server.stop()
             self.embedded_server = None
         if self.sock:
+            if self.in_scene:
+                try:
+                    self.send_json(self.build_control_packet(0.0, 0.0, 1.0))
+                except Exception:
+                    pass
             try:
                 self.sock.close()
             except Exception:

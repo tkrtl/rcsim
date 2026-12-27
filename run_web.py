@@ -1,22 +1,12 @@
 #!/usr/bin/env python3
 """
-1:10 Otonom RC Araç Three.js 3B Test Ortamı + NVIDIA RTX GPU YOLO11n Sunucusu
+1:10 Otonom RC Araç Three.js 3B Test Ortamı + NVIDIA CUDA GPU YOLO11n Sunucusu
 Tarayıcınızda (Chrome / Edge / Firefox) 3B WebGL simülatörünü başlatır ve
-640x640 kamera karelerini NVIDIA GeForce RTX 4060 (CUDAExecutionProvider) üzerinde koşturur.
+640x640 kamera karelerini NVIDIA CUDA GPU (CUDAExecutionProvider / CPU fallback) üzerinde koşturur.
 """
 
 import os
 import sys
-
-# Linux üzerinde sistem python3 ile çağrıldıysa GPU destekli ai_env sanal ortamına geç
-AI_ENV_DIR = "/home/taha/ai_env"
-AI_ENV_PYTHON = "/home/taha/ai_env/bin/python"
-if (
-    sys.platform != "win32"
-    and os.path.exists(AI_ENV_PYTHON)
-    and os.path.abspath(sys.prefix) != os.path.abspath(AI_ENV_DIR)
-):
-    os.execv(AI_ENV_PYTHON, [AI_ENV_PYTHON] + sys.argv)
 
 import argparse
 import base64
@@ -314,6 +304,13 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=DIRECTORY, **kwargs)
 
+    def setup(self):
+        super().setup()
+        try:
+            self.request.settimeout(30.0)
+        except OSError:
+            pass
+
     def handle(self):
         try:
             super().handle()
@@ -370,8 +367,10 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         try:
             length = int(raw_len.strip())
         except (TypeError, ValueError):
+            self.close_connection = True
             return None, 400, "Invalid Content-Length"
         if length < 0:
+            self.close_connection = True
             return None, 400, "Negative Content-Length"
         if length > MAX_BODY_BYTES:
             self.close_connection = True
@@ -383,10 +382,32 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         while remaining > 0:
             chunk = self.rfile.read(remaining)
             if not chunk:
+                self.close_connection = True
                 return None, 400, "Incomplete request body"
             chunks.append(chunk)
             remaining -= len(chunk)
         return b"".join(chunks), None, None
+
+    def do_HEAD(self):
+        try:
+            req_path = urllib.parse.urlsplit(self.path).path
+            if req_path.startswith("/api/"):
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if req_path in ("/", ""):
+                self.send_response(302)
+                self.send_header("Location", "/web/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if not _is_safe_allowed_static_path(self.path):
+                self.send_error(403, "Forbidden")
+                return
+            super().do_HEAD()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
 
     def do_GET(self):
         try:
@@ -417,18 +438,20 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             if req_path == "/api/dataset_stats":
                 ensure_dataset_structure()
                 count = _get_dataset_count()
-                self._send_json({"ok": True, "count": count, "path": DATASET_DIR})
+                self._send_json({"ok": True, "count": count, "path": "dataset"})
                 return
 
             if req_path == "/api/download_dataset":
                 ensure_dataset_structure()
                 with tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024) as spool:
-                    with zipfile.ZipFile(spool, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-                        for root, _, files in os.walk(DATASET_DIR):
-                            for file in files:
-                                full_p = os.path.join(root, file)
-                                rel_p = os.path.relpath(full_p, DIRECTORY)
-                                zf.write(full_p, rel_p)
+                    with DATASET_COUNT_LOCK:
+                        with zipfile.ZipFile(spool, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                            for root, _, files in os.walk(DATASET_DIR):
+                                for file in files:
+                                    full_p = os.path.join(root, file)
+                                    rel_p = os.path.relpath(full_p, DIRECTORY)
+                                    if os.path.isfile(full_p):
+                                        zf.write(full_p, rel_p)
                     spool.seek(0, os.SEEK_END)
                     total_size = spool.tell()
                     spool.seek(0)
@@ -465,6 +488,9 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             req_path = parsed_url.path
 
             if req_path == "/api/gpu_yolo_infer":
+                if not self._is_local_csrf_valid():
+                    self._send_json({"ok": False, "error": "Forbidden cross-origin request"}, status=403)
+                    return
                 raw, err_status, err_msg = self._read_request_body()
                 if err_status is not None or raw is None:
                     self._send_json(
@@ -661,8 +687,11 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     for sub in [("images", "train"), ("labels", "train")]:
                         d = os.path.join(DATASET_DIR, *sub)
                         for f in os.listdir(d):
-                            os.remove(os.path.join(d, f))
-                _reset_dataset_count()
+                            fp = os.path.join(d, f)
+                            if os.path.isfile(fp):
+                                os.remove(fp)
+                    global DATASET_COUNT
+                    DATASET_COUNT = 0
                 self._send_json({"ok": True, "count": 0})
                 return
 

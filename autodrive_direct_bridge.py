@@ -688,8 +688,10 @@ class AutoDriveUnityBridgeServer:
     @classmethod
     def _read_ws_message(cls, conn: socket.socket, send_lock: threading.Lock) -> Optional[Tuple[int, bytes]]:
         """RFC 6455 çerçevesini okur; parçalanmış mesajları birleştirir ve Ping/Close kontrol çerçevelerini yönetir."""
+        max_msg_bytes = 8 * 1024 * 1024
         frag_opcode: Optional[int] = None
         frag_chunks: List[bytes] = []
+        frag_total = 0
 
         while True:
             hdr = cls._recv_exact(conn, 2)
@@ -711,6 +713,9 @@ class AutoDriveUnityBridgeServer:
                 if ext is None:
                     return None
                 length = struct.unpack("!Q", ext)[0]
+
+            if length > max_msg_bytes:
+                return None
 
             mask_key = cls._recv_exact(conn, 4) if masked else None
             if masked and mask_key is None:
@@ -744,7 +749,11 @@ class AutoDriveUnityBridgeServer:
             if opcode != 0x0:
                 frag_opcode = opcode
                 frag_chunks = [payload]
+                frag_total = len(payload)
             else:
+                frag_total += len(payload)
+                if frag_total > max_msg_bytes:
+                    return None
                 frag_chunks.append(payload)
 
             if fin:
@@ -1181,6 +1190,18 @@ class AutoDriveUnityBridgeServer:
     def stop(self) -> None:
         self.running = False
         self._stop_event.set()
+        with self._state_lock:
+            clients = list(self._active_clients)
+            last_speed = float(self.last_telemetry["speed_mps"]) if isinstance(self.last_telemetry, dict) else 0.0
+        if clients:
+            safe_ctrl = make_safe_stop_control("SERVER SHUTDOWN")
+            cmd = build_unity_bridge_command(safe_ctrl, current_speed_mps=last_speed, reset=False)
+            out_pkt = ("42" + json.dumps(["Bridge", cmd], separators=(",", ":"))).encode("utf-8")
+            for c_sock, c_lock in clients:
+                try:
+                    self._send_ws_frame(c_sock, c_lock, 0x1, out_pkt)
+                except OSError:
+                    pass
         if self._server_sock is not None:
             try:
                 self._server_sock.close()
@@ -1486,13 +1507,16 @@ class AutoDriveDirectBridge:
         self.running = True
         return self
 
-    def run(self, max_frames: Optional[int] = None):
+    def run(self, max_frames: Optional[int] = None, timeout_sec: Optional[float] = None):
         if self.sio is None:
             self.connect()
+        deadline = (time.monotonic() + float(timeout_sec)) if timeout_sec is not None else None
         try:
             while self.running:
                 self._process_latest()
                 if max_frames is not None and self.total_frames >= int(max_frames):
+                    break
+                if deadline is not None and time.monotonic() >= deadline:
                     break
                 time.sleep(0.005)
         except KeyboardInterrupt:
@@ -1502,6 +1526,16 @@ class AutoDriveDirectBridge:
 
     def stop(self):
         self.running = False
+        if self.sio is not None:
+            if getattr(self.sio, "connected", False):
+                try:
+                    self._send_commands(build_command_payload(make_safe_stop_control("BRIDGE SHUTDOWN")))
+                except Exception:
+                    pass
+            try:
+                self.sio.disconnect()
+            except Exception:
+                pass
         _close_bridge_telemetry(self)
         if getattr(self, "brain", None) is not None:
             try:
@@ -1509,11 +1543,6 @@ class AutoDriveDirectBridge:
             except Exception:
                 pass
         self.hud.close()
-        if self.sio is not None and getattr(self.sio, "connected", False):
-            try:
-                self.sio.disconnect()
-            except Exception:
-                pass
 
 
 def build_arg_parser(cfg: Optional[Dict[str, Any]] = None) -> argparse.ArgumentParser:

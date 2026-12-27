@@ -90,7 +90,7 @@ if /I "%CMD%"=="sim-suite" (
     popd >nul
     exit /b %RC%
 )
-for %%C in (doctor test eval competition full-verify visual-eval unseen-tracks sim-to-real) do (
+for %%C in (doctor test eval competition full-verify visual-eval unseen-tracks sim-to-real robustness f1tenth-bench championship-bench reference-cert sysid launch) do (
     if /I "%CMD%"=="%%C" (
         "%VENV_PYTHON%" "%PROJECT_ROOT%\orchestrator.py" %%C%EXTRA_ARGS%
         goto :finish_rc
@@ -132,8 +132,14 @@ echo    benchmark     -^> DonkeyCar ve AutoDRIVE protokol decode/encode benchmar
 echo    full-verify   -^> Uctan uca dogrulama (doctor -^> test -^> eval -^> benchmark)
 echo    visual-eval   -^> 6 ortamli 1920x1080 gorsel teshis raporu
 echo    unseen-tracks -^> Prosedurel Fourier pistlerinde saf LiDAR stres testi
-echo    sim-to-real   -^> Sensor gecikmesi, gurultu, servo ve slip stres testi
-echo    help          -^> Bu kullanim menusunu goster
+echo    sim-to-real        -^> Sensor gecikmesi, gurultu, servo ve slip stres testi
+echo    robustness         -^> Domain Randomization dayaniklilik matrisi
+echo    f1tenth-bench      -^> Cok haritali F1TENTH benchmark
+echo    championship-bench -^> 4-pist sampiyonluk benchmark paketi
+echo    reference-cert     -^> 7-eksen referans yigin sertifikasyonu
+echo    sysid              -^> Telemetri JSONL uzerinden SysID kalibrasyonu
+echo    launch             -^> Orchestrator uzerinden coklu sim baslatici
+echo    help               -^> Bu kullanim menusunu goster
 echo.
 echo  Ornekler / Examples:
 echo    run_windows.bat install-sims --all

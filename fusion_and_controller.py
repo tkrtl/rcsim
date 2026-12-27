@@ -1010,6 +1010,8 @@ class SensorFusionAndController:
         self._last_vehicle_heading = None
 
         self.active_sign_rule = f"NORMAL SURUS (THROTTLE_MAX={self.throttle_max:.2f})"
+        if hasattr(self, "slip_estimator"):
+            self.slip_estimator.reset()
         if hasattr(self, "serial_bridge"):
             self.serial_bridge.seq_id = 0
 
@@ -2671,6 +2673,7 @@ class SensorFusionAndController:
                     float(vehicle.speed),
                     float(yaw_rate),
                     max_steer_rad=min(self.max_steer_rad, float(vehicle.max_steer)),
+                    dt=dt_safe,
                 )
                 target_slip_delta = comp_steer - base_steer
 

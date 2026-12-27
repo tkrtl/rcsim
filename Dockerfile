@@ -75,6 +75,7 @@ COPY camera_3d_renderer.py /home/autodrive_devkit/camera_3d_renderer.py
 COPY control_modules/ /home/autodrive_devkit/control_modules/
 COPY hardware/ /home/autodrive_devkit/hardware/
 COPY perception_modules/ /home/autodrive_devkit/perception_modules/
+COPY scripts/ /home/autodrive_devkit/scripts/
 COPY assets/ /home/autodrive_devkit/assets/
 
 # Yarışma adaptörleri, alt modüller ve entrypoint

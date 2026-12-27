@@ -390,6 +390,10 @@ class OccupancyGridMapper:
         Integrate a 2D LiDAR scan from pose `(x, y, heading)` using vectorized ray marching.
         `angles` are relative ray bearings (e.g. `LiDAR2D.relative_angles`).
         """
+        if not (math.isfinite(float(x)) and math.isfinite(float(y)) and math.isfinite(float(heading))):
+            return
+        if abs(float(x)) > 5000.0 or abs(float(y)) > 5000.0:
+            return
         ranges_arr = np.asarray(ranges, dtype=np.float64).ravel()
         angles_arr = np.asarray(angles, dtype=np.float64).ravel()
         if ranges_arr.size == 0 or angles_arr.size == 0:
@@ -836,7 +840,7 @@ class ParticleFilterLocalizer:
     def estimate_pose(self, cluster_radius_m: float = 0.75) -> Tuple[float, float, float]:
         """Return best-cluster weighted circular mean `(mean_x, mean_y, mean_theta)`."""
         w_sum = float(np.sum(self.weights))
-        if w_sum <= 0.0:
+        if not math.isfinite(w_sum) or w_sum <= 0.0:
             w = np.full(self.num_particles, 1.0 / self.num_particles, dtype=np.float64)
         else:
             w = self.weights / w_sum

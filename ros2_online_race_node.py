@@ -29,6 +29,7 @@ import os
 import sys
 import math
 import time
+import threading
 import inspect
 import argparse
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -646,6 +647,10 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                 pass
 
             # Konum, Çarpışma ve Tur Takibi (IPS / Odometry)
+            self._state_lock = threading.Lock()
+            self._estop_active: bool = False
+            self._camera_k = None
+            self._camera_d = None
             self.ego_x: float = 0.0
             self.ego_y: float = 0.0
             self.ego_yaw: float = 0.0
@@ -877,29 +882,80 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
             self.sub_cam_opt = self._create_sub(
                 Image, "/camera/color/image_raw", self._on_camera_image, qos_sensor, self._cb_group_sensor
             )
+            self.sub_f1_imu = self._create_sub(
+                Imu, "/imu", self._on_autodrive_imu, qos_sensor, self._cb_group_sensor
+            )
+            try:
+                from std_msgs.msg import Bool as BoolMsg
+
+                self.sub_estop = self._create_sub(
+                    BoolMsg, "/emergency_stop", self._on_estop, 10, self._cb_group_control
+                )
+            except Exception:
+                self.sub_estop = None
+            try:
+                from sensor_msgs.msg import CameraInfo as CameraInfoMsg
+
+                self.sub_cam_info = self._create_sub(
+                    CameraInfoMsg, "/camera/color/camera_info", self._on_camera_info, 10, self._cb_group_sensor
+                )
+            except Exception:
+                self.sub_cam_info = None
 
             # Yayıncı
             self.pub_drive = self.create_publisher(AckermannDriveStamped, "/drive", 10)
             self._AckermannDriveStamped = AckermannDriveStamped
 
+        def _on_estop(self, msg):
+            active = bool(getattr(msg, "data", False))
+            with self._state_lock:
+                self._estop_active = active
+            if active:
+                self._log_warning("[E-STOP] /emergency_stop active -> safe stop published.")
+                self._publish_control(make_safe_stop_control("ROS2 E-STOP"))
+
+        def _on_camera_info(self, msg):
+            try:
+                k_raw = getattr(msg, "k", None)
+                d_raw = getattr(msg, "d", None)
+                if k_raw is not None and len(k_raw) == 9:
+                    k_mat = np.asarray(k_raw, dtype=np.float64).reshape((3, 3))
+                    d_vec = np.asarray(d_raw if d_raw is not None else [], dtype=np.float64)
+                    with self._state_lock:
+                        self._camera_k = k_mat
+                        self._camera_d = d_vec
+            except Exception:
+                pass
+
         def _on_camera_image(self, msg):
             bgr = decode_ros2_image_to_bgr(msg)
             if bgr is not None:
-                self.latest_camera_bgr = bgr
+                with self._state_lock:
+                    k_mat = self._camera_k
+                    d_vec = self._camera_d
+                if k_mat is not None and d_vec is not None and d_vec.size > 0 and cv2 is not None:
+                    try:
+                        bgr = cv2.undistort(bgr, k_mat, d_vec)
+                    except Exception:
+                        pass
+                with self._state_lock:
+                    self.latest_camera_bgr = bgr
 
         def _on_autodrive_imu(self, msg):
-            self.runtime.update_imu(
-                yaw_rate_rad_s=float(msg.angular_velocity.z),
-                lat_accel_mps2=float(msg.linear_acceleration.y),
-            )
+            with self._state_lock:
+                self.runtime.update_imu(
+                    yaw_rate_rad_s=float(msg.angular_velocity.z),
+                    lat_accel_mps2=float(msg.linear_acceleration.y),
+                )
 
         def _on_autodrive_ips(self, msg):
-            self.ego_x = float(msg.x)
-            self.ego_y = float(msg.y)
-            prev_xy = self._prev_ips_xy
-            if prev_xy is not None:
-                self._lap_travel_m += math.hypot(self.ego_x - prev_xy[0], self.ego_y - prev_xy[1])
-            self._prev_ips_xy = (self.ego_x, self.ego_y)
+            with self._state_lock:
+                self.ego_x = float(msg.x)
+                self.ego_y = float(msg.y)
+                prev_xy = self._prev_ips_xy
+                if prev_xy is not None:
+                    self._lap_travel_m += math.hypot(self.ego_x - prev_xy[0], self.ego_y - prev_xy[1])
+                self._prev_ips_xy = (self.ego_x, self.ego_y)
 
             if self.start_xy is None:
                 self.start_xy = (self.ego_x, self.ego_y)
@@ -941,12 +997,14 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                 self._log_info(f"[AutoDRIVE IPS] Tur Tamamlandi! Aktif Tur: {self.lap_count}")
 
         def _on_autodrive_speed(self, msg):
-            self.current_speed_mps = float(msg.data)
+            with self._state_lock:
+                self.current_speed_mps = float(msg.data)
 
         def _on_autodrive_collision_count(self, msg):
-            prev_count = int(self.collision_count)
-            new_count = int(getattr(msg, "data", 0))
-            self.collision_count = new_count
+            with self._state_lock:
+                prev_count = int(self.collision_count)
+                new_count = int(getattr(msg, "data", 0))
+                self.collision_count = new_count
             if new_count > prev_count:
                 if hasattr(self.brain, "reset_launch_grace"):
                     try:
@@ -961,29 +1019,39 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
             vx = float(msg.twist.twist.linear.x)
             vy = float(msg.twist.twist.linear.y)
             spd_mag = math.hypot(vx, vy)
-            self.current_speed_mps = math.copysign(spd_mag, vx) if abs(vx) > 1e-9 else spd_mag
-            self.ego_x = float(msg.pose.pose.position.x)
-            self.ego_y = float(msg.pose.pose.position.y)
             q = msg.pose.pose.orientation
-            self.ego_yaw = quaternion_to_yaw(float(q.x), float(q.y), float(q.z), float(q.w))
+            yaw = quaternion_to_yaw(float(q.x), float(q.y), float(q.z), float(q.w))
             angular = getattr(getattr(getattr(msg, "twist", None), "twist", None), "angular", None)
-            if angular is not None and hasattr(angular, "z"):
-                self.runtime.update_imu(yaw_rate_rad_s=float(angular.z))
+            with self._state_lock:
+                self.current_speed_mps = math.copysign(spd_mag, vx) if abs(vx) > 1e-9 else spd_mag
+                self.ego_x = float(msg.pose.pose.position.x)
+                self.ego_y = float(msg.pose.pose.position.y)
+                self.ego_yaw = yaw
+                if angular is not None and hasattr(angular, "z"):
+                    self.runtime.update_imu(yaw_rate_rad_s=float(angular.z))
 
         def _on_opp_odom(self, msg):
             ox = float(msg.pose.pose.position.x)
             oy = float(msg.pose.pose.position.y)
-            self.opp_world_xy = (ox, oy)
-            self.opp_last_seen_ts = self._current_time_sec()
+            now = self._current_time_sec()
+            with self._state_lock:
+                self.opp_world_xy = (ox, oy)
+                self.opp_last_seen_ts = now
 
         def _compute_opponent_rel_xy(self) -> Optional[Tuple[float, float]]:
             now = self._current_time_sec()
-            if self.opp_world_xy is None or (now - self.opp_last_seen_ts) > 1.0:
+            with self._state_lock:
+                opp_xy = self.opp_world_xy
+                opp_ts = self.opp_last_seen_ts
+                ego_x = self.ego_x
+                ego_y = self.ego_y
+                ego_yaw = self.ego_yaw
+            if opp_xy is None or (now - opp_ts) > 1.0:
                 return None
-            dx = self.opp_world_xy[0] - self.ego_x
-            dy = self.opp_world_xy[1] - self.ego_y
-            cos_y = math.cos(-self.ego_yaw)
-            sin_y = math.sin(-self.ego_yaw)
+            dx = opp_xy[0] - ego_x
+            dy = opp_xy[1] - ego_y
+            cos_y = math.cos(-ego_yaw)
+            sin_y = math.sin(-ego_yaw)
             rel_x = dx * cos_y - dy * sin_y
             rel_y = dx * sin_y + dy * cos_y
             return (rel_x, rel_y)
@@ -1024,7 +1092,27 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
             self.check_watchdog()
 
         def _on_lidar_scan(self, msg):
+            with self._state_lock:
+                estop = self._estop_active
+                cur_speed = self.current_speed_mps
+                cam_bgr = self.latest_camera_bgr
+                ego_x = self.ego_x
+                ego_y = self.ego_y
+                ego_yaw = self.ego_yaw
+                lap_cnt = self.lap_count
+                col_cnt = self.collision_count
+            if estop:
+                self._publish_control(make_safe_stop_control("ROS2 E-STOP"))
+                return
+
             ranges = np.array(msg.ranges, dtype=np.float32)
+            r_min = float(getattr(msg, "range_min", 0.0) or 0.0)
+            r_max = float(getattr(msg, "range_max", 0.0) or 0.0)
+            if math.isfinite(r_max) and r_max > 0.5:
+                ranges = np.where(np.isfinite(ranges), ranges, r_max)
+                if math.isfinite(r_min) and r_min > 0.0:
+                    ranges = np.where(ranges < r_min, r_max, ranges)
+                ranges = np.clip(ranges, max(0.05, r_min if r_min > 0.0 else 0.05), r_max)
             angle_min = float(msg.angle_min)
             angle_max = float(msg.angle_max)
 
@@ -1048,8 +1136,8 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                 ranges=ranges,
                 angle_min=angle_min,
                 angle_max=angle_max,
-                current_speed_mps=self.current_speed_mps,
-                camera_frame_bgr=self.latest_camera_bgr,
+                current_speed_mps=cur_speed,
+                camera_frame_bgr=cam_bgr,
                 opponent_rel_xy=opp_rel,
                 dt=dt_from_stamp,
             )
@@ -1064,18 +1152,22 @@ def create_ros2_node_class(rclpy_node_base, qos_profile_sensor):
                     self._telemetry_t0 = now_t
                 self.telemetry_recorder.record(
                     t_sec=max(0.0, now_t - self._telemetry_t0),
-                    x=self.ego_x,
-                    y=self.ego_y,
-                    heading_rad=self.ego_yaw,
-                    speed_mps=self.current_speed_mps,
+                    x=ego_x,
+                    y=ego_y,
+                    heading_rad=ego_yaw,
+                    speed_mps=cur_speed,
                     steer_rad=float(ctrl.steering_rad),
                     target_speed_mps=float(ctrl.target_speed_mps),
                     min_front_dist_m=float(ctrl.min_front_dist_m),
                     status=str(ctrl.status_text),
-                    extra={"lap_count": int(self.lap_count), "collisions": int(self.collision_count)},
+                    extra={"lap_count": int(lap_cnt), "collisions": int(col_cnt)},
                 )
 
         def destroy_node(self):
+            try:
+                self._publish_control(make_safe_stop_control("NODE SHUTDOWN"))
+            except Exception:
+                pass
             if getattr(self, "telemetry_recorder", None) is not None:
                 try:
                     self.telemetry_recorder.close()

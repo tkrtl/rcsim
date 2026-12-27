@@ -238,6 +238,12 @@ def test_windows_launchers_parity_with_orchestrator():
         "visual-eval",
         "unseen-tracks",
         "sim-to-real",
+        "robustness",
+        "f1tenth-bench",
+        "championship-bench",
+        "reference-cert",
+        "sysid",
+        "launch",
     )
 
     ps1_dispatch = re.search(r"\$_\s+-in\s+@\(([^)]+)\)", ps1_text)

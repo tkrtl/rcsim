@@ -682,11 +682,16 @@ def run_full_benchmarks(frames: int = 50) -> Dict[str, Any]:
     }
 
 
-def run_visual_eval_suite(quick: bool = False, out_dir: Optional[str] = None) -> Dict[str, Any]:
+def run_visual_eval_suite(
+    quick: bool = False,
+    out_dir: Optional[str] = None,
+    realism: str = "realistic",
+    pure_onnx: bool = False,
+) -> Dict[str, Any]:
     """Run all 6 visual racing environments and save 1920x1080 diagnostic PNG sheets."""
     from visual_eval_suite import run_visual_eval_suite as _run_visual
 
-    return _run_visual(quick=quick, out_dir=out_dir)
+    return _run_visual(quick=quick, out_dir=out_dir, realism=realism, pure_onnx=pure_onnx)
 
 
 def run_unseen_tracks_suite(
@@ -1428,6 +1433,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_visual = sub.add_parser("visual-eval", help="Run 6-environment visual diagnostic evaluation")
     p_visual.add_argument("--quick", action="store_true", help="Run shorter laps/frames per environment")
+    p_visual.add_argument("--realism", choices=("ideal", "realistic"), default="realistic", help="Physics/sensor realism mode")
+    p_visual.add_argument("--pure-onnx", action="store_true", help="Run pure ONNX inference in camera environments")
     p_visual.add_argument("--out-dir", default=None, help="Output directory for 1920x1080 PNG sheets")
     p_visual.add_argument("--json", action="store_true", help="Print JSON report")
     p_visual.add_argument("--json-out", default=None, help="Write JSON report to file")
@@ -1609,7 +1616,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.command == "visual-eval":
         with (contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext()):
-            report = run_visual_eval_suite(quick=args.quick, out_dir=args.out_dir)
+            report = run_visual_eval_suite(
+                quick=args.quick,
+                out_dir=args.out_dir,
+                realism=args.realism,
+                pure_onnx=args.pure_onnx,
+            )
         _write_json_out(args.json_out, report)
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))

@@ -279,9 +279,9 @@ python orchestrator.py test
 python orchestrator.py eval --quick --baseline benchmarks/baseline.json
 python orchestrator.py robustness --quick --html eval_outputs/robustness.html
 python orchestrator.py f1tenth-bench --quick
-python orchestrator.py championship-bench --save-json benchmarks/championship_results.json
+python orchestrator.py championship-bench --max-speed 12.5 --save-json benchmarks/championship_results.json
 python orchestrator.py reference-cert --save-json benchmarks/reference_certification.json
-python orchestrator.py sysid logs/run.jsonl
+python orchestrator.py sysid --in logs/run.jsonl
 python orchestrator.py competition --use-onnx --realism realistic
 python orchestrator.py visual-eval --quick
 python orchestrator.py unseen-tracks --quick
@@ -291,7 +291,7 @@ python orchestrator.py full-verify --quick
 # Telemetri ve Replay
 python main.py --profile carolo_cup --realism realistic --record-telemetry logs/carolo.jsonl
 python main.py --replay-telemetry logs/carolo.jsonl
-python telemetry_recorder.py logs/carolo.jsonl --html-out eval_outputs/telemetry_report.html
+python telemetry_recorder.py logs/carolo.jsonl --html eval_outputs/telemetry_report.html
 
 # Fiziksel ESP32 UART (Linux: /dev/ttyUSB0, Windows: COM3)
 python main.py --serial-port /dev/ttyUSB0
@@ -311,12 +311,12 @@ DONKEY_SIM_HOST=127.0.0.1 docker compose up donkeycar_agent
 python autodrive_direct_bridge.py --mode server --launch-sim --show-hud
 docker compose -f docker-compose.autodrive.yml up
 
-# GPU container
+# GPU container (önce derleyin: docker compose build)
 docker run --rm -it --gpus all --net=host --ipc=host \
   tr_autonomous/universal_racing_stack:latest
 ```
 
-İmaj `models/`, `config.yaml`, `control_modules/`, `hardware/`, `perception_modules/`, köprüler ve `assets/` dosyalarını içerir; `~/.bashrc` dosyasını değiştirmeden `autodrive_devkit.sh` ile başlar.
+İmaj `models/`, `config.yaml`, `control_modules/`, `hardware/`, `perception_modules/`, `scripts/`, köprüler ve `assets/` dosyalarını içerir; `~/.bashrc` dosyasını değiştirmeden `autodrive_devkit.sh` ile başlar. Ayrıntılı online yarışma rehberi için [ONLINE_YARIS_REHBERI.md](ONLINE_YARIS_REHBERI.md) dosyasına bakın.
 
 </details>
 

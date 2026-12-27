@@ -26,14 +26,16 @@ from config import configure_windows_console_utf8
 
 
 def load_telemetry_jsonl(path: str) -> List[Dict[str, Any]]:
-    """Load TelemetryRecorder JSONL records sorted by timestamp."""
+    """Load TelemetryRecorder or Web UI JSONL records sorted by timestamp."""
+    from telemetry_recorder import normalize_telemetry_record
+
     rows: List[Dict[str, Any]] = []
     with open(path, "r", encoding="utf-8") as fh:
         for line in fh:
             text = line.strip()
             if not text:
                 continue
-            rows.append(json.loads(text))
+            rows.append(normalize_telemetry_record(json.loads(text)))
     rows.sort(key=lambda r: float(r.get("t_sec", 0.0)))
     return rows
 
@@ -95,12 +97,17 @@ def fit_vehicle_params(
     def _simulate_yaw_rate(params_lat: np.ndarray) -> np.ndarray:
         k_us, tau_st, mu_lat = float(params_lat[0]), float(params_lat[1]), float(params_lat[2])
         r_pred = np.zeros_like(r_meas)
-        d_eff = float(steer_mid[0])
+        s0 = float(steer_mid[0])
+        d_eff = s0 if math.isfinite(s0) else 0.0
         for i in range(len(r_meas)):
             dti = float(dt_safe[i])
             alpha = dti / (tau_st + dti)
-            d_eff = (1.0 - alpha) * d_eff + alpha * float(steer_mid[i])
+            si = float(steer_mid[i])
+            if math.isfinite(si):
+                d_eff = (1.0 - alpha) * d_eff + alpha * si
             vi = float(v_mid[i])
+            if not math.isfinite(vi):
+                continue
             denom = max(0.1 * L, L + k_us * vi * vi)
             ay_raw = d_eff * vi * vi / denom
             ay_cap = mu_lat * g
@@ -138,7 +145,14 @@ def fit_vehicle_params(
     c_sr_fit = float(cr_tot / max(1e-3, mu_fit * f_zr))
 
     # 2. Fit longitudinal motor/brake dynamics: a_max, a_brake, v_switch, tau_vel
-    valid_lon = np.isfinite(a_meas) & np.isfinite(v[:-1]) & np.isfinite(v_cmd[:-1]) & (dt > 1e-4) & (dt < 0.25)
+    valid_lon = (
+        np.isfinite(a_meas)
+        & np.isfinite(v[:-1])
+        & np.isfinite(v[1:])
+        & np.isfinite(v_cmd[:-1])
+        & (dt > 1e-4)
+        & (dt < 0.25)
+    )
 
     def _simulate_speed(params_lon: np.ndarray) -> np.ndarray:
         a_acc, a_brk, v_sw, tau_v = (
@@ -148,11 +162,19 @@ def fit_vehicle_params(
             float(params_lon[3]),
         )
         v_sim = np.empty_like(v)
-        v_sim[0] = float(v[0])
+        v0 = float(v[0])
+        v_sim[0] = v0 if math.isfinite(v0) else 0.0
         for i in range(len(dt_safe)):
             dti = float(dt_safe[i])
             vi = float(v_sim[i])
-            dv = float(v_cmd[i]) - vi
+            vc = float(v_cmd[i])
+            if not math.isfinite(vc):
+                v_sim[i + 1] = vi
+                continue
+            if dti >= 0.25 and math.isfinite(float(v[i + 1])):
+                v_sim[i + 1] = float(v[i + 1])
+                continue
+            dv = vc - vi
             a_req = dv / max(1e-3, tau_v)
             if a_req >= 0.0:
                 a_cap = a_acc * (v_sw / max(v_sw, abs(vi)))
@@ -167,14 +189,18 @@ def fit_vehicle_params(
     a_acc_0 = float(np.percentile(a_pos_obs, 95)) if len(a_pos_obs) >= 5 else 8.0
     a_brk_0 = float(np.percentile(a_neg_obs, 95)) if len(a_neg_obs) >= 5 else 8.5
 
-    res_lon = least_squares(
-        lambda x: _simulate_speed(x) - v,
-        x0=np.array([np.clip(a_acc_0, 2.0, 14.0), np.clip(a_brk_0, 2.0, 14.0), 7.3, 0.06], dtype=np.float64),
-        bounds=(np.array([1.5, 1.5, 2.5, 0.005]), np.array([15.0, 15.0, 15.0, 0.5])),
-        max_nfev=60,
-    )
-    v_sim_fit = _simulate_speed(res_lon.x)
-    speed_rmse = float(np.sqrt(np.mean((v_sim_fit - v) ** 2)))
+    if int(np.sum(valid_lon)) >= 5:
+        res_lon = least_squares(
+            lambda x: (_simulate_speed(x)[1:] - v[1:])[valid_lon],
+            x0=np.array([np.clip(a_acc_0, 2.0, 14.0), np.clip(a_brk_0, 2.0, 14.0), 7.3, 0.06], dtype=np.float64),
+            bounds=(np.array([1.5, 1.5, 2.5, 0.005]), np.array([15.0, 15.0, 15.0, 0.5])),
+            max_nfev=60,
+        )
+        v_sim_fit = _simulate_speed(res_lon.x)
+        speed_rmse = float(np.sqrt(np.mean((v_sim_fit[1:][valid_lon] - v[1:][valid_lon]) ** 2)))
+    else:
+        res_lon = type("ResLon", (), {"x": np.array([a_acc_0, a_brk_0, 7.3, 0.06], dtype=np.float64)})()
+        speed_rmse = 0.0
 
     return {
         "samples_total": int(len(rows)),

@@ -16,18 +16,60 @@ dependencies = [
     "numpy>=1.26.0,<2.3.0",
     "scipy>=1.11.0",
     "pyserial>=3.5",
+    "requests>=2.31.0",
     "onnxruntime>=1.16.0",
     "PyYAML>=6.0",
     "python-socketio>=5.11.0",
     "websocket-client>=1.6.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/tkrtl/rcsim"
+Repository = "https://github.com/tkrtl/rcsim"
+Issues = "https://github.com/tkrtl/rcsim/issues"
+Changelog = "https://github.com/tkrtl/rcsim/blob/main/CHANGELOG.md"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
     "pytest-xdist>=3.6.0",
+    "pytest-timeout>=2.3.0",
     "ruff>=0.4.0",
     "mypy>=1.10.0",
+]
+
+[tool.setuptools]
+packages = [
+    "control_modules",
+    "hardware",
+    "perception_modules",
+    "online_competitions",
+    "scripts",
+]
+py-modules = [
+    "asset_generator",
+    "autodrive_direct_bridge",
+    "camera_3d_renderer",
+    "competition_env",
+    "config",
+    "core_racing_brain",
+    "donkey_online_client",
+    "f1tenth_gym_runner",
+    "fusion_and_controller",
+    "headless_eval",
+    "launcher_gui",
+    "main",
+    "orchestrator",
+    "perception_tracker",
+    "ros2_online_race_node",
+    "run_sim_suite",
+    "run_web",
+    "sim_hud",
+    "sim_to_real_harness",
+    "slam_mapper",
+    "telemetry_recorder",
+    "track_and_physics",
+    "visual_eval_suite",
 ]
 
 [tool.pytest.ini_options]

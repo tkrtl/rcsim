@@ -1172,6 +1172,7 @@ def _run_autodrive_socketio_env(
         cors_allowed_origins="*",
         ping_interval=1,
         ping_timeout=2,
+        always_connect=True,
     )
     app = socketio.WSGIApp(sio_server)
 
@@ -1192,7 +1193,7 @@ def _run_autodrive_socketio_env(
     snapshot_every = max(8, max_frames // 16)
     bridge_holder: Dict[str, Any] = {"bridge": None}
 
-    def _emit_sensors():
+    def _emit_sensors(target_sid=None):
         ranges, _, _ = lidar.scan(
             vehicle.x,
             vehicle.y,
@@ -1219,14 +1220,14 @@ def _run_autodrive_socketio_env(
         with state_lock:
             state["last_frame"] = frame_bgr
             state["last_ranges"] = ranges
-        sio_server.emit("front_camera_image", b64_img)
-        sio_server.emit("lidar_range_array", [round(float(r), 3) for r in ranges])
-        sio_server.emit("speed", float(vehicle.speed))
-        sio_server.emit("ips", {"x": float(vehicle.x), "y": float(vehicle.y), "yaw": float(vehicle.heading)})
+        sio_server.emit("front_camera_image", b64_img, to=target_sid)
+        sio_server.emit("lidar_range_array", [round(float(r), 3) for r in ranges], to=target_sid)
+        sio_server.emit("speed", float(vehicle.speed), to=target_sid)
+        sio_server.emit("ips", {"x": float(vehicle.x), "y": float(vehicle.y), "yaw": float(vehicle.heading)}, to=target_sid)
 
     @sio_server.on("connect")
     def on_connect(sid, environ):
-        _emit_sensors()
+        _emit_sensors(sid)
 
     @sio_server.on("control_command")
     def on_control(sid, payload):
@@ -1308,7 +1309,7 @@ def _run_autodrive_socketio_env(
             should_emit = state["steps"] < max_frames
 
         if should_emit:
-            _emit_sensors()
+            _emit_sensors(sid)
 
     port = _find_free_port()
     httpd = make_server(
@@ -1330,7 +1331,7 @@ def _run_autodrive_socketio_env(
 
     try:
         bridge.connect(timeout_sec=5.0, transports=["polling"])
-        bridge.run(max_frames=max_frames)
+        bridge.run(max_frames=max_frames, timeout_sec=max(30.0, float(max_frames) * 0.5))
     finally:
         bridge.stop()
         httpd.shutdown()

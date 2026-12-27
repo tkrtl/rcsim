@@ -24,7 +24,8 @@ class BevWhiteLineTracker:
         self.nwindows = nwindows
         self.margin = margin
         self.minpix = minpix
-        self.lane_width_px = nominal_lane_width_px
+        self.nominal_lane_width_px = float(nominal_lane_width_px)
+        self.lane_width_px = self.nominal_lane_width_px
         self.cfg = cfg
         track_cfg = (load_config() if cfg is None else cfg).get("track", {})
         self.lane_width_m = float(track_cfg.get("lane_width_m", 2.4))
@@ -44,6 +45,7 @@ class BevWhiteLineTracker:
         self._prev_bev_steer = 0.0
         self._bev_miss_count = 0
         self._has_bev_prev = False
+        self.lane_width_px = self.nominal_lane_width_px
 
     def _invalid_result(self, bev_vis=None):
         self._bev_miss_count += 1
@@ -84,15 +86,6 @@ class BevWhiteLineTracker:
         ])
         self.M = cv2.getPerspectiveTransform(src_pts, dst_pts)
         self.Minv = cv2.getPerspectiveTransform(dst_pts, src_pts)
-
-    @staticmethod
-    def _scaled_sobel_x(lum: np.ndarray, min_grad: float = 1e-5) -> np.ndarray:
-        """L kanalı üzerinde normalize edilmiş mutlak Sobel X dikey kenar yanıtı döndürür."""
-        sobelx = np.abs(cv2.Sobel(lum, cv2.CV_64F, 1, 0, ksize=3))
-        max_s = float(np.max(sobelx))
-        if max_s > min_grad:
-            return np.uint8(255.0 * sobelx / max_s)
-        return np.zeros_like(lum)
 
     def _compute_hls_sobel_mask(self, bev_bgr):
         """
@@ -263,14 +256,14 @@ class BevWhiteLineTracker:
         if len(left_lane_inds) >= 35:
             leftx = nonzerox[left_lane_inds]
             lefty = nonzeroy[left_lane_inds]
-            if np.ptp(lefty) >= 20:
+            if np.ptp(lefty) >= 20 and len(np.unique(lefty)) >= 3:
                 left_fit = np.polyfit(lefty, leftx, 2)
                 bev_vis[lefty, leftx] = [255, 90, 50]
 
         if len(right_lane_inds) >= 35:
             rightx = nonzerox[right_lane_inds]
             righty = nonzeroy[right_lane_inds]
-            if np.ptp(righty) >= 20:
+            if np.ptp(righty) >= 20 and len(np.unique(righty)) >= 3:
                 right_fit = np.polyfit(righty, rightx, 2)
                 bev_vis[righty, rightx] = [50, 90, 255]
 

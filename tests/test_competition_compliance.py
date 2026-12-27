@@ -432,6 +432,7 @@ if (!document.body.getAttribute('data-result')) {{
         tmp.write(harness_html)
         tmp_path = Path(tmp.name)
 
+    profile_dir = tempfile.mkdtemp(prefix="rcsim_chrome_")
     try:
         res = subprocess.run(
             [
@@ -443,6 +444,7 @@ if (!document.body.getAttribute('data-result')) {{
                 "--no-first-run",
                 "--disable-extensions",
                 "--disable-background-networking",
+                f"--user-data-dir={profile_dir}",
                 "--dump-dom",
                 tmp_path.as_uri(),
             ],
@@ -465,6 +467,7 @@ if (!document.body.getAttribute('data-result')) {{
         assert payload.get("ok") is True, f"Chrome V8 test failed: {payload}"
     finally:
         tmp_path.unlink(missing_ok=True)
+        shutil.rmtree(profile_dir, ignore_errors=True)
 
 
 def test_lidar_rival_tracker_filters_walls_and_tracks_foreground_car():

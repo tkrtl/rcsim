@@ -55,6 +55,9 @@ if [ "${USE_SIM_TIME}" = "true" ] || [ "${USE_SIM_TIME}" = "1" ]; then
     SIM_TIME_FLAG="--use-sim-time"
 fi
 
+DETECTOR_PATH="${YOLO_MODEL_PATH:-${PROJECT_ROOT}/models/best_detector.onnx}"
+CLASSIFIER_PATH="${YOLO_CLS_MODEL_PATH:-${PROJECT_ROOT}/models/best_sign_cls.onnx}"
+
 echo "=============================================================================="
 echo " [AutoDRIVE Devkit Entrypoint] Starting Autonomous RoboRacer Driver"
 echo " Project Root : ${PROJECT_ROOT}"
@@ -62,24 +65,37 @@ echo " Python Bin   : ${PYTHON_BIN}"
 echo " Race Phase   : ${RACE_PHASE}"
 echo " AutoDRIVE NS : ${AUTODRIVE_NS}"
 echo " use_sim_time : ${USE_SIM_TIME}"
-echo " Detector     : ${PROJECT_ROOT}/models/best_detector.onnx"
-echo " Sign Cls     : ${PROJECT_ROOT}/models/best_sign_cls.onnx"
+echo " Detector     : ${DETECTOR_PATH}"
+echo " Sign Cls     : ${CLASSIFIER_PATH}"
 echo "=============================================================================="
 
 # Optional ROS 2 bridge bringup if running inside the official AutoDRIVE container
+BRIDGE_PID=""
 if [ "${AUTODRIVE_LAUNCH_BRIDGE:-0}" = "1" ] && command -v ros2 >/dev/null 2>&1; then
     echo "[AutoDRIVE Devkit] Launching ros2 autodrive_roboracer bringup in background..."
     ros2 launch autodrive_roboracer bringup_headless.launch.py &
     BRIDGE_PID=$!
-    trap 'kill "${BRIDGE_PID}" 2>/dev/null || true' EXIT
+    trap 'kill "${BRIDGE_PID}" 2>/dev/null || true' EXIT INT TERM
     sleep 2
 fi
 
 # 4. Launch the AutoDRIVE RoboRacer ROS 2 node
-exec "${PYTHON_BIN}" "${ONLINE_COMP_DIR}/autodrive_roboracer_node.py" \
-    --detector "${PROJECT_ROOT}/models/best_detector.onnx" \
-    --classifier "${PROJECT_ROOT}/models/best_sign_cls.onnx" \
-    --race-phase "${RACE_PHASE}" \
-    --autodrive-ns "${AUTODRIVE_NS}" \
-    ${SIM_TIME_FLAG} \
-    "$@"
+if [ -n "${BRIDGE_PID}" ]; then
+    "${PYTHON_BIN}" "${ONLINE_COMP_DIR}/autodrive_roboracer_node.py" \
+        --detector "${DETECTOR_PATH}" \
+        --classifier "${CLASSIFIER_PATH}" \
+        --race-phase "${RACE_PHASE}" \
+        --autodrive-ns "${AUTODRIVE_NS}" \
+        ${SIM_TIME_FLAG} \
+        "$@"
+    NODE_RC=$?
+    exit "${NODE_RC}"
+else
+    exec "${PYTHON_BIN}" "${ONLINE_COMP_DIR}/autodrive_roboracer_node.py" \
+        --detector "${DETECTOR_PATH}" \
+        --classifier "${CLASSIFIER_PATH}" \
+        --race-phase "${RACE_PHASE}" \
+        --autodrive-ns "${AUTODRIVE_NS}" \
+        ${SIM_TIME_FLAG} \
+        "$@"
+fi

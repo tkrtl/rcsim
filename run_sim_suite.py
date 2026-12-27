@@ -130,6 +130,26 @@ def run_donkeycar(args) -> int:
 
 
 def run_autodrive(args) -> int:
+    mode = getattr(args, "mode", "server") or "server"
+    race_phase = getattr(args, "race_phase", "qualification") or "qualification"
+    if mode == "server":
+        from autodrive_direct_bridge import AutoDriveUnityBridgeServer
+
+        server = AutoDriveUnityBridgeServer(
+            host=args.host,
+            port=args.port or 4567,
+            show_hud=args.show_hud,
+            model_path=args.model,
+            cls_model_path=args.classifier,
+            max_speed=args.max_speed,
+            race_phase=race_phase,
+        )
+        try:
+            server.run(max_frames=args.frames)
+        finally:
+            server.stop()
+        return 0
+
     from autodrive_direct_bridge import AutoDriveDirectBridge
 
     bridge = AutoDriveDirectBridge(
@@ -139,6 +159,7 @@ def run_autodrive(args) -> int:
         model_path=args.model,
         cls_model_path=args.classifier,
         max_speed=args.max_speed,
+        race_phase=race_phase,
     )
     bridge.connect()
     bridge.run(max_frames=args.frames)
@@ -154,6 +175,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--mode", choices=("server", "client"), default="server", help="AutoDRIVE köprü modu (server/client)")
+    parser.add_argument("--race-phase", choices=("qualification", "time_attack"), default="qualification", help="AutoDRIVE yarışma fazı")
     parser.add_argument("--show-hud", action="store_true")
     parser.add_argument("--frames", type=int, default=None)
     parser.add_argument("--model", default=None, help="models/best_detector.onnx")

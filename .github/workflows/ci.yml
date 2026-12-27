@@ -22,6 +22,7 @@ jobs:
   fast-ci:
     name: Tier 1 - Fast Compile, Unit Tests & Protocol Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: read
     strategy:
@@ -43,23 +44,39 @@ jobs:
           python -m pip install --upgrade pip
           sed 's/^opencv-python/opencv-python-headless/' requirements.txt > /tmp/requirements-ci.txt
           pip install -r /tmp/requirements-ci.txt
-          pip install "pytest-xdist>=3.6.0"
+          pip install "pytest-xdist>=3.6.0" "pytest-timeout>=2.3.0"
+          pip install "pytest-xdist>=3.6.0" "pytest-timeout>=2.3.0"
 
       - name: Syntax check (py_compile)
         run: |
           python -m py_compile \
-            telemetry_recorder.py \
+            autodrive_direct_bridge.py \
+            core_racing_brain.py \
+            donkey_online_client.py \
+            f1tenth_gym_runner.py \
+            fusion_and_controller.py \
             headless_eval.py \
-            visual_eval_suite.py \
             orchestrator.py \
+            perception_tracker.py \
+            ros2_online_race_node.py \
             run_sim_suite.py \
-            control_modules/lqr_mpc.py \
+            run_web.py \
+            slam_mapper.py \
+            telemetry_recorder.py \
+            visual_eval_suite.py \
+            control_modules/adaptive_friction.py \
+            control_modules/city_router.py \
             control_modules/frenet_overtake.py \
+            control_modules/lqr_mpc.py \
+            control_modules/map_controller.py \
             hardware/esp32_serial.py \
             perception_modules/bev_lane_tracker.py \
-            scripts/unseen_track_benchmark.py \
+            scripts/championship_benchmark.py \
             scripts/multi_map_f1tenth_bench.py \
-            scripts/robustness_matrix.py
+            scripts/reference_certification.py \
+            scripts/robustness_matrix.py \
+            scripts/sysid_calibrate.py \
+            scripts/unseen_track_benchmark.py
 
       - name: Static Dockerfile & Compose lint check
         run: |
@@ -85,7 +102,7 @@ jobs:
           PY
 
       - name: Run parallel fast pytest suite (-n auto -m "not slow")
-        run: python -m pytest -n auto -m "not slow" -q
+        run: python -m pytest -n auto -m "not slow" -q --timeout=180 --timeout-method=thread --durations=15
 
       - name: Run Domain Randomization robustness matrix smoke gate
         run: python scripts/robustness_matrix.py --quick --json
@@ -96,6 +113,7 @@ jobs:
   full-eval-nightly:
     name: Tier 2 - Full Verification & Unseen Track Endurance
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
     needs: fast-ci
@@ -116,6 +134,7 @@ jobs:
           python -m pip install --upgrade pip
           sed 's/^opencv-python/opencv-python-headless/' requirements.txt > /tmp/requirements-ci.txt
           pip install -r /tmp/requirements-ci.txt
+          pip install "pytest-xdist>=3.6.0" "pytest-timeout>=2.3.0"
 
       - name: Run orchestrator full-verify --quick
         run: python orchestrator.py full-verify --quick --json

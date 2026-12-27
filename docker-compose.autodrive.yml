@@ -46,9 +46,6 @@ services:
       - RC_SIM_CONFIG=/home/autodrive_devkit/config.yaml
       - YOLO_MODEL_PATH=/home/autodrive_devkit/models/best_detector.onnx
       - YOLO_CLS_MODEL_PATH=/home/autodrive_devkit/models/best_sign_cls.onnx
-      - DISPLAY=${DISPLAY:-:0}
-    volumes:
-      - /tmp/.X11-unix:/tmp/.X11-unix:rw
     entrypoint:
       - python3
       - /home/autodrive_devkit/autodrive_direct_bridge.py
@@ -56,7 +53,7 @@ services:
       - --mode
       - server
       - --host
-      - 0.0.0.0
+      - 127.0.0.1
       - --port
       - "4567"
       - --race-phase

@@ -107,6 +107,7 @@ class ESP32SerialBridge:
         steering_mrad = int(max(-32768, min(32767, steer * 1000)))
         min_obstacle_dist_mm = int(max(0, min(65535, min_dist_m * 1000)))
         obstacle_angle_decideg = int(max(-32768, min(32767, obs_angle_deg * 10.0)))
+        sector_mask_u16 = int(sector_mask) & 0xFFFF
 
         self.seq_id = (self.seq_id + 1) & 0xFF
 
@@ -119,7 +120,7 @@ class ESP32SerialBridge:
             steering_mrad,
             min_obstacle_dist_mm,
             obstacle_angle_decideg,
-            sector_mask,
+            sector_mask_u16,
             self.seq_id,
         )
 
@@ -152,6 +153,45 @@ class ESP32SerialBridge:
 
         hex_str = " ".join(f"{b:02X}" for b in packet)
         return packet, hex_str
+
+    @staticmethod
+    def parse_rx_telemetry(line: str):
+        """Parse optional ESP32 telemetry line: `ENC:<mps>,BAT:<V>,YAW:<deg>,ESTOP:<0|1>`."""
+        import re
+
+        out = {}
+        if not isinstance(line, str) or not line.strip():
+            return out
+        m_enc = re.search(r"ENC:([-+]?\d+(?:\.\d+)?)", line, re.IGNORECASE)
+        m_bat = re.search(r"BAT:([-+]?\d+(?:\.\d+)?)", line, re.IGNORECASE)
+        m_yaw = re.search(r"YAW:([-+]?\d+(?:\.\d+)?)", line, re.IGNORECASE)
+        m_estop = re.search(r"ESTOP:([01])", line, re.IGNORECASE)
+        if m_enc:
+            out["enc_speed_mps"] = float(m_enc.group(1))
+        if m_bat:
+            out["battery_v"] = float(m_bat.group(1))
+        if m_yaw:
+            out["imu_yaw_deg"] = float(m_yaw.group(1))
+        if m_estop:
+            out["estop_active"] = bool(int(m_estop.group(1)))
+        return out
+
+    def read_telemetry_line(self):
+        """Non-blocking read of one optional telemetry line from ESP32 serial port."""
+        if self.serial_conn is None or not getattr(self.serial_conn, "in_waiting", 0):
+            return None
+        try:
+            raw = self.serial_conn.readline()
+            if not raw:
+                return None
+            text = raw.decode("utf-8", errors="ignore").strip()
+            parsed = self.parse_rx_telemetry(text)
+            if parsed:
+                self.last_rx_telemetry = dict(parsed)
+                return parsed
+        except Exception as e:
+            self.serial_error = str(e)
+        return None
 
     def send_safe_stop(self):
         """ESP32'ye sıfır hız + acil fren (AA 55 başlıklı) güvenli duruş paketi gönderir."""

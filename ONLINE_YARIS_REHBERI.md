@@ -37,15 +37,20 @@ docker push <dockerhub_kullanici_adiniz>/roboracer_submission:latest
 ```
 
 Dockerfile `models/`, `config.yaml`, `config.py`, `perception_tracker.py`,
-`fusion_and_controller.py`, `core_racing_brain.py`, `sim_hud.py`,
-`autodrive_direct_bridge.py`, `run_sim_suite.py` ve `assets/` dizinini imaja kopyalar.
+`fusion_and_controller.py`, `core_racing_brain.py`, `slam_mapper.py`,
+`competition_env.py`, `orchestrator.py`, `f1tenth_gym_runner.py`,
+`telemetry_recorder.py`, `sim_to_real_harness.py`, `sim_hud.py`,
+`autodrive_direct_bridge.py`, `run_sim_suite.py`, `control_modules/`,
+`hardware/`, `perception_modules/`, `scripts/` ve `assets/` dizinlerini imaja kopyalar.
 `YOLO_MODEL_PATH` ve `YOLO_CLS_MODEL_PATH` kanonik yolları gösterir.
 
 GPU kullanımı için `nvidia-container-toolkit` gerekir. İmaj CUDA 12 pip
 kütüphanelerini (`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`, ...) içerir:
 
 ```bash
-sudo pacman -S nvidia-container-toolkit
+# Ubuntu / Debian
+sudo apt-get update && sudo apt-get install -y nvidia-container-toolkit
+# Arch Linux: sudo pacman -S nvidia-container-toolkit
 sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
 
 docker run --rm -it --gpus all --net=host --ipc=host \

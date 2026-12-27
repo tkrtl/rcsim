@@ -15,6 +15,7 @@ import html
 import json
 import math
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
@@ -113,6 +114,7 @@ class TelemetryRecorder:
         self.path: Path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._handle = self.path.open("w", encoding="utf-8")
+        self._lock = threading.Lock()
         self._closed: bool = False
         self.record_count: int = 0
 
@@ -124,6 +126,14 @@ class TelemetryRecorder:
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
         self.close()
         return False
+
+    @staticmethod
+    def _safe_float(val: float, default: float = 0.0) -> float:
+        try:
+            fv = float(val)
+        except (TypeError, ValueError):
+            return default
+        return fv if math.isfinite(fv) else default
 
     def record(
         self,
@@ -139,40 +149,49 @@ class TelemetryRecorder:
         extra: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Append a single timestamped telemetry record as one JSONL line."""
-        if self._closed or self._handle is None:
-            raise ValueError("Cannot record to a closed TelemetryRecorder.")
-
         entry: Dict[str, Any] = {
-            "t_sec": float(t_sec),
-            "x": float(x),
-            "y": float(y),
-            "heading_rad": float(heading_rad),
-            "speed_mps": float(speed_mps),
-            "steer_rad": float(steer_rad),
-            "target_speed_mps": float(target_speed_mps),
-            "min_front_dist_m": float(min_front_dist_m),
+            "t_sec": self._safe_float(t_sec, 0.0),
+            "x": self._safe_float(x, 0.0),
+            "y": self._safe_float(y, 0.0),
+            "heading_rad": self._safe_float(heading_rad, 0.0),
+            "speed_mps": self._safe_float(speed_mps, 0.0),
+            "steer_rad": self._safe_float(steer_rad, 0.0),
+            "target_speed_mps": self._safe_float(target_speed_mps, 0.0),
+            "min_front_dist_m": self._safe_float(min_front_dist_m, 0.0),
             "status": str(status),
         }
         if extra is not None:
-            entry["extra"] = dict(extra) if isinstance(extra, dict) else extra
+            if isinstance(extra, dict):
+                entry["extra"] = {
+                    k: (self._safe_float(v, 0.0) if isinstance(v, float) and not math.isfinite(v) else v)
+                    for k, v in extra.items()
+                }
+            else:
+                entry["extra"] = extra
 
-        self._handle.write(json.dumps(entry, ensure_ascii=False, default=_json_default) + "\n")
-        self.record_count += 1
+        line = json.dumps(entry, ensure_ascii=False, allow_nan=False, default=_json_default) + "\n"
+        with self._lock:
+            if self._closed or self._handle is None:
+                raise ValueError("Cannot record to a closed TelemetryRecorder.")
+            self._handle.write(line)
+            self.record_count += 1
 
     def flush(self) -> None:
         """Flush buffered telemetry lines to disk if the stream is open."""
-        if not self._closed and self._handle is not None:
-            self._handle.flush()
+        with self._lock:
+            if not self._closed and self._handle is not None:
+                self._handle.flush()
 
     def close(self) -> None:
         """Flush and close the underlying file stream idempotently."""
-        if not self._closed and self._handle is not None:
-            try:
-                self._handle.flush()
-            finally:
-                self._handle.close()
-                self._handle = None
-                self._closed = True
+        with self._lock:
+            if not self._closed and self._handle is not None:
+                try:
+                    self._handle.flush()
+                finally:
+                    self._handle.close()
+                    self._handle = None
+                    self._closed = True
 
 
 def iter_telemetry_replay(path: PathLike) -> Iterator[Dict[str, Any]]:
@@ -414,7 +433,9 @@ def detect_telemetry_anomalies(
 
     for idx, (raw, rec) in enumerate(zip(raw_items, items)):
         has_dist_key = isinstance(raw, dict) and (
-            "min_front_dist_m" in raw or "minFront" in raw or "min_front_dist" in raw
+            raw.get("min_front_dist_m") is not None
+            or raw.get("minFront") is not None
+            or raw.get("min_front_dist") is not None
         )
         if not has_dist_key:
             _flush_dip()
@@ -654,9 +675,11 @@ def generate_html_report(jsonl_path: PathLike, out_html_path: PathLike) -> str:
         const gw = tsCanvas.width - padL - padR;
         const gh = tsCanvas.height - padT - padB;
         const tMin = validTs[0].t, tMax = Math.max(tMin + 1e-3, validTs[validTs.length - 1].t);
-        const maxVal = 12.0;
+        const dataPeak = validTs.reduce((m, p) => Math.max(m, p.v || 0, p.tv || 0, p.mf || 0), 12.0);
+        const maxVal = Math.max(12.0, Math.ceil(dataPeak / 3.0) * 3.0);
         sctx.strokeStyle = "#1e293b"; sctx.lineWidth = 1;
-        for (const tick of [0, 3, 6, 9, 12]) {{
+        for (let i = 0; i <= 4; i++) {{
+          const tick = Math.round((maxVal * i) / 4);
           const py = padT + gh - (tick / maxVal) * gh;
           sctx.beginPath(); sctx.moveTo(padL, py); sctx.lineTo(padL + gw, py); sctx.stroke();
           sctx.fillStyle = "#94a3b8"; sctx.font = "11px monospace"; sctx.fillText(String(tick), 10, py + 4);

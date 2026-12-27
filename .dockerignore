@@ -21,6 +21,11 @@ venv/
 eval_outputs/
 .opencode/
 .launcher_state.json
+.ruff_cache/
+.trt_cache/
+.env
+.env.*
+logs/
 
 # Geçici / büyük ikili simülatör dosyaları
 DonkeySimLinux/
