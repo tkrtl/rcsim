@@ -2234,7 +2234,9 @@ function computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt = 1/60
             scrapeRecoveryDir: 1,
             scrapeCooldownTimer: 0.0,
             scrapeExitSlowTimer: 0.0,
-            stallAccumTimer: 0.0
+            stallAccumTimer: 0.0,
+            prevFrontLidar: LIDAR_MAX_RANGE,
+            lidarClosingSpeed: 0.0
         };
     }
     let state = obs._aiState;
@@ -2698,7 +2700,9 @@ function computePureSensorRivalControl(rival, dt = 1/60, allCars = [], providedL
             scrapeRecoveryDir: 1,
             scrapeCooldownTimer: 0.0,
             scrapeExitSlowTimer: 0.0,
-            stallAccumTimer: 0.0
+            stallAccumTimer: 0.0,
+            prevFrontLidar: LIDAR_MAX_RANGE,
+            lidarClosingSpeed: 0.0
         };
     }
     const state = rival._pureAiState;
@@ -2734,61 +2738,90 @@ function computePureSensorRivalControl(rival, dt = 1/60, allCars = [], providedL
         }
     }
 
-    // 2. Ego / peer-car LiDAR proximity check (strictly confirmed against rawRivalRanges)
-    const cosH = Math.cos(rHeading);
-    const sinH = Math.sin(rHeading);
+    // 2. 100% pure-LiDAR foreground cluster & frontal-proximity analyzer (zero peer-coordinate access)
     let nearestCarLidar = LIDAR_MAX_RANGE;
     let carAheadLidar = LIDAR_MAX_RANGE;
-    let carAheadSpeed = 0.0;
     let carAvoidAngle = 0.0;
+    const clusters = [];
+    let clStart = -1;
+    let clEnd = -1;
 
-    if (Array.isArray(allCars)) {
-        for (let i = 0; i < allCars.length; i++) {
-            const other = allCars[i];
-            if (!other || other === rival || other === rCar) continue;
-            if (rival.id !== undefined && other.id !== undefined && other.id === rival.id) continue;
-            if (other.cls !== undefined && other.cls > 0) continue;
-
-            const oCar = other.aiCar || other;
-            const ox = Number(oCar.x);
-            const oy = Number(oCar.y);
-            if (!Number.isFinite(ox) || !Number.isFinite(oy)) continue;
-            const dx = ox - rx;
-            const dy = oy - ry;
-            const distCenter = Math.hypot(dx, dy);
-            if (distCenter < 0.05 || distCenter > LIDAR_MAX_RANGE) continue;
-
-            const fwd = dx * cosH + dy * sinH;
-            const lat = -dx * sinH + dy * cosH;
-            const relAng = Math.atan2(lat, fwd);
-            if (Math.abs(relAng) > LIDAR_FOV_RAD * 0.5) continue;
-
-            let rayMin = LIDAR_MAX_RANGE;
-            for (let rIdx = 0; rIdx < nRays; rIdx++) {
-                if (Math.abs(relAngles[rIdx] - relAng) <= 0.14 && rawRivalRanges[rIdx] < rayMin) {
-                    rayMin = rawRivalRanges[rIdx];
-                }
+    for (let i = 0; i < nRays; i++) {
+        const a = relAngles[i];
+        const r = rawRivalRanges[i];
+        const inFov = Math.abs(a) <= (95.0 * Math.PI / 180.0);
+        const isFg = inFov && Number.isFinite(r) && r > 0.08 && r < 3.8;
+        if (isFg) {
+            if (clStart < 0) {
+                clStart = i;
+                clEnd = i;
+            } else if (Math.abs(r - rawRivalRanges[i - 1]) > 0.35) {
+                clusters.push([clStart, clEnd]);
+                clStart = i;
+                clEnd = i;
+            } else {
+                clEnd = i;
             }
-            if (rayMin >= LIDAR_MAX_RANGE - 0.15) continue;
-
-            const proxDist = Math.min(distCenter, rayMin + (other.radius || 0.22));
-            if (proxDist < nearestCarLidar) nearestCarLidar = proxDist;
-
-            if (fwd > 0.05 && Math.abs(lat) < 0.60 && rayMin < carAheadLidar) {
-                carAheadLidar = rayMin;
-                carAheadSpeed = Number.isFinite(Number(oCar.speed)) ? Number(oCar.speed) : 0.0;
-            }
-
-            if (fwd > -0.35 && fwd < 3.6 && Math.abs(lat) < 0.90 && rayMin < 3.8) {
-                const proxWeight = (3.8 - rayMin) / 3.8;
-                const latClearFactor = (0.90 - Math.abs(lat)) / 0.90;
-                const avoidSign = (Math.abs(lat) > 0.12)
-                    ? -Math.sign(lat)
-                    : ((corridor.leftSideDist >= corridor.rightSideDist) ? 1 : -1);
-                carAvoidAngle += avoidSign * 0.28 * proxWeight * latClearFactor;
-            }
+        } else if (clStart >= 0) {
+            clusters.push([clStart, clEnd]);
+            clStart = -1;
+            clEnd = -1;
         }
     }
+    if (clStart >= 0) clusters.push([clStart, clEnd]);
+
+    for (let c = 0; c < clusters.length; c++) {
+        const i0 = clusters[c][0];
+        const i1 = clusters[c][1];
+        let minR = LIDAR_MAX_RANGE;
+        let sumCos = 0.0;
+        let sumSin = 0.0;
+        let cnt = 0;
+        for (let k = i0; k <= i1; k++) {
+            const rk = rawRivalRanges[k];
+            const ak = relAngles[k];
+            if (rk < minR) minR = rk;
+            sumCos += Math.cos(ak);
+            sumSin += Math.sin(ak);
+            cnt++;
+        }
+        if (cnt < 2) continue;
+        const dTheta = Math.max(0.0, Math.abs(relAngles[i1] - relAngles[i0]));
+        const arcWidth = minR * dTheta;
+        // Accept vehicle/obstacle-sized clusters only; exclude continuous track walls
+        if (arcWidth < 0.12 || arcWidth > 1.35) continue;
+
+        const cAng = Math.atan2(sumSin, sumCos);
+        const fwd = minR * Math.cos(cAng);
+        const lat = minR * Math.sin(cAng);
+
+        if (minR < nearestCarLidar) nearestCarLidar = minR;
+        if (fwd > 0.05 && Math.abs(cAng) <= (14.0 * Math.PI / 180.0) && minR < carAheadLidar) {
+            carAheadLidar = minR;
+        }
+        if (fwd > -0.35 && fwd < 3.6 && Math.abs(lat) < 0.90) {
+            const proxWeight = (3.8 - minR) / 3.8;
+            const latClearFactor = (0.90 - Math.abs(lat)) / 0.90;
+            const avoidSign = (Math.abs(lat) > 0.12)
+                ? -Math.sign(lat)
+                : ((corridor.leftSideDist >= corridor.rightSideDist) ? 1 : -1);
+            carAvoidAngle += avoidSign * 0.28 * proxWeight * latClearFactor;
+        }
+    }
+
+    // Pure-LiDAR frontal distance fallback within +/-14 deg
+    for (let i = 0; i < nRays; i++) {
+        if (Math.abs(relAngles[i]) <= (14.0 * Math.PI / 180.0) && rawRivalRanges[i] < carAheadLidar) {
+            carAheadLidar = rawRivalRanges[i];
+        }
+    }
+    const prevFront = Number.isFinite(state.prevFrontLidar) ? state.prevFrontLidar : carAheadLidar;
+    const rawClosing = (prevFront - carAheadLidar) / Math.max(0.005, dtc);
+    const clampedClosing = Math.max(-8.0, Math.min(8.0, rawClosing));
+    const closeAlpha = 1.0 - Math.exp(-dtc / 0.12);
+    state.lidarClosingSpeed = (state.lidarClosingSpeed || 0.0) + closeAlpha * (clampedClosing - (state.lidarClosingSpeed || 0.0));
+    state.prevFrontLidar = carAheadLidar;
+    const carAheadSpeed = Math.max(0.0, rSpeed - state.lidarClosingSpeed);
 
     // 3. Pure LiDAR corridor centering + FTG gap steering + wall clearance buffer
     const sideDiff = Math.max(-1.2, Math.min(1.2, corridor.leftSideDist - corridor.rightSideDist));

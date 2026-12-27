@@ -28,7 +28,7 @@ class OnlineFrictionEstimator:
         min_steer_rad: float = 0.04,
         min_pred_ay_mps2: float = 5.2,
         alpha_down: float = 0.09,
-        alpha_up: float = 0.02,
+        alpha_up: float = 0.03,
         nominal_deadband: float = 0.94,
         steer_lpf_tau_s: float = 0.04,
         yaw_ref_tau_s: float = 0.11,
@@ -194,17 +194,19 @@ class OnlineFrictionEstimator:
                 self.mu_hat = (1.0 - self.alpha_up) * self.mu_hat + self.alpha_up * self.mu_nom
                 self.updates_count += 1
         elif ratio < 0.72:
-            # Distinguish true tire saturation from corner-exit unwinding lag.
+            # Distinguish true deep tire saturation from corner-exit unwinding or dry-hairpin transients.
             not_unwinding = abs(r_inst) >= 0.85 * r_ref_abs
             mu_obs = max(self.mu_min, min(self.mu_nom, max(mu_ay_meas, self.mu_nom * ratio)))
-            if not_unwinding and ay_pred_lpf >= 6.8:
+            if not_unwinding and ay_pred_lpf >= 7.5 and ratio < 0.72:
                 self._low_grip_steps += 1
                 self.mu_hat = (1.0 - self.alpha_down) * self.mu_hat + self.alpha_down * mu_obs
-                if self._low_grip_steps >= 10:
+                if self._low_grip_steps >= 14:
                     self._mu_peak_obs = (1.0 - self.alpha_down) * self._mu_peak_obs + self.alpha_down * mu_obs
                 self.updates_count += 1
-            elif not_unwinding:
-                self.mu_hat = (1.0 - self.alpha_down) * self.mu_hat + self.alpha_down * mu_obs
+            elif not_unwinding and ratio < 0.72:
+                self._low_grip_steps = max(0, self._low_grip_steps - 1)
+                a_mild = 0.35 * self.alpha_down
+                self.mu_hat = (1.0 - a_mild) * self.mu_hat + a_mild * mu_obs
                 self.updates_count += 1
             else:
                 self._low_grip_steps = 0

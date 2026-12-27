@@ -9,11 +9,12 @@ from collections import deque
 import math
 from typing import Any, Deque, Dict, Optional, Sequence, Set, Tuple, Union
 
+import cv2
 import numpy as np
 
 from config import load_config
 from core_racing_brain import CoreRacingBrain
-from track_and_physics import AckermannVehicle, LiDAR2D, RaceTrack, RealismConfig
+from track_and_physics import AckermannVehicle, LiDAR2D, Obstacle, RaceTrack, RealismConfig
 
 
 class SensorLatencyBuffer:
@@ -264,6 +265,61 @@ def _advance_sector(curr_sector: int, prev_sector: int, visited: Set[int]) -> in
     return curr_sector
 
 
+def corrupt_camera_frame(
+    frame_bgr: Optional[np.ndarray],
+    drop_prob: float = 0.10,
+    blur_sigma: float = 0.0,
+    brightness_jitter: float = 0.0,
+    rng: Optional[np.random.Generator] = None,
+) -> Optional[np.ndarray]:
+    """
+    Simulate realistic camera frame drops, optical defocus blur, and exposure
+    brightness jitter deterministically via ``rng``. Returns ``None`` when dropped.
+    """
+    if frame_bgr is None:
+        return None
+    generator = rng if rng is not None else np.random.default_rng()
+    p_drop = float(np.clip(drop_prob, 0.0, 1.0))
+    if p_drop > 0.0 and float(generator.random()) < p_drop:
+        return None
+
+    out = np.asarray(frame_bgr, dtype=np.uint8).copy()
+    sigma = max(0.0, float(blur_sigma))
+    if sigma > 0.0:
+        out = cv2.GaussianBlur(out, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    b_jit = max(0.0, float(brightness_jitter))
+    if b_jit > 0.0:
+        delta = float(generator.normal(0.0, b_jit))
+        out = np.clip(out.astype(np.float32) + delta, 0.0, 255.0).astype(np.uint8)
+    return out
+
+
+def corrupt_wheel_encoder_speed(
+    true_speed_mps: float,
+    slip_scale: float = 1.0,
+    noise_std_mps: float = 0.05,
+    dropout_prob: float = 0.02,
+    prev_speed_mps: float = 0.0,
+    rng: Optional[np.random.Generator] = None,
+) -> float:
+    """
+    Simulate wheel-encoder slip scaling, Gaussian velocity noise, and packet-freeze
+    dropouts returning ``prev_speed_mps``.
+    """
+    generator = rng if rng is not None else np.random.default_rng()
+    p_drop = float(np.clip(dropout_prob, 0.0, 1.0))
+    if p_drop > 0.0 and float(generator.random()) < p_drop:
+        return float(prev_speed_mps)
+
+    val = float(true_speed_mps) * float(slip_scale)
+    std = max(0.0, float(noise_std_mps))
+    if std > 0.0:
+        val += float(generator.normal(0.0, std))
+    if float(true_speed_mps) >= 0.0:
+        val = max(0.0, val)
+    return float(val)
+
+
 def run_sim_to_real_stress_test(
     delay_sec: float = 0.05,
     dropout_prob: float = 0.05,
@@ -273,11 +329,19 @@ def run_sim_to_real_stress_test(
     dt: float = 0.02,
     seed: int = 42,
     use_slip_compensation: bool = True,
+    with_obstacles: bool = False,
+    with_camera: bool = False,
+    camera_delay_sec: float = 0.08,
+    camera_drop_prob: float = 0.12,
+    camera_blur_sigma: float = 0.0,
+    encoder_slip_scale: float = 1.0,
+    encoder_noise_std_mps: float = 0.0,
+    encoder_dropout_prob: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Execute a closed-loop Sim-to-Real stress test under sensor latency, LiDAR
-    noise/dropout, realistic vehicle tire/ESC/servo physics, and extra servo
-    stiction/lag perturbations.
+    noise/dropout, realistic vehicle tire/ESC/servo physics, extra servo
+    stiction/lag perturbations, and optional multi-sensor camera/encoder/obstacle faults.
     """
     dt_f = float(dt)
     sim_sec_f = float(sim_sec)
@@ -295,6 +359,37 @@ def run_sim_to_real_stress_test(
     lidar = LiDAR2D(cfg=cfg, realism=RealismConfig(mode="ideal"))
     brain = CoreRacingBrain(cfg=cfg, strict_sensor_only=True, async_inference=False)
     brain.reset_launch_grace(2.2)
+
+    obstacles = []
+    if with_obstacles:
+        cl = track.cl_arr
+        n_cl = len(cl)
+        for k, frac in enumerate((0.18, 0.36, 0.58, 0.78)):
+            idx = int(frac * n_cl) % n_cl
+            tx, ty = float(track.tangents[idx, 0]), float(track.tangents[idx, 1])
+            nx, ny = -ty, tx
+            lat_off = 0.45 if (k % 2) == 0 else -0.45
+            ox = float(cl[idx, 0]) + lat_off * nx
+            oy = float(cl[idx, 1]) + lat_off * ny
+            if math.hypot(ox - 3.5, oy - 2.2) > 4.0:
+                obstacles.append(Obstacle(100 + k, 2, x=ox, y=oy))
+
+    renderer = None
+    cam_buffer = SensorLatencyBuffer(delay_sec=camera_delay_sec) if with_camera else None
+    if with_camera:
+        from camera_3d_renderer import Camera3DRenderer
+
+        renderer = Camera3DRenderer(cfg=cfg)
+    cam_rendered = 0
+    cam_dropped = 0
+    last_cam_frame: Optional[np.ndarray] = None
+
+    encoder_faults_active = (
+        abs(float(encoder_slip_scale) - 1.0) > 1e-9
+        or float(encoder_noise_std_mps) > 0.0
+        or float(encoder_dropout_prob) > 0.0
+    )
+    prev_enc_speed = 0.0
 
     rng = np.random.default_rng(int(seed))
     latency_buffer = SensorLatencyBuffer(delay_sec=delay_sec)
@@ -314,13 +409,13 @@ def run_sim_to_real_stress_test(
     num_steps = int(round(sim_sec_f / dt_f))
 
     try:
-        for _ in range(num_steps):
+        for step_idx in range(num_steps):
             raw_ranges, _, _ = lidar.scan(
                 vehicle.x,
                 vehicle.y,
                 vehicle.heading,
                 track.wall_segments,
-                [],
+                obstacles,
                 rng=rng,
             )
             corrupted_ranges = corrupt_lidar_scan(
@@ -336,6 +431,47 @@ def run_sim_to_real_stress_test(
             delayed_ranges = latency_buffer.pop_delayed(sim_time, default=last_delayed_ranges)
             last_delayed_ranges = delayed_ranges
 
+            delayed_cam_frame: Optional[np.ndarray] = None
+            if renderer is not None and cam_buffer is not None:
+                if (step_idx % 2) == 0:
+                    cam_raw, _ = renderer.render(
+                        vehicle.x,
+                        vehicle.y,
+                        vehicle.heading,
+                        track,
+                        obstacles,
+                        realism=realism_cfg,
+                        rng=rng,
+                        speed_mps=vehicle.speed,
+                        yaw_rate_rps=vehicle.yaw_rate_rps,
+                        pitch_offset_deg=vehicle.camera_pitch_offset_deg,
+                    )
+                    cam_rendered += 1
+                    cam_corrupted = corrupt_camera_frame(
+                        cam_raw,
+                        drop_prob=camera_drop_prob,
+                        blur_sigma=camera_blur_sigma,
+                        brightness_jitter=4.0 if camera_drop_prob > 0.0 else 0.0,
+                        rng=rng,
+                    )
+                    if cam_corrupted is None:
+                        cam_dropped += 1
+                    cam_buffer.push(sim_time, cam_corrupted)
+                delayed_cam_frame = cam_buffer.pop_delayed(sim_time, default=last_cam_frame)
+                last_cam_frame = delayed_cam_frame
+
+            reported_speed = float(vehicle.speed)
+            if encoder_faults_active:
+                reported_speed = corrupt_wheel_encoder_speed(
+                    reported_speed,
+                    slip_scale=encoder_slip_scale,
+                    noise_std_mps=encoder_noise_std_mps,
+                    dropout_prob=encoder_dropout_prob,
+                    prev_speed_mps=prev_enc_speed,
+                    rng=rng,
+                )
+                prev_enc_speed = reported_speed
+
             imu_yaw_rate: Optional[float] = None
             if use_slip_compensation:
                 imu = vehicle.read_imu(rng=rng)
@@ -345,8 +481,8 @@ def run_sim_to_real_stress_test(
                 ranges=delayed_ranges,
                 angle_min=float(lidar.relative_angles[0]),
                 angle_max=float(lidar.relative_angles[-1]),
-                current_speed_mps=vehicle.speed,
-                camera_frame_bgr=None,
+                current_speed_mps=reported_speed,
+                camera_frame_bgr=delayed_cam_frame,
                 dt=dt_f,
                 yaw_rate_rad_s=imu_yaw_rate,
             )
@@ -364,7 +500,7 @@ def run_sim_to_real_stress_test(
             vehicle.target_steer = actuated_steer
             vehicle.target_speed = float(ctrl.target_speed_mps)
             vehicle.emergency_brake = bool(ctrl.emergency_brake)
-            vehicle.update(dt_f, track)
+            vehicle.update(dt_f, track, obstacles=obstacles)
 
             steer_history.append(float(vehicle.steer))
             distance_m += abs(vehicle.speed) * dt_f
@@ -401,4 +537,12 @@ def run_sim_to_real_stress_test(
         "avg_speed_mps": round(avg_speed_mps, 3),
         "steer_rms_rate_deg_s": round(steer_rms_rate_deg_s, 3),
         "sim_time_sec": round(sim_time, 3),
+        "multi_sensor_faults": {
+            "with_obstacles": bool(with_obstacles),
+            "obstacles_count": len(obstacles),
+            "with_camera": bool(with_camera),
+            "camera_frames_rendered": int(cam_rendered),
+            "camera_frames_dropped": int(cam_dropped),
+            "encoder_faults_active": bool(encoder_faults_active),
+        },
     }

@@ -15,7 +15,7 @@ import argparse
 import json
 import math
 import os
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
@@ -26,6 +26,7 @@ from competition_env import (
     build_competition_scenario,
 )
 from config import configure_windows_console_utf8, load_config
+from control_modules import LiveCityRouteTracker
 from core_racing_brain import CoreRacingBrain
 from fusion_and_controller import SensorFusionAndController, YOLOInferenceEngine
 from telemetry_recorder import TelemetryRecorder
@@ -193,6 +194,9 @@ def run_headless_evaluation(
         referee = CompetitionReferee(profile=default_profile, track=track, obstacles=obstacles, cfg=cfg)
 
     lidar = LiDAR2D(cfg=cfg, realism=realism_cfg)
+    city_router: Optional[LiveCityRouteTracker] = (
+        LiveCityRouteTracker.for_track(track) if profile_key == "bfmc_smart_city" else None
+    )
 
     # use_onnx=True ise kamera otomatik açılır ve GT kutuları pure_onnx=True ile gizlenir
     use_cam_render = bool(with_camera or effective_white_line or use_onnx)
@@ -329,6 +333,15 @@ def run_headless_evaluation(
                 vehicle.emergency_brake = bool(ctrl.emergency_brake)
                 telemetry = {"active_sign_rule": ctrl.status_text, "min_front_dist_m": ctrl.min_front_dist_m}
 
+            if city_router is not None:
+                if isinstance(telemetry, dict):
+                    rule_txt = f"{telemetry.get('active_sign_rule') or ''} {telemetry.get('status') or ''}".upper()
+                    if "SIGN_NO_ENTRY" in rule_txt:
+                        city_router.report_hazard_ahead(vehicle.x, vehicle.y, vehicle.heading, "sign_no_entry")
+                guidance = city_router.get_guidance(vehicle.x, vehicle.y, vehicle.heading)
+                if guidance["active_detour"]:
+                    vehicle.target_speed = min(vehicle.target_speed, float(guidance["speed_limit_mps"]))
+
             vehicle.update(dt, track, obstacles=active_obstacles)
             referee.step(dt, vehicle, track, active_obstacles, telemetry)
 
@@ -447,6 +460,8 @@ def run_headless_evaluation(
     }
     if telemetry_path is not None:
         report["telemetry_path"] = telemetry_path
+    if city_router is not None:
+        report["city_router"] = city_router.snapshot()
     return report
 
 
