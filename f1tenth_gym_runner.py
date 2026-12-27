@@ -30,6 +30,7 @@ from control_modules import (
 )
 from core_racing_brain import CoreRacingBrain
 from perception_tracker import LidarRivalTracker
+from slam_graph import PoseGraphSLAM, align_trajectory_se2_ate
 from slam_mapper import (
     OccupancyGridMapper,
     ParticleFilterLocalizer,
@@ -508,6 +509,10 @@ def run_f1tenth_race(
     lidar_dropout_prob: float = 0.0,
     action_delay_steps: int = 0,
     rival_speed_scale: float = 0.68,
+    use_icp_slam: bool = False,
+    odom_v_noise_std: float = 0.0,
+    odom_yaw_noise_std: float = 0.0,
+    odom_yaw_bias_rps: float = 0.0,
 ) -> Dict[str, Any]:
     """Resmi F1TENTH Gym ortamında yarış koşturur ve özet metrik sözlüğü döndürür."""
     ctrl_mode = str(controller).strip().lower()
@@ -586,6 +591,13 @@ def run_f1tenth_race(
         if (float(lidar_noise_std_m) > 0.0 or float(lidar_dropout_prob) > 0.0)
         else None
     )
+    has_odom_noise = (
+        float(odom_v_noise_std) > 0.0
+        or float(odom_yaw_noise_std) > 0.0
+        or abs(float(odom_yaw_bias_rps)) > 0.0
+    )
+    odom_rng = np.random.default_rng(int(seed) + 2027) if has_odom_noise else None
+    icp_slam_active = bool(slam_racing and (use_icp_slam or has_odom_noise))
     delay_len = max(0, int(action_delay_steps))
     action_queue: Deque[Tuple[float, float]] = deque(maxlen=max(1, delay_len + 1))
 
@@ -643,6 +655,8 @@ def run_f1tenth_race(
 
     recorder: Optional[TelemetryRecorder] = TelemetryRecorder(record_telemetry) if record_telemetry else None
     grid_mapper: Optional[OccupancyGridMapper] = None
+    pose_graph_slam: Optional[PoseGraphSLAM] = None
+    gt_kf_xy: List[Tuple[float, float]] = []
     localizer: Optional[ParticleFilterLocalizer] = None
     opt_raceline: Optional[np.ndarray] = None
     opt_speeds: Optional[np.ndarray] = None
@@ -658,7 +672,11 @@ def run_f1tenth_race(
     mpcc_ctrl: Optional[RacelineMPCCController] = None
     frenet_planner: Optional[FrenetOvertakePlanner] = None
     if slam_racing:
-        grid_mapper = _create_slam_mapper(unwrapped, float(obs["poses_x"][0]), float(obs["poses_y"][0]))
+        if icp_slam_active:
+            grid_mapper = _create_slam_mapper(unwrapped, 0.0, 0.0)
+            pose_graph_slam = PoseGraphSLAM(grid_mapper, init_pose=(0.0, 0.0, 0.0))
+        else:
+            grid_mapper = _create_slam_mapper(unwrapped, float(obs["poses_x"][0]), float(obs["poses_y"][0]))
         if ctrl_mode == "lqr":
             lqr_allowed_keys = {
                 "q_ey",
@@ -796,6 +814,16 @@ def run_f1tenth_race(
             ego_speed = float(vels_x[0])
             ego_vy = float(vels_y[0]) if vels_y is not None else 0.0
             ego_yaw_rate = float(obs["ang_vels_z"][0]) if "ang_vels_z" in obs else 0.0
+            if odom_rng is not None:
+                odom_v = ego_speed + float(odom_rng.normal(0.0, float(odom_v_noise_std)))
+                odom_yr = (
+                    ego_yaw_rate
+                    + float(odom_yaw_bias_rps)
+                    + float(odom_rng.normal(0.0, float(odom_yaw_noise_std)))
+                )
+            else:
+                odom_v = ego_speed
+                odom_yr = ego_yaw_rate
             speeds.append(ego_speed)
 
             if scan_angles is None or len(scan_angles) != len(ego_scan):
@@ -854,19 +882,8 @@ def run_f1tenth_race(
                 rivals_rel = [(rx, ry) for rx, ry, _vx, _vy in rivals_rel_state]
 
             if slam_racing and not phase2_active and grid_mapper is not None:
-                if (
-                    last_map_pose is None
-                    or math.hypot(ego_x - last_map_pose[0], ego_y - last_map_pose[1]) >= 0.18
-                    or abs(((ego_theta - last_map_pose[2] + math.pi) % (2.0 * math.pi)) - math.pi) >= 0.08
-                ):
-                    map_range_m = min(15.0, scan_max_range)
-                    if hasattr(grid_mapper, "ensure_bounds"):
-                        grid_mapper.ensure_bounds(
-                            ego_x - map_range_m - 2.0,
-                            ego_y - map_range_m - 2.0,
-                            ego_x + map_range_m + 2.0,
-                            ego_y + map_range_m + 2.0,
-                        )
+                map_range_m = min(15.0, scan_max_range)
+                if pose_graph_slam is not None:
                     map_scan = _mask_rivals_in_scan(
                         ego_scan,
                         scan_angles,
@@ -874,19 +891,50 @@ def run_f1tenth_race(
                         half_width_m=0.42,
                         max_dist_m=8.0,
                     )
-                    grid_mapper.update_scan(
-                        ego_x,
-                        ego_y,
-                        ego_theta,
+                    prev_kf_count = len(pose_graph_slam.nodes)
+                    pose_graph_slam.step(
+                        odom_v,
+                        odom_yr,
+                        timestep,
                         map_scan,
                         scan_angles,
                         max_range_m=map_range_m,
                     )
-                    last_map_pose = (ego_x, ego_y, ego_theta)
+                    if len(pose_graph_slam.nodes) > prev_kf_count:
+                        gt_kf_xy.append((ego_x, ego_y))
+                else:
+                    if (
+                        last_map_pose is None
+                        or math.hypot(ego_x - last_map_pose[0], ego_y - last_map_pose[1]) >= 0.18
+                        or abs(((ego_theta - last_map_pose[2] + math.pi) % (2.0 * math.pi)) - math.pi) >= 0.08
+                    ):
+                        if hasattr(grid_mapper, "ensure_bounds"):
+                            grid_mapper.ensure_bounds(
+                                ego_x - map_range_m - 2.0,
+                                ego_y - map_range_m - 2.0,
+                                ego_x + map_range_m + 2.0,
+                                ego_y + map_range_m + 2.0,
+                            )
+                        map_scan = _mask_rivals_in_scan(
+                            ego_scan,
+                            scan_angles,
+                            rivals_rel,
+                            half_width_m=0.42,
+                            max_dist_m=8.0,
+                        )
+                        grid_mapper.update_scan(
+                            ego_x,
+                            ego_y,
+                            ego_theta,
+                            map_scan,
+                            scan_angles,
+                            max_range_m=map_range_m,
+                        )
+                        last_map_pose = (ego_x, ego_y, ego_theta)
 
-                if last_traj_xy is None or math.hypot(ego_x - last_traj_xy[0], ego_y - last_traj_xy[1]) >= 0.25:
-                    slam_traj_xy.append((ego_x, ego_y))
-                    last_traj_xy = (ego_x, ego_y)
+                    if last_traj_xy is None or math.hypot(ego_x - last_traj_xy[0], ego_y - last_traj_xy[1]) >= 0.25:
+                        slam_traj_xy.append((ego_x, ego_y))
+                        last_traj_xy = (ego_x, ego_y)
 
             brain_kwargs: Dict[str, Any] = {
                 "ranges": ego_scan,
@@ -913,12 +961,22 @@ def run_f1tenth_race(
                 and opt_raceline is not None
                 and opt_speeds is not None
             ):
+                pf_noise_xy = (
+                    max(0.01, 0.5 * float(odom_v_noise_std) * timestep + 0.015)
+                    if has_odom_noise
+                    else 0.01
+                )
+                pf_noise_th = (
+                    max(0.008, (float(odom_yaw_noise_std) + abs(float(odom_yaw_bias_rps))) * timestep * 2.5 + 0.012)
+                    if has_odom_noise
+                    else 0.008
+                )
                 localizer.predict(
-                    v_mps=ego_speed,
-                    yaw_rate_rad_s=ego_yaw_rate,
+                    v_mps=odom_v if icp_slam_active else ego_speed,
+                    yaw_rate_rad_s=odom_yr if icp_slam_active else ego_yaw_rate,
                     dt=timestep,
-                    pos_noise_xy=0.01,
-                    pos_noise_theta=0.008,
+                    pos_noise_xy=pf_noise_xy,
+                    pos_noise_theta=pf_noise_th,
                 )
                 pf_update_interval = 1 if (profile_mode == "championship" or ego_speed > 6.5) else 2
                 pf_subsample = 16 if profile_mode == "championship" else 18
@@ -1261,9 +1319,30 @@ def run_f1tenth_race(
                     print(f"[F1TENTH] {map_name} | Tur {ego_laps}/{target_laps} tamamlandı ({lap_dur:.2f}s)")
 
                 if slam_racing and ego_laps >= 1 and not phase2_active and ego_laps < int(target_laps):
-                    if grid_mapper is not None and len(slam_traj_xy) >= 4:
+                    pg_stats: Optional[Dict[str, Any]] = None
+                    if pose_graph_slam is not None and len(pose_graph_slam.nodes) >= 4:
+                        pg_stats = pose_graph_slam.finalize_loop_closure_and_rebuild(
+                            max_range_m=min(15.0, scan_max_range)
+                        )
+                        traj_for_opt = pose_graph_slam.get_trajectory_xy()
+                        if len(gt_kf_xy) >= 2:
+                            gt_arr = np.asarray(gt_kf_xy, dtype=np.float64)
+                            pg_stats["slam_ate_rmse_m"] = round(
+                                align_trajectory_se2_ate(traj_for_opt, gt_arr), 4
+                            )
+                            pg_stats["odom_ate_rmse_m"] = round(
+                                align_trajectory_se2_ate(pose_graph_slam.get_odom_trajectory_xy(), gt_arr), 4
+                            )
+                        init_pf_x, init_pf_y, init_pf_th = pose_graph_slam.current_pose
+                    else:
+                        traj_for_opt = np.asarray(slam_traj_xy, dtype=np.float64)
+                        init_pf_x = float(obs["poses_x"][0])
+                        init_pf_y = float(obs["poses_y"][0])
+                        init_pf_th = float(obs["poses_theta"][0])
+
+                    if grid_mapper is not None and len(traj_for_opt) >= 4:
                         centerline, half_width_m, left_hw, right_hw = _extract_closed_centerline_and_widths(
-                            np.asarray(slam_traj_xy, dtype=np.float64),
+                            traj_for_opt,
                             grid_mapper,
                         )
                         phase2_half_width_m = half_width_m
@@ -1284,7 +1363,7 @@ def run_f1tenth_race(
                                 "iters": 40,
                             }
                             pf_particles = 200
-                            pf_std_xy, pf_std_theta = 0.20, 0.06
+                            pf_std_xy, pf_std_theta = (0.30, 0.10) if pose_graph_slam is not None else (0.20, 0.06)
                         else:
                             opt_kwargs = {
                                 "half_width_m": half_width_m,
@@ -1296,7 +1375,7 @@ def run_f1tenth_race(
                                 "iters": 30,
                             }
                             pf_particles = 150
-                            pf_std_xy, pf_std_theta = 0.25, 0.08
+                            pf_std_xy, pf_std_theta = (0.32, 0.10) if pose_graph_slam is not None else (0.25, 0.08)
                         if supports_opt_solver:
                             opt_kwargs["solver"] = "qp"
                         if supports_opt_vswitch:
@@ -1311,9 +1390,9 @@ def run_f1tenth_race(
                         opt_speeds = opt_res["speeds"]
                         localizer = ParticleFilterLocalizer(grid_mapper, num_particles=pf_particles, seed=int(seed))
                         localizer.initialize_around(
-                            float(obs["poses_x"][0]),
-                            float(obs["poses_y"][0]),
-                            float(obs["poses_theta"][0]),
+                            init_pf_x,
+                            init_pf_y,
+                            init_pf_th,
                             std_xy=pf_std_xy,
                             std_theta=pf_std_theta,
                         )
@@ -1324,6 +1403,8 @@ def run_f1tenth_race(
                             "orig_mean_curv": round(float(opt_res["orig_mean_curv"]), 5),
                             "opt_mean_curv": round(float(opt_res["opt_mean_curv"]), 5),
                         }
+                        if pg_stats is not None:
+                            slam_opt_info["icp_slam"] = pg_stats
                         if "solver_used" in opt_res:
                             slam_opt_info["solver_used"] = opt_res["solver_used"]
                         if "peak_curv_orig" in opt_res:
@@ -1377,6 +1458,7 @@ def run_f1tenth_race(
         "wall_time_sec": wall_time,
         "headless": not use_gui,
         "slam_racing": bool(slam_racing),
+        "icp_slam": bool(icp_slam_active),
         "controller": ctrl_mode,
         "race_profile": profile_mode,
         "frenet_overtake": bool(frenet_overtake),
@@ -1409,6 +1491,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--headless", action="store_true", help="Pencere açmadan maksimum hızda koştur")
     parser.add_argument("--oracle-rival", action="store_true", help="Rakip pozisyonu için saf LiDAR yerine simülatör oracle poses_x/poses_y kullan")
     parser.add_argument("--slam-racing", action="store_true", help="1. turda SLAM haritalama yap, 2+ turlarda AMCL + optimize yarış çizgisi kullan")
+    parser.add_argument("--icp-slam", action="store_true", help="1. turda ground-truth kullanmadan 2B ICP + Pose-Graph SLAM etkinleştir")
+    parser.add_argument("--odom-v-noise", type=float, default=0.0, help="Odometri hız Gauss gürültü std (m/s)")
+    parser.add_argument("--odom-yaw-noise", type=float, default=0.0, help="Odometri açısal hız Gauss gürültü std (rad/s)")
+    parser.add_argument("--odom-yaw-bias", type=float, default=0.0, help="Sabit jiroskop sapma/bias değeri (rad/s)")
     parser.add_argument(
         "--race-profile",
         choices=("standard", "championship"),
@@ -1467,6 +1553,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         frenet_overtake=args.frenet_overtake,
         race_profile=args.race_profile,
         rival_speed_scale=args.rival_speed_scale,
+        use_icp_slam=args.icp_slam,
+        odom_v_noise_std=args.odom_v_noise,
+        odom_yaw_noise_std=args.odom_yaw_noise,
+        odom_yaw_bias_rps=args.odom_yaw_bias,
     )
     if args.json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))

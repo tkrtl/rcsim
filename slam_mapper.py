@@ -1292,3 +1292,6 @@ def optimize_raceline_and_speed(
             }
         )
     return result
+
+
+from slam_graph import PoseGraphSLAM, ScanMatcher2D  # noqa: E402, F401
