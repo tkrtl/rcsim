@@ -1,0 +1,732 @@
+"""
+Constrained receding-horizon pure-NumPy Model Predictive Contouring Controller
+(MPCC) for closed F1TENTH racelines.
+
+Parameterizes control trajectories over a receding horizon with a 5-DOF spline
+basis ``(d_steer_0, d_steer_mid, d_steer_end, v_scale_near, v_scale_far)`` and
+evaluates vectorized nonlinear dynamic-understeer bicycle rollouts with explicit
+penalties for:
+- contouring error, lag error, heading error, and arc-length progress,
+- track boundary margins (``half_width_m - car_margin_m``),
+- coupled lateral/longitudinal friction circle saturation,
+- ellipsoidal multi-rival collision avoidance (``1.10 m x 0.58 m``),
+- steering-rate and acceleration smoothness.
+"""
+
+import math
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+
+def _wrap_angle(angle: float) -> float:
+    return (angle + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def _wrap_angle_np(angles: np.ndarray) -> np.ndarray:
+    return (angles + np.pi) % (2.0 * np.pi) - np.pi
+
+
+def _cyclic_smooth_1d(arr: np.ndarray, passes: int = 2) -> np.ndarray:
+    out = np.asarray(arr, dtype=np.float64).copy()
+    if out.size < 3:
+        return out
+    for _ in range(max(0, int(passes))):
+        out = 0.25 * np.roll(out, 1) + 0.5 * out + 0.25 * np.roll(out, -1)
+    return out
+
+
+class RacelineMPCCController:
+    """Fast pure-NumPy receding-horizon MPCC with friction & rival constraints."""
+
+    def __init__(
+        self,
+        horizon: int = 10,
+        dt_mpc: float = 0.06,
+        q_contour: float = 4.5,
+        q_lag: float = 1.2,
+        q_heading: float = 1.6,
+        q_progress: float = 1.35,
+        r_steer_rate: float = 2.4,
+        r_accel: float = 0.15,
+        w_boundary: float = 120.0,
+        w_friction: float = 240.0,
+        w_rival: float = 220.0,
+        mu_nom: float = 1.0489,
+        k_us: float = 0.0022,
+        sv_max: float = 3.2,
+        a_max: float = 9.0,
+        a_brake: float = 9.5,
+        car_margin_m: float = 0.32,
+        speed_scale: float = 1.0,
+        gravity: float = 9.81,
+        v_min_ctrl: float = 1.0,
+    ) -> None:
+        self.horizon = max(4, min(20, int(horizon)))
+        self.dt_mpc = max(0.02, min(0.15, float(dt_mpc)))
+        self.q_contour = max(0.0, float(q_contour))
+        self.q_lag = max(0.0, float(q_lag))
+        self.q_heading = max(0.0, float(q_heading))
+        self.q_progress = max(0.0, float(q_progress))
+        self.r_steer_rate = max(0.0, float(r_steer_rate))
+        self.r_accel = max(0.0, float(r_accel))
+        self.w_boundary = max(0.0, float(w_boundary))
+        self.w_friction = max(0.0, float(w_friction))
+        self.w_rival = max(0.0, float(w_rival))
+        self.mu_nom = max(0.2, float(mu_nom))
+        self.k_us = float(k_us)
+        self.sv_max = max(0.5, float(sv_max))
+        self.a_max = max(0.5, float(a_max))
+        self.a_brake = max(0.5, float(a_brake))
+        self.car_margin_m = max(0.05, float(car_margin_m))
+        self.speed_scale = max(0.2, float(speed_scale))
+        self.gravity = max(1.0, float(gravity))
+        self.v_min_ctrl = max(0.2, float(v_min_ctrl))
+
+        # Precompute smooth 3-knot spline basis weights over horizon steps (H, 3)
+        u_h = np.linspace(0.0, 1.0, self.horizon, dtype=np.float64)
+        # Quadratic Lagrange basis anchored at u = 0, 0.5, 1.0
+        b0 = (u_h - 0.5) * (u_h - 1.0) / 0.5
+        b1 = -u_h * (u_h - 1.0) / 0.25
+        b2 = u_h * (u_h - 0.5) / 0.5
+        self._steer_basis = np.column_stack([b0, b1, b2])  # (H, 3)
+        # Smooth near/far blend for 2 velocity-scale DOFs (H, 2)
+        h_s = 3.0 * (u_h ** 2) - 2.0 * (u_h ** 3)
+        self._vel_basis = np.column_stack([1.0 - h_s, h_s])  # (H, 2)
+
+        # Deterministic structured + local exploration offsets for Round 1 (zero RNG drift)
+        self._init_offsets = self._build_initial_candidate_bank()
+        self._refine_offsets = self._build_refinement_bank()
+
+        self._geom_cache_key: Optional[Tuple[Any, ...]] = None
+        self._geom_cache_val: Optional[Dict[str, Any]] = None
+        self._warm_u: np.ndarray = np.array([0.0, 0.0, 0.0, 1.0, 1.0], dtype=np.float64)
+        self._prev_delta: Optional[float] = None
+
+    @staticmethod
+    def _build_initial_candidate_bank() -> np.ndarray:
+        """Build deterministic 45-candidate 5-DOF offset bank for Round-1 rollout."""
+        rows: List[List[float]] = [
+            [0.0, 0.0, 0.0, 0.0, 0.0],  # Warm-start / baseline
+        ]
+        # Uniform steering sweeps (fast tracking & sharp turn-in/out)
+        for ds in (-0.28, -0.18, -0.10, -0.045, 0.045, 0.10, 0.18, 0.28):
+            rows.append([ds, ds, ds * 0.7, 0.0, 0.0])
+        # Lead-in / recovery steering shapes
+        for d0, d1, d2 in (
+            (-0.22, -0.10, 0.04),
+            (0.22, 0.10, -0.04),
+            (-0.14, 0.06, 0.08),
+            (0.14, -0.06, -0.08),
+            (-0.18, -0.22, -0.12),
+            (0.18, 0.22, 0.12),
+            (-0.08, -0.18, -0.12),
+            (0.08, 0.18, 0.12),
+            (-0.34, -0.22, -0.05),
+            (0.34, 0.22, 0.05),
+            (-0.12, 0.12, -0.05),
+            (0.12, -0.12, 0.05),
+        ):
+            rows.append([d0, d1, d2, 0.0, 0.0])
+        # Braking / speed-modulation candidates paired with steering corrections
+        for d0 in (-0.16, -0.07, 0.0, 0.07, 0.16):
+            rows.append([d0, d0 * 0.85, d0 * 0.4, -0.18, -0.18])
+            rows.append([d0, d0 * 0.85, d0 * 0.4, -0.35, -0.25])
+            rows.append([d0, d0 * 0.85, d0 * 0.4, -0.50, -0.40])
+            rows.append([d0, d0 * 0.85, d0 * 0.4, 0.08, 0.08])
+        # Deep rival-evasion + brake pairs
+        for d0 in (-0.28, -0.18, 0.18, 0.28):
+            rows.append([d0, d0 * 0.65, -d0 * 0.15, -0.22, -0.15])
+        return np.asarray(rows, dtype=np.float64)
+
+    @staticmethod
+    def _build_refinement_bank() -> np.ndarray:
+        """Build deterministic 25-candidate local refinement bank for Round 2."""
+        rows: List[List[float]] = [[0.0, 0.0, 0.0, 0.0, 0.0]]
+        for d0 in (-0.06, -0.028, 0.028, 0.06):
+            rows.append([d0, 0.0, 0.0, 0.0, 0.0])
+            rows.append([d0, d0 * 0.7, 0.0, 0.0, 0.0])
+            rows.append([d0, d0 * 0.9, d0 * 0.5, 0.0, 0.0])
+        for d1 in (-0.05, -0.022, 0.022, 0.05):
+            rows.append([0.0, d1, d1 * 0.5, 0.0, 0.0])
+        for dv_n, dv_f in (
+            (-0.14, -0.10),
+            (-0.07, -0.05),
+            (0.06, 0.04),
+            (0.12, 0.08),
+            (-0.10, 0.0),
+            (0.0, -0.12),
+            (-0.22, -0.18),
+            (0.05, -0.08),
+        ):
+            rows.append([0.0, 0.0, 0.0, dv_n, dv_f])
+        return np.asarray(rows, dtype=np.float64)
+
+    def reset(self) -> None:
+        """Reset warm-start control spline and steering state."""
+        self._warm_u = np.array([0.0, 0.0, 0.0, 1.0, 1.0], dtype=np.float64)
+        self._prev_delta = None
+
+    @staticmethod
+    def _build_raceline_geometry(raceline: np.ndarray) -> Dict[str, Any]:
+        pts = np.asarray(raceline, dtype=np.float64)
+        n = len(pts)
+        nxt = np.roll(pts, -1, axis=0)
+        prv = np.roll(pts, 1, axis=0)
+        seg_vecs = nxt - pts
+        seg_ds = np.linalg.norm(seg_vecs, axis=1)
+        seg_ds_safe = np.maximum(seg_ds, 1e-6)
+        seg_unit = seg_vecs / seg_ds_safe[:, None]
+        cum_s = np.concatenate([[0.0], np.cumsum(seg_ds_safe)])
+        total_len = max(float(cum_s[-1]), 1e-6)
+
+        a = pts - prv
+        b = nxt - pts
+        c = nxt - prv
+        cross = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
+        denom = np.maximum(
+            np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1) * np.linalg.norm(c, axis=1),
+            1e-9,
+        )
+        kappa = _cyclic_smooth_1d(2.0 * cross / denom, passes=2)
+
+        tan_vecs = nxt - prv
+        tan_norms = np.maximum(np.linalg.norm(tan_vecs, axis=1, keepdims=True), 1e-9)
+        tangents = tan_vecs / tan_norms
+        normals = np.stack([-tangents[:, 1], tangents[:, 0]], axis=1)
+
+        return {
+            "pts": pts,
+            "n": n,
+            "seg_vecs": seg_vecs,
+            "seg_ds": seg_ds_safe,
+            "seg_unit": seg_unit,
+            "cum_s": cum_s,
+            "total_len": total_len,
+            "kappa": kappa,
+            "tangents": tangents,
+            "normals": normals,
+            "pts_wrap": np.vstack([pts, pts[0:1]]),
+            "tan_wrap": np.vstack([tangents, tangents[0:1]]),
+            "nrm_wrap": np.vstack([normals, normals[0:1]]),
+            "kappa_wrap": np.concatenate([kappa, kappa[0:1]]),
+        }
+
+    def _get_geometry(self, raceline: np.ndarray) -> Dict[str, Any]:
+        n = len(raceline)
+        key = (
+            id(raceline),
+            raceline.shape,
+            float(raceline[0, 0]),
+            float(raceline[0, 1]),
+            float(raceline[n // 2, 0]),
+            float(raceline[-1, 1]),
+        )
+        if self._geom_cache_key != key or self._geom_cache_val is None:
+            self._geom_cache_val = self._build_raceline_geometry(raceline)
+            self._geom_cache_key = key
+        return self._geom_cache_val
+
+    @staticmethod
+    def _project_pose(
+        px: float,
+        py: float,
+        geom: Dict[str, Any],
+    ) -> Tuple[float, float, float, float, int]:
+        """Project ``(px, py)`` continuously onto adjacent closed-raceline segments."""
+        pts = geom["pts"]
+        n = geom["n"]
+        seg_vecs = geom["seg_vecs"]
+        seg_ds = geom["seg_ds"]
+        cum_s = geom["cum_s"]
+        total_len = geom["total_len"]
+        tangents = geom["tangents"]
+        kappa_arr = geom["kappa"]
+
+        dx = pts[:, 0] - px
+        dy = pts[:, 1] - py
+        closest_idx = int(np.argmin(dx * dx + dy * dy))
+
+        best_dist2 = float("inf")
+        best_s = float(cum_s[closest_idx])
+        best_proj_x = float(pts[closest_idx, 0])
+        best_proj_y = float(pts[closest_idx, 1])
+        best_tx = float(tangents[closest_idx, 0])
+        best_ty = float(tangents[closest_idx, 1])
+        best_kappa = float(kappa_arr[closest_idx])
+
+        for seg_idx in ((closest_idx - 1) % n, closest_idx):
+            p0x = float(pts[seg_idx, 0])
+            p0y = float(pts[seg_idx, 1])
+            svx = float(seg_vecs[seg_idx, 0])
+            svy = float(seg_vecs[seg_idx, 1])
+            sv_len2 = svx * svx + svy * svy
+            if sv_len2 <= 1e-12:
+                continue
+            t_frac = max(0.0, min(1.0, ((px - p0x) * svx + (py - p0y) * svy) / sv_len2))
+            proj_x = p0x + t_frac * svx
+            proj_y = p0y + t_frac * svy
+            dist2 = (px - proj_x) ** 2 + (py - proj_y) ** 2
+            if dist2 < best_dist2:
+                best_dist2 = dist2
+                best_proj_x = proj_x
+                best_proj_y = proj_y
+                best_s = (float(cum_s[seg_idx]) + t_frac * float(seg_ds[seg_idx])) % total_len
+                nxt_idx = (seg_idx + 1) % n
+                tx = (1.0 - t_frac) * float(tangents[seg_idx, 0]) + t_frac * float(tangents[nxt_idx, 0])
+                ty = (1.0 - t_frac) * float(tangents[seg_idx, 1]) + t_frac * float(tangents[nxt_idx, 1])
+                tn = math.hypot(tx, ty)
+                if tn > 1e-9:
+                    best_tx, best_ty = tx / tn, ty / tn
+                else:
+                    best_tx = float(geom["seg_unit"][seg_idx, 0])
+                    best_ty = float(geom["seg_unit"][seg_idx, 1])
+                best_kappa = (1.0 - t_frac) * float(kappa_arr[seg_idx]) + t_frac * float(kappa_arr[nxt_idx])
+
+        e_y_raw = (px - best_proj_x) * (-best_ty) + (py - best_proj_y) * best_tx
+        theta_ref = math.atan2(best_ty, best_tx)
+        return best_s, e_y_raw, theta_ref, best_kappa, closest_idx
+
+    def _prepare_rivals_world(
+        self,
+        rivals: Optional[Sequence[Tuple[float, ...]]],
+        pose_x: float,
+        pose_y: float,
+        pose_theta: float,
+        ego_speed: float,
+    ) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+        """Convert ego-relative rivals to world-frame constant-velocity trajectories ``(R, H)``."""
+        if not rivals:
+            return None
+        cos_e = math.cos(pose_theta)
+        sin_e = math.sin(pose_theta)
+        v_e = max(0.0, ego_speed)
+        r_list: List[Tuple[float, float, float, float, float, float]] = []
+        for r in rivals:
+            if len(r) < 2:
+                continue
+            rx = float(r[0])
+            ry = float(r[1])
+            if not (math.isfinite(rx) and math.isfinite(ry)):
+                continue
+            if rx < -0.5 or math.hypot(rx, ry) > 10.5:
+                continue
+            vx_rel = float(r[2]) if len(r) >= 3 and math.isfinite(float(r[2])) else 0.0
+            vy_rel = float(r[3]) if len(r) >= 4 and math.isfinite(float(r[3])) else 0.0
+            wx0 = pose_x + cos_e * rx - sin_e * ry
+            wy0 = pose_y + sin_e * rx + cos_e * ry
+            # World rival velocity from ego frame velocity + relative velocity
+            vx_r_e = v_e + vx_rel
+            vy_r_e = vy_rel
+            wvx = cos_e * vx_r_e - sin_e * vy_r_e
+            wvy = sin_e * vx_r_e + cos_e * vy_r_e
+            spd_r = math.hypot(wvx, wvy)
+            if spd_r > 0.4:
+                ct, st = wvx / spd_r, wvy / spd_r
+            else:
+                ct, st = cos_e, sin_e
+            r_list.append((wx0, wy0, wvx, wvy, ct, st))
+        if not r_list:
+            return None
+        arr = np.asarray(r_list, dtype=np.float64)
+        t_steps = (np.arange(1, self.horizon + 1, dtype=np.float64)) * self.dt_mpc  # (H,)
+        # Shapes: (R, H)
+        rx_w = arr[:, 0:1] + arr[:, 2:3] * t_steps[None, :]
+        ry_w = arr[:, 1:2] + arr[:, 3:4] * t_steps[None, :]
+        r_cos = arr[:, 4:5]  # (R, 1)
+        r_sin = arr[:, 5:6]  # (R, 1)
+        return rx_w, ry_w, r_cos, r_sin
+
+    def _evaluate_candidates(
+        self,
+        u_batch: np.ndarray,
+        pose_x: float,
+        pose_y: float,
+        pose_theta: float,
+        v_init: float,
+        delta_init: float,
+        s0: float,
+        ref_s_grid: np.ndarray,
+        ref_xy: np.ndarray,
+        ref_tan: np.ndarray,
+        ref_nrm: np.ndarray,
+        ref_theta: np.ndarray,
+        ref_v: np.ndarray,
+        wb: float,
+        s_lo: float,
+        s_hi: float,
+        lat_off: float,
+        mu_eff: float,
+        half_width_m: float,
+        v_max_eff: float,
+        rivals_w: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Vectorized nonlinear bicycle rollout & MPCC cost over ``B`` candidates."""
+        b = len(u_batch)
+        h = self.horizon
+        dt = self.dt_mpc
+
+        # Steering and velocity reference sequences (B, H)
+        steer_cmds = np.clip(u_batch[:, 0:3] @ self._steer_basis.T, s_lo, s_hi)
+        v_scales = np.clip(u_batch[:, 3:5] @ self._vel_basis.T, 0.25, 1.15)
+        v_cmds = np.clip(v_scales * ref_v[None, :], 0.4, v_max_eff)
+
+        x = np.full(b, pose_x, dtype=np.float64)
+        y = np.full(b, pose_y, dtype=np.float64)
+        psi = np.full(b, pose_theta, dtype=np.float64)
+        v = np.full(b, max(0.0, v_init), dtype=np.float64)
+        delta = np.full(b, delta_init, dtype=np.float64)
+
+        total_cost = np.zeros(b, dtype=np.float64)
+        max_util = np.zeros(b, dtype=np.float64)
+        max_bdry_viol = np.zeros(b, dtype=np.float64)
+        min_rival_ell = np.full(b, 99.0, dtype=np.float64)
+
+        max_d_delta = self.sv_max * dt
+        max_dv_up = self.a_max * dt
+        max_dv_dn = self.a_brake * dt
+        mu_ratio = max(0.30, mu_eff / max(0.2, self.mu_nom))
+        a_lat_lim = max(1.5, mu_eff * self.gravity)
+        a_lon_lim = max(1.5, self.a_max * mu_ratio)
+        half_w_eff = max(0.35, float(half_width_m) - self.car_margin_m)
+        s_track_b = np.full(b, s0, dtype=np.float64)
+        _ = s_track_b  # arc progress accumulated via forward velocity projection
+        _ = ref_s_grid
+        _ = ref_nrm
+
+        a_lon_scale = max(1.0, self.a_max)
+        for k in range(h):
+            d_cmd = steer_cmds[:, k]
+            d_next = np.clip(delta + np.clip(d_cmd - delta, -max_d_delta, max_d_delta), s_lo, s_hi)
+            d_rate = (d_next - delta) / dt
+
+            v_cmd = v_cmds[:, k]
+            v_next = np.clip(v + np.clip(v_cmd - v, -max_dv_dn, max_dv_up), 0.4, v_max_eff)
+            a_long = (v_next - v) / dt
+
+            v_mid = 0.5 * (v + v_next)
+            l_eff = np.maximum(0.1 * wb, wb + self.k_us * (v_mid * v_mid))
+            omega = v_mid * np.tan(d_next) / l_eff
+            psi_mid = psi + 0.5 * omega * dt
+
+            x = x + v_mid * np.cos(psi_mid) * dt
+            y = y + v_mid * np.sin(psi_mid) * dt
+            psi = _wrap_angle_np(psi + omega * dt)
+
+            # Reference point at step k
+            rx_k = ref_xy[k, 0]
+            ry_k = ref_xy[k, 1]
+            tx_k = ref_tan[k, 0]
+            ty_k = ref_tan[k, 1]
+            nx_k = -ty_k
+            ny_k = tx_k
+
+            dx_k = x - rx_k
+            dy_k = y - ry_k
+            e_c_raw = dx_k * nx_k + dy_k * ny_k
+            e_c = e_c_raw - lat_off
+            e_l = dx_k * tx_k + dy_k * ty_k
+            e_psi = _wrap_angle_np(psi - ref_theta[k])
+
+            # Stage cost: contouring + asymmetric lag + heading + progress + control effort
+            e_l_behind = np.minimum(0.0, e_l)
+            total_cost += (
+                self.q_contour * (e_c * e_c)
+                + self.q_lag * (e_l_behind * e_l_behind)
+                + 0.10 * self.q_lag * (e_l * e_l)
+                + self.q_heading * (e_psi * e_psi)
+                - self.q_progress * (v_next * dt)
+                + self.r_steer_rate * (d_rate * d_rate) * 0.08
+                + self.r_accel * ((a_long / a_lon_scale) ** 2)
+            )
+
+            # Track boundary constraint penalty
+            bdry_viol = np.maximum(0.0, np.abs(e_c_raw) - half_w_eff)
+            if self.w_boundary > 0.0:
+                total_cost += self.w_boundary * (bdry_viol * bdry_viol)
+            max_bdry_viol = np.maximum(max_bdry_viol, bdry_viol)
+
+            # Coupled friction circle constraint penalty
+            a_lat = v_mid * omega
+            util = np.sqrt((a_lat / a_lat_lim) ** 2 + (a_long / a_lon_lim) ** 2)
+            fric_viol = np.maximum(0.0, util - 0.92)
+            if self.w_friction > 0.0:
+                total_cost += self.w_friction * (fric_viol * fric_viol)
+            max_util = np.maximum(max_util, util)
+
+            # Ellipsoidal rival collision avoidance (1.10 m x 0.58 m)
+            if rivals_w is not None and self.w_rival > 0.0:
+                rx_w, ry_w, r_cos, r_sin = rivals_w
+                # Shape (R, B)
+                ddx = x[None, :] - rx_w[:, k : k + 1]
+                ddy = y[None, :] - ry_w[:, k : k + 1]
+                r_lon = r_cos * ddx + r_sin * ddy
+                r_lat = -r_sin * ddx + r_cos * ddy
+                ell_d = np.sqrt((r_lon / 1.10) ** 2 + (r_lat / 0.58) ** 2)
+                # Soft barrier starts gently at 1.25 and strongly penalizes < 1.0
+                r_pen_soft = np.maximum(0.0, 1.25 - ell_d)
+                r_pen_hard = np.maximum(0.0, 1.0 - ell_d)
+                total_cost += np.sum(
+                    (0.35 * self.w_rival) * (r_pen_soft * r_pen_soft)
+                    + (3.5 * self.w_rival) * (r_pen_hard * r_pen_hard),
+                    axis=0,
+                )
+                min_rival_ell = np.minimum(min_rival_ell, np.min(ell_d, axis=0))
+
+            v = v_next
+            delta = d_next
+
+        return total_cost, max_util, max_bdry_viol, min_rival_ell
+
+    def compute_control(
+        self,
+        pose_x: float,
+        pose_y: float,
+        pose_theta: float,
+        speed_mps: float,
+        raceline: np.ndarray,
+        speeds: np.ndarray,
+        wheelbase: float,
+        s_min: float,
+        s_max: float,
+        lateral_offset_m: float = 0.0,
+        dt: float = 0.01,
+        yaw_rate_rad_s: Optional[float] = None,
+        mu_est: Optional[float] = None,
+        half_width_m: float = 1.15,
+        rivals: Optional[Sequence[Tuple[float, ...]]] = None,
+    ) -> Tuple[float, float, Dict[str, float]]:
+        """
+        Solve receding-horizon MPCC problem and return
+        ``(steer_rad, target_speed_mps, debug_info)``.
+        """
+        del dt  # horizon uses dt_mpc; kept for unified runner signature
+        s_lo = float(min(s_min, s_max)) if (math.isfinite(s_min) and math.isfinite(s_max)) else -0.4189
+        s_hi = float(max(s_min, s_max)) if (math.isfinite(s_min) and math.isfinite(s_max)) else 0.4189
+        wb = float(wheelbase) if (math.isfinite(wheelbase) and wheelbase > 0.05) else 0.3302
+
+        if not (math.isfinite(pose_x) and math.isfinite(pose_y) and math.isfinite(pose_theta)):
+            return 0.0, 0.0, {"fallback": 1.0, "nan_pose": 1.0}
+
+        rl_arr = np.asarray(raceline, dtype=np.float64)
+        spd_arr = np.asarray(speeds, dtype=np.float64).ravel()
+        if rl_arr.ndim != 2 or rl_arr.shape[0] < 3 or rl_arr.shape[1] != 2 or not np.all(np.isfinite(rl_arr)):
+            return 0.0, 1.5, {"fallback": 1.0, "bad_raceline": 1.0}
+
+        v_raw = float(speed_mps) if math.isfinite(speed_mps) else 0.0
+        v_abs = abs(v_raw)
+        lat_off = float(lateral_offset_m) if math.isfinite(lateral_offset_m) else 0.0
+
+        if mu_est is not None and math.isfinite(mu_est):
+            mu_eff = max(0.30, min(self.mu_nom, float(mu_est)))
+        else:
+            mu_eff = self.mu_nom
+
+        if v_abs > 3.5:
+            l_eff_v = max(0.1 * wb, wb + self.k_us * (v_abs * v_abs))
+            delta_env = math.atan((l_eff_v * 1.25 * mu_eff * self.gravity) / max(1.0, v_abs * v_abs))
+            delta_lim = max(0.08, delta_env)
+            s_lo_eff = max(s_lo, -delta_lim)
+            s_hi_eff = min(s_hi, delta_lim)
+        else:
+            s_lo_eff, s_hi_eff = s_lo, s_hi
+
+        geom = self._get_geometry(rl_arr)
+        cum_s = geom["cum_s"]
+        total_len = geom["total_len"]
+        n = geom["n"]
+
+        s0, e_y_raw, theta_ref0, kappa0, closest_idx = self._project_pose(float(pose_x), float(pose_y), geom)
+        e_y = e_y_raw - lat_off
+        e_psi0 = _wrap_angle(float(pose_theta) - theta_ref0)
+
+        has_valid_speeds = len(spd_arr) == n and bool(np.any(np.isfinite(spd_arr)))
+        if has_valid_speeds:
+            finite_spds = np.where(np.isfinite(spd_arr), spd_arr, 2.0)
+            spd_wrap = np.concatenate([finite_spds, finite_spds[0:1]])
+            v_prof_max = max(0.4, float(np.max(finite_spds)) * self.speed_scale)
+            mean_ds = total_len / max(1, n)
+            brake_quad = 0.008 * v_abs * v_abs if v_abs > 6.5 else 0.0
+            brake_arc = float(np.clip(0.50 + 0.09 * v_abs + brake_quad, 0.50, 2.85))
+            horizon_pts = max(2, min(n, int(math.ceil(brake_arc / max(mean_ds, 0.05))) + 1))
+            base_brake_speed = float(min(finite_spds[(closest_idx + k) % n] for k in range(horizon_pts))) * self.speed_scale
+        else:
+            spd_wrap = np.full(n + 1, 3.0, dtype=np.float64)
+            v_prof_max = 6.5 * self.speed_scale
+            base_brake_speed = 3.0 * self.speed_scale
+
+        # Integrate horizon reference arc forward using the planned raceline speed profile
+        # so accelerating toward target speed never incurs artificial lag error.
+        s_grid = np.empty(self.horizon, dtype=np.float64)
+        s_cur = s0
+        v_cur_ref = max(self.v_min_ctrl, min(v_prof_max, v_abs if v_abs > 0.5 else float(spd_wrap[closest_idx])))
+        for k_h in range(self.horizon):
+            v_ref_here = float(np.interp(s_cur, cum_s, spd_wrap)) * self.speed_scale
+            v_step = max(self.v_min_ctrl, min(v_prof_max, 0.35 * v_cur_ref + 0.65 * v_ref_here))
+            s_cur = (s_cur + v_step * self.dt_mpc) % total_len
+            s_grid[k_h] = s_cur
+        v_roll = max(self.v_min_ctrl, min(v_prof_max, 0.5 * v_abs + 0.5 * float(np.interp(s0, cum_s, spd_wrap)) * self.speed_scale))
+
+        rx_k = np.interp(s_grid, cum_s, geom["pts_wrap"][:, 0])
+        ry_k = np.interp(s_grid, cum_s, geom["pts_wrap"][:, 1])
+        tx_k = np.interp(s_grid, cum_s, geom["tan_wrap"][:, 0])
+        ty_k = np.interp(s_grid, cum_s, geom["tan_wrap"][:, 1])
+        t_norm = np.maximum(np.hypot(tx_k, ty_k), 1e-9)
+        tx_k /= t_norm
+        ty_k /= t_norm
+        ref_xy = np.column_stack([rx_k, ry_k])
+        ref_tan = np.column_stack([tx_k, ty_k])
+        ref_nrm = np.column_stack([-ty_k, tx_k])
+        ref_theta = np.arctan2(ty_k, tx_k)
+        ref_kappa = np.interp(s_grid, cum_s, geom["kappa_wrap"])
+        ref_v_raw = np.interp(s_grid, cum_s, spd_wrap) * self.speed_scale
+
+        # Enforce physical friction-circle lateral speed ceiling on horizon reference speed
+        v_cap_h = np.sqrt((0.92 * mu_eff * self.gravity) / np.maximum(np.abs(ref_kappa), 1e-4))
+        if mu_eff < 0.98 * self.mu_nom or abs(e_y) > 0.55 or not has_valid_speeds:
+            ref_v = np.minimum(ref_v_raw, v_cap_h)
+        else:
+            ref_v = np.minimum(ref_v_raw, np.sqrt((1.05 * mu_eff * self.gravity) / np.maximum(np.abs(ref_kappa), 1e-4)))
+        ref_v = np.clip(ref_v, 0.4, v_prof_max)
+        ref_v[0] = min(ref_v[0], max(0.4, base_brake_speed))
+        if len(ref_v) > 1:
+            ref_v[1] = min(ref_v[1], max(0.4, base_brake_speed))
+
+        # Curvature feedforward seed anchored to current lateral/heading errors
+        l_eff0 = max(0.1 * wb, wb + self.k_us * (v_roll * v_roll))
+        ff_0 = math.atan(l_eff0 * kappa0)
+        ff_mid = math.atan(l_eff0 * float(ref_kappa[self.horizon // 2]))
+        ff_end = math.atan(l_eff0 * float(ref_kappa[-1]))
+        fb_corr = float(np.clip(-0.55 * e_y - 0.65 * e_psi0, s_lo_eff, s_hi_eff))
+        seed_ff = np.array(
+            [
+                np.clip(ff_0 + fb_corr, s_lo_eff, s_hi_eff),
+                np.clip(ff_mid + 0.5 * fb_corr, s_lo_eff, s_hi_eff),
+                np.clip(ff_end, s_lo_eff, s_hi_eff),
+                1.0,
+                1.0,
+            ],
+            dtype=np.float64,
+        )
+
+        # Round 1: Evaluate structured offsets centered on feedforward seed + warm-start seed
+        delta_init = self._prev_delta if (self._prev_delta is not None and math.isfinite(self._prev_delta)) else ff_0
+        u_r1 = seed_ff[None, :] + self._init_offsets
+        u_r1 = np.vstack([u_r1, self._warm_u[None, :]])
+        u_r1[:, 0:3] = np.clip(u_r1[:, 0:3], s_lo_eff, s_hi_eff)
+        u_r1[:, 3:5] = np.clip(u_r1[:, 3:5], 0.25, 1.10)
+
+        rivals_w = self._prepare_rivals_world(rivals, float(pose_x), float(pose_y), float(pose_theta), v_abs)
+        costs1, util1, bdry1, riv1 = self._evaluate_candidates(
+            u_r1,
+            float(pose_x),
+            float(pose_y),
+            float(pose_theta),
+            v_abs,
+            delta_init,
+            s0,
+            s_grid,
+            ref_xy,
+            ref_tan,
+            ref_nrm,
+            ref_theta,
+            ref_v,
+            wb,
+            s_lo_eff,
+            s_hi_eff,
+            lat_off,
+            mu_eff,
+            half_width_m,
+            v_prof_max,
+            rivals_w,
+        )
+        elite_idx = np.argsort(costs1)[:5]
+        elite_mean = np.mean(u_r1[elite_idx[:3]], axis=0)
+        best_u1 = u_r1[int(elite_idx[0])]
+
+        # Round 2: Fine local refinement around both best candidate and elite mean
+        u_r2 = np.vstack([best_u1[None, :] + self._refine_offsets, elite_mean[None, :]])
+        u_r2[:, 0:3] = np.clip(u_r2[:, 0:3], s_lo_eff, s_hi_eff)
+        u_r2[:, 3:5] = np.clip(u_r2[:, 3:5], 0.25, 1.10)
+        costs2, util2, bdry2, riv2 = self._evaluate_candidates(
+            u_r2,
+            float(pose_x),
+            float(pose_y),
+            float(pose_theta),
+            v_abs,
+            delta_init,
+            s0,
+            s_grid,
+            ref_xy,
+            ref_tan,
+            ref_nrm,
+            ref_theta,
+            ref_v,
+            wb,
+            s_lo_eff,
+            s_hi_eff,
+            lat_off,
+            mu_eff,
+            half_width_m,
+            v_prof_max,
+            rivals_w,
+        )
+
+        i2 = int(np.argmin(costs2))
+        if float(costs2[i2]) <= float(costs1[int(elite_idx[0])]):
+            best_u = u_r2[i2]
+            best_cost = float(costs2[i2])
+            best_util = float(util2[i2])
+            best_bdry = float(bdry2[i2])
+            best_riv = float(riv2[i2])
+        else:
+            i1 = int(elite_idx[0])
+            best_u = u_r1[i1]
+            best_cost = float(costs1[i1])
+            best_util = float(util1[i1])
+            best_bdry = float(bdry1[i1])
+            best_riv = float(riv1[i1])
+
+        if not np.all(np.isfinite(best_u)):
+            best_u = seed_ff.copy()
+
+        # Warm-start next step shifted slightly forward
+        self._warm_u = np.array(
+            [best_u[0], 0.5 * (best_u[1] + best_u[2]), best_u[2], best_u[3], best_u[4]],
+            dtype=np.float64,
+        )
+
+        steer_rad = float(np.clip(best_u[0], s_lo_eff, s_hi_eff))
+        if yaw_rate_rad_s is not None and math.isfinite(yaw_rate_rad_s) and v_abs > 3.5:
+            speed_gate = min(1.0, (v_abs - 3.5) / 3.5)
+            yaw_err = float(yaw_rate_rad_s) - v_abs * kappa0
+            steer_rad = float(np.clip(steer_rad - speed_gate * 0.035 * yaw_err, s_lo_eff, s_hi_eff))
+        self._prev_delta = steer_rad
+
+        v_ref_near = float(min(ref_v[0], ref_v[1])) if ref_v[1] < ref_v[0] else float(ref_v[0])
+        target_speed = min(float(best_u[3] * v_ref_near), base_brake_speed)
+        if mu_eff < 0.98 * self.mu_nom or abs(e_y) > 0.55:
+            kappa_cap = max(abs(kappa0), abs(float(ref_kappa[0])), abs(float(ref_kappa[min(2, self.horizon - 1)])), 1e-4)
+            v_lat_cap = math.sqrt((0.92 * mu_eff * self.gravity) / kappa_cap)
+            target_speed = min(target_speed, v_lat_cap)
+        ey_excess = max(0.0, abs(e_y) - 0.35)
+        epsi_excess = max(0.0, abs(e_psi0) - 0.25)
+        err_scale = max(0.45, (1.0 / (1.0 + 0.8 * ey_excess)) * math.exp(-0.45 * epsi_excess))
+        target_speed *= err_scale
+        if not math.isfinite(target_speed):
+            target_speed = 1.5
+        target_speed = float(np.clip(target_speed, 0.4, v_prof_max))
+
+        debug_info: Dict[str, float] = {
+            "e_y": float(e_y),
+            "e_psi": float(e_psi0),
+            "kappa_ref": float(kappa0),
+            "mu_eff": float(mu_eff),
+            "mpcc_cost": float(best_cost),
+            "friction_util_max": float(best_util),
+            "boundary_viol_max": float(best_bdry),
+            "min_rival_ell": float(best_riv),
+            "v_scale_near": float(best_u[3]),
+            "closest_idx": float(closest_idx),
+        }
+        return steer_rad, target_speed, debug_info

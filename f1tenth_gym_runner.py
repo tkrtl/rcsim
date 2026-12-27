@@ -26,6 +26,7 @@ from control_modules import (
     FrenetOvertakePlanner,
     OnlineFrictionEstimator,
     RacelineLQRController,
+    RacelineMPCCController,
 )
 from core_racing_brain import CoreRacingBrain
 from perception_tracker import LidarRivalTracker
@@ -506,11 +507,14 @@ def run_f1tenth_race(
     lidar_noise_std_m: float = 0.0,
     lidar_dropout_prob: float = 0.0,
     action_delay_steps: int = 0,
+    rival_speed_scale: float = 0.68,
 ) -> Dict[str, Any]:
     """Resmi F1TENTH Gym ortamında yarış koşturur ve özet metrik sözlüğü döndürür."""
     ctrl_mode = str(controller).strip().lower()
-    if ctrl_mode not in ("lqr", "map", "pure_pursuit"):
-        raise ValueError(f"Unsupported controller '{controller}'; expected 'lqr', 'map', or 'pure_pursuit'")
+    if ctrl_mode not in ("lqr", "map", "mpcc", "pure_pursuit"):
+        raise ValueError(
+            f"Unsupported controller '{controller}'; expected 'lqr', 'map', 'mpcc', or 'pure_pursuit'"
+        )
     profile_mode = str(race_profile).strip().lower()
     if profile_mode not in ("standard", "championship"):
         raise ValueError(f"Unsupported race_profile '{race_profile}'; expected 'standard' or 'championship'")
@@ -651,6 +655,7 @@ def run_f1tenth_race(
     prev_steer_cmd = 0.0
     lqr_ctrl: Optional[RacelineLQRController] = None
     map_ctrl: Optional[ForzaETHMAPController] = None
+    mpcc_ctrl: Optional[RacelineMPCCController] = None
     frenet_planner: Optional[FrenetOvertakePlanner] = None
     if slam_racing:
         grid_mapper = _create_slam_mapper(unwrapped, float(obs["poses_x"][0]), float(obs["poses_y"][0]))
@@ -672,6 +677,32 @@ def run_f1tenth_race(
             }
             lqr_kwargs = {k: v for k, v in ctrl_params.items() if k in lqr_allowed_keys}
             lqr_ctrl = RacelineLQRController(**lqr_kwargs)
+        elif ctrl_mode == "mpcc":
+            mpcc_allowed_keys = {
+                "horizon",
+                "dt_mpc",
+                "q_contour",
+                "q_lag",
+                "q_heading",
+                "q_progress",
+                "r_steer_rate",
+                "r_accel",
+                "w_boundary",
+                "w_friction",
+                "w_rival",
+                "k_us",
+                "car_margin_m",
+                "speed_scale",
+                "v_min_ctrl",
+            }
+            mpcc_kwargs = {k: v for k, v in ctrl_params.items() if k in mpcc_allowed_keys}
+            mpcc_ctrl = RacelineMPCCController(
+                mu_nom=mu_env,
+                sv_max=sv_max_env,
+                a_max=a_max_env,
+                a_brake=max(a_max_env, 9.5),
+                **mpcc_kwargs,
+            )
         elif ctrl_mode == "map":
             tire_lut = DynamicTireLookupTable(
                 mu=mu_env,
@@ -814,7 +845,7 @@ def run_f1tenth_race(
                     dt=timestep,
                 )
                 rivals_rel_state = [
-                    (float(t.x[0]), float(t.x[1]), float(t.x[2]) - ego_speed, float(t.x[3]))
+                    (float(t.x[0]), float(t.x[1]), float(t.x[2]) - ego_speed, float(t.x[3]) - ego_vy)
                     for t in getattr(lidar_rival_tracker, "_tracks", [])
                     if t.hits >= lidar_rival_tracker.min_hits and float(t.x[0]) > -0.25
                 ]
@@ -929,16 +960,21 @@ def run_f1tenth_race(
                         scan_angles=scan_angles,
                         rivals=rivals_rel_state,
                         half_width_m=phase2_half_width_m,
+                        dt=timestep,
                     )
                     min_pred_r = float(frenet_dbg.get("min_rival_dist", float("inf")))
                     for rx, ry, vxr, _vyr in rivals_rel_state:
                         dist_r = math.hypot(rx, ry)
-                        if rx > -0.10 and dist_r < 0.54:
+                        if rx > 0.20 and abs(ry) < 0.42 and dist_r < 0.60:
                             close_rival = True
                             break
-                        if 0.0 < rx < 13.5 and (abs(ry) < 1.25 or min_pred_r < 1.05):
+                        genuinely_ahead = (rx > 0.55) or (rx > 0.15 and abs(ry) < 0.48)
+                        if genuinely_ahead and rx < 13.5 and (abs(ry) < 1.25 or min_pred_r < 1.05):
                             if ego_speed > 6.5 or (abs(ry) < 0.75 and dist_r < 5.0):
-                                rival_vx_est = max(1.2, ego_speed + float(vxr))
+                                rival_vx_est = max(
+                                    2.0 if rival_speed_scale > 0.75 else 1.2,
+                                    ego_speed + float(vxr),
+                                )
                                 decel_pass = 4.2 if profile_mode == "championship" else 3.8
                                 gap_margin = 1.65 if profile_mode == "championship" else 0.90
                                 v_gap = rival_vx_est + math.sqrt(2.0 * decel_pass * max(0.0, dist_r - gap_margin))
@@ -957,7 +993,26 @@ def run_f1tenth_race(
                             rival_lat_offset = -shift_mag if ry >= 0.0 else shift_mag
                             break
 
-                if ctrl_mode == "map" and map_ctrl is not None:
+                mu_hat_live = friction_est.mu_hat if friction_est is not None else None
+                if ctrl_mode == "mpcc" and mpcc_ctrl is not None:
+                    rl_steer, rl_speed, _ = mpcc_ctrl.compute_control(
+                        pose_x=loc_x,
+                        pose_y=loc_y,
+                        pose_theta=loc_theta,
+                        speed_mps=ego_speed,
+                        raceline=opt_raceline,
+                        speeds=opt_speeds,
+                        wheelbase=wheelbase,
+                        s_min=s_min,
+                        s_max=s_max,
+                        lateral_offset_m=rival_lat_offset,
+                        dt=timestep,
+                        yaw_rate_rad_s=ego_yaw_rate,
+                        mu_est=mu_hat_live,
+                        half_width_m=phase2_half_width_m,
+                        rivals=rivals_rel_state,
+                    )
+                elif ctrl_mode == "map" and map_ctrl is not None:
                     rl_steer, rl_speed, _ = map_ctrl.compute_control(
                         pose_x=loc_x,
                         pose_y=loc_y,
@@ -971,6 +1026,7 @@ def run_f1tenth_race(
                         lateral_offset_m=rival_lat_offset,
                         dt=timestep,
                         yaw_rate_rad_s=ego_yaw_rate,
+                        mu_est=mu_hat_live,
                     )
                 elif ctrl_mode == "lqr" and lqr_ctrl is not None:
                     rl_steer, rl_speed, _ = lqr_ctrl.compute_control(
@@ -985,6 +1041,7 @@ def run_f1tenth_race(
                         s_max=s_max,
                         lateral_offset_m=rival_lat_offset,
                         dt=timestep,
+                        mu_est=mu_hat_live,
                     )
                 else:
                     lookahead_m = float(np.clip(0.95 + 0.18 * ego_speed, 0.95, 2.20))
@@ -1041,7 +1098,7 @@ def run_f1tenth_race(
                     w_corr = float(
                         np.clip((eff_front_dist - min_front_override) / min_front_ramp_span, 0.0, 1.0)
                     )
-                    default_w_rl = 0.96 if ctrl_mode in ("map", "lqr") else 0.88
+                    default_w_rl = 0.96 if ctrl_mode in ("map", "lqr", "mpcc") else 0.88
                     w_rl_base = float(ctrl_params.get("w_rl", default_w_rl))
                     w_rl = float(np.clip(w_rl_base, 0.0, 1.0)) * w_wall * w_corr
                     raw_steer = float(np.clip(w_rl * rl_steer + (1.0 - w_rl) * ctrl.steering_rad, s_min, s_max))
@@ -1117,10 +1174,7 @@ def run_f1tenth_race(
 
             if delay_len > 0:
                 action_queue.append((steer_cmd, speed_cmd))
-                if len(action_queue) > delay_len:
-                    exec_steer, exec_speed = action_queue[0]
-                else:
-                    exec_steer, exec_speed = action_queue[0]
+                exec_steer, exec_speed = action_queue[0]
             else:
                 exec_steer, exec_speed = steer_cmd, speed_cmd
 
@@ -1155,7 +1209,11 @@ def run_f1tenth_race(
                 r_scan = np.asarray(scans[r_idx], dtype=np.float32)
                 r_lat_off = 0.0 if num_agents <= 2 else (0.35 if (r_idx % 2) == 1 else -0.35)
                 r_lookahead = 1.05 + 0.15 * ((r_idx - 1) % 3)
-                r_max_spd = min(4.8, max_speed * (0.68 + 0.06 * ((r_idx - 1) % 3)))
+                r_scale_base = float(rival_speed_scale) if math.isfinite(rival_speed_scale) else 0.68
+                if r_scale_base > 0.75:
+                    r_max_spd = min(max_speed * 0.92, max_speed * (r_scale_base + 0.03 * ((r_idx - 1) % 3)))
+                else:
+                    r_max_spd = min(4.8, max_speed * (r_scale_base + 0.06 * ((r_idx - 1) % 3)))
                 r_steer, r_spd = compute_pure_pursuit_control(
                     pose_x=float(poses_x[r_idx]),
                     pose_y=float(poses_y[r_idx]),
@@ -1322,6 +1380,7 @@ def run_f1tenth_race(
         "controller": ctrl_mode,
         "race_profile": profile_mode,
         "frenet_overtake": bool(frenet_overtake),
+        "rival_speed_scale": float(rival_speed_scale),
     }
     if slam_opt_info is not None:
         report["slam_info"] = slam_opt_info
@@ -1358,9 +1417,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument(
         "--controller",
-        choices=("lqr", "map", "pure_pursuit"),
+        choices=("lqr", "map", "mpcc", "pure_pursuit"),
         default=None,
         help="Phase-2 yarış çizgisi takip kontrolcüsü (standard varsayılan: lqr, championship varsayılan: map)",
+    )
+    parser.add_argument(
+        "--rival-speed-scale",
+        type=float,
+        default=0.68,
+        help="AI rakip hız ölçeği (varsayılan: 0.68; >0.75 güçlü rakip H2H modunu açar)",
     )
     parser.add_argument(
         "--frenet-overtake",
@@ -1401,6 +1466,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         controller=eff_controller,
         frenet_overtake=args.frenet_overtake,
         race_profile=args.race_profile,
+        rival_speed_scale=args.rival_speed_scale,
     )
     if args.json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))

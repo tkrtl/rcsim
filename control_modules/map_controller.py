@@ -476,6 +476,7 @@ class ForzaETHMAPController:
         lateral_offset_m: float = 0.0,
         dt: float = 0.01,
         yaw_rate_rad_s: Optional[float] = None,
+        mu_est: Optional[float] = None,
     ) -> Tuple[float, float, Dict[str, float]]:
         """
         Compute steering angle (rad) and target speed (m/s) along a closed raceline.
@@ -580,7 +581,15 @@ class ForzaETHMAPController:
         w_ff = self.kappa_ff_blend * max(0.0, 1.0 - abs(e_y) / 0.45) * max(0.0, 1.0 - abs(lat_off) / 0.25)
         a_lat_des = (1.0 - w_ff) * a_lat_pp + w_ff * a_lat_ff
 
-        steer_lut = self.tire_lut.lookup_steer(v_raw, a_lat_des, s_lo, s_hi)
+        mu_nom = max(0.2, float(self.tire_lut.mu))
+        if mu_est is not None and math.isfinite(mu_est):
+            mu_eff = max(0.30, min(mu_nom, float(mu_est)))
+        else:
+            mu_eff = mu_nom
+        mu_ratio = mu_eff / mu_nom
+        a_lat_lut = (a_lat_des / max(0.45, mu_ratio)) if mu_ratio < 0.98 else a_lat_des
+
+        steer_lut = self.tire_lut.lookup_steer(v_raw, a_lat_lut, s_lo, s_hi)
 
         # Optional active heading + yaw-rate damping stabilizer for high-speed cornering
         steer_raw = steer_lut
@@ -612,9 +621,9 @@ class ForzaETHMAPController:
             base_speed = 3.0
             v_prof_max = 6.5 * self.speed_scale
 
-        if abs(e_y) > 0.55:
+        if mu_ratio < 0.98 or abs(e_y) > 0.55:
             kappa_cap = max(abs(kappa_here), abs(kappa_ref), 1e-4)
-            v_lat_cap = math.sqrt((0.90 * self.tire_lut.mu * self.tire_lut.g) / kappa_cap)
+            v_lat_cap = math.sqrt((0.92 * mu_eff * self.tire_lut.g) / kappa_cap)
             base_speed = min(base_speed, v_lat_cap)
 
         ey_excess = max(0.0, abs(e_y) - self.err_speed_deadzone_m)
@@ -635,6 +644,7 @@ class ForzaETHMAPController:
             "a_lat_pp": float(a_lat_pp),
             "kappa_ref": float(kappa_ref),
             "err_scale": float(err_scale),
+            "mu_eff": float(mu_eff),
             "closest_idx": float(closest_idx),
         }
         return steer_rad, target_speed, debug_info

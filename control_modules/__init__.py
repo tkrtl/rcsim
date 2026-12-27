@@ -5,6 +5,7 @@ from control_modules.city_router import AStarRoutePlanner, CityRoadGraph, build_
 from control_modules.frenet_overtake import FrenetOvertakePlanner
 from control_modules.lqr_mpc import RacelineLQRController
 from control_modules.map_controller import DynamicTireLookupTable, ForzaETHMAPController
+from control_modules.mpcc_controller import RacelineMPCCController
 
 __all__ = [
     "CityRoadGraph",
@@ -12,6 +13,7 @@ __all__ = [
     "build_bfmc_demo_graph",
     "OnlineFrictionEstimator",
     "RacelineLQRController",
+    "RacelineMPCCController",
     "FrenetOvertakePlanner",
     "DynamicTireLookupTable",
     "ForzaETHMAPController",

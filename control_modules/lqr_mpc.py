@@ -223,6 +223,7 @@ class RacelineLQRController:
         s_max: float,
         lateral_offset_m: float = 0.0,
         dt: float = 0.01,
+        mu_est: Optional[float] = None,
     ) -> Tuple[float, float, Dict[str, float]]:
         """
         Compute steering angle (rad) and target speed (m/s) along a closed raceline.
@@ -337,11 +338,22 @@ class RacelineLQRController:
             base_speed = 3.0
             v_prof_max = 6.5 * self.speed_scale
 
+        mu_nom = max(0.2, float(self.mu_lat))
+        has_mu_drop = False
+        if mu_est is not None and math.isfinite(mu_est):
+            mu_eff = max(0.30, min(mu_nom, float(mu_est)))
+            has_mu_drop = mu_eff < 0.98 * mu_nom
+        else:
+            mu_eff = mu_nom
         kappa_eff = max(abs(kappa_proj), abs(kappa_ref), 1e-4)
         a_lat_lim = (
-            self.max_lat_accel_mps2
-            if self.max_lat_accel_mps2 is not None
-            else (self.mu_lat * self.gravity)
+            min(self.max_lat_accel_mps2, mu_eff * self.gravity)
+            if (self.max_lat_accel_mps2 is not None and has_mu_drop)
+            else (
+                self.max_lat_accel_mps2
+                if self.max_lat_accel_mps2 is not None
+                else (mu_eff * self.gravity)
+            )
         )
         v_lat_cap = math.sqrt(a_lat_lim / kappa_eff)
 
@@ -350,7 +362,11 @@ class RacelineLQRController:
         err_damp = math.exp(
             -self.err_speed_damp_ey * ey_excess - self.err_speed_damp_epsi * epsi_excess
         )
-        raw_speed = base_speed if (has_valid_speeds and abs(e_y) <= 0.55) else min(base_speed, v_lat_cap)
+        raw_speed = (
+            base_speed
+            if (has_valid_speeds and abs(e_y) <= 0.55 and not has_mu_drop)
+            else min(base_speed, v_lat_cap)
+        )
         target_speed = raw_speed * self.speed_scale * err_damp
         if not math.isfinite(target_speed):
             target_speed = 1.5
@@ -366,6 +382,7 @@ class RacelineLQRController:
             "k_epsi": float(k_epsi),
             "preview_m": float(preview_m),
             "v_lat_cap": float(v_lat_cap),
+            "mu_eff": float(mu_eff),
             "closest_idx": float(closest_idx),
         }
         return steer_rad, target_speed, debug_info

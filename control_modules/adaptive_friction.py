@@ -68,6 +68,7 @@ class OnlineFrictionEstimator:
         self._r_nom_lpf: float = 0.0
         self._yr_lpf: float = 0.0
         self._steady_steps: int = 0
+        self._low_grip_steps: int = 0
         self._spin_steps: int = 0
         self._mu_peak_obs: float = 0.0
         self.updates_count: int = 0
@@ -81,6 +82,7 @@ class OnlineFrictionEstimator:
         self._r_nom_lpf = 0.0
         self._yr_lpf = 0.0
         self._steady_steps = 0
+        self._low_grip_steps = 0
         self._spin_steps = 0
         self._mu_peak_obs = 0.0
         self.updates_count = 0
@@ -127,12 +129,13 @@ class OnlineFrictionEstimator:
 
         a_meas = dt_f / (self.yaw_meas_tau_s + dt_f) if self.yaw_meas_tau_s > 0.0 else 1.0
         self._yr_lpf = (1.0 - a_meas) * self._yr_lpf + a_meas * yr
+        mu_ay_meas = abs(v * self._yr_lpf) / self.gravity
 
         steer_rate = abs(steer - self._prev_steer) / dt_f if self._prev_steer is not None else 0.0
         self._prev_steer = steer
 
         if v >= 3.0:
-            self._mu_peak_obs = max(0.0, self._mu_peak_obs - 0.025 * dt_f)
+            self._mu_peak_obs = max(0.0, self._mu_peak_obs - 0.004 * dt_f)
 
         # Mode B: Sustained opposite-sign spinout / rear instability
         spin_opposite = (
@@ -149,6 +152,7 @@ class OnlineFrictionEstimator:
 
         if self._spin_steps >= 4:
             self._steady_steps = 0
+            self._low_grip_steps = 0
             self._mu_peak_obs *= 0.85
             self.mu_hat = max(self.mu_min, 0.85 * self.mu_hat + 0.15 * self.mu_min)
             self.updates_count += 1
@@ -158,12 +162,14 @@ class OnlineFrictionEstimator:
         # Exclude low speed, straightaways, and rapid chicane transitions
         if v < self.min_speed_mps or abs(steer_eff) < self.min_steer_rad or steer_rate > 0.80:
             self._steady_steps = 0
+            self._low_grip_steps = 0
             return self.mu_hat
 
         r_ref_abs = abs(self._r_nom_lpf)
         ay_pred_lpf = v * r_ref_abs
         if ay_pred_lpf < self.min_pred_ay_mps2 or r_ref_abs < 0.45:
             self._steady_steps = 0
+            self._low_grip_steps = 0
             return self.mu_hat
 
         self._steady_steps += 1
@@ -177,17 +183,33 @@ class OnlineFrictionEstimator:
         self.last_ratio = float(max(0.0, min(1.25, ratio)))
 
         if ratio >= 0.88:
+            self._low_grip_steps = 0
             # Only confirm nominal grip after matched reference has settled toward steady state
             if r_ref_abs >= 0.82 * abs(r_inst) and ay_pred_lpf >= 4.5:
-                self._mu_peak_obs = max(self._mu_peak_obs, self.mu_nom * min(1.0, ratio))
+                self._mu_peak_obs = max(
+                    self._mu_peak_obs,
+                    min(self.mu_nom, max(mu_ay_meas, self.mu_nom * min(1.0, ratio))),
+                )
             if self.mu_hat < self.mu_nom:
                 self.mu_hat = (1.0 - self.alpha_up) * self.mu_hat + self.alpha_up * self.mu_nom
                 self.updates_count += 1
         elif ratio < 0.72:
-            # Sustained yaw/cornering deficit vs matched dry reference
-            mu_obs = max(self.mu_min, min(self.mu_nom, self.mu_nom * ratio))
-            self.mu_hat = (1.0 - self.alpha_down) * self.mu_hat + self.alpha_down * mu_obs
-            self.updates_count += 1
+            # Distinguish true tire saturation from corner-exit unwinding lag.
+            not_unwinding = abs(r_inst) >= 0.85 * r_ref_abs
+            mu_obs = max(self.mu_min, min(self.mu_nom, max(mu_ay_meas, self.mu_nom * ratio)))
+            if not_unwinding and ay_pred_lpf >= 6.8:
+                self._low_grip_steps += 1
+                self.mu_hat = (1.0 - self.alpha_down) * self.mu_hat + self.alpha_down * mu_obs
+                if self._low_grip_steps >= 10:
+                    self._mu_peak_obs = (1.0 - self.alpha_down) * self._mu_peak_obs + self.alpha_down * mu_obs
+                self.updates_count += 1
+            elif not_unwinding:
+                self.mu_hat = (1.0 - self.alpha_down) * self.mu_hat + self.alpha_down * mu_obs
+                self.updates_count += 1
+            else:
+                self._low_grip_steps = 0
+        else:
+            self._low_grip_steps = max(0, self._low_grip_steps - 1)
 
         floor_mu = max(self.mu_min, min(self.mu_nom, self._mu_peak_obs))
         self.mu_hat = max(floor_mu, min(self.mu_nom, self.mu_hat))

@@ -164,9 +164,22 @@ class FrenetOvertakePlanner:
 
         nxt = np.roll(rl, -1, axis=0)
         prv = np.roll(rl, 1, axis=0)
-        seg_ds = np.maximum(np.linalg.norm(nxt - rl, axis=1), 1e-6)
+        seg_vecs = nxt - rl
+        seg_ds = np.maximum(np.linalg.norm(seg_vecs, axis=1), 1e-6)
         cum_s = np.concatenate([[0.0], np.cumsum(seg_ds)])
         total_len = max(float(cum_s[-1]), 1e-6)
+
+        a = rl - prv
+        b = nxt - rl
+        c = nxt - prv
+        cross = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
+        denom = np.maximum(
+            np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1) * np.linalg.norm(c, axis=1),
+            1e-9,
+        )
+        kappa = 2.0 * cross / denom
+        if len(kappa) >= 3:
+            kappa = 0.25 * np.roll(kappa, 1) + 0.5 * kappa + 0.25 * np.roll(kappa, -1)
 
         tan_vecs = nxt - prv
         tan_norms = np.maximum(np.linalg.norm(tan_vecs, axis=1, keepdims=True), 1e-9)
@@ -176,8 +189,11 @@ class FrenetOvertakePlanner:
         geom = {
             "rl": rl,
             "n": n,
+            "seg_vecs": seg_vecs,
+            "seg_ds": seg_ds,
             "cum_s": cum_s,
             "total_len": total_len,
+            "kappa": kappa,
             "tangents": tangents,
             "normals_w": normals_w,
             "rl_wrap": np.vstack([rl, rl[0:1]]),
@@ -186,6 +202,63 @@ class FrenetOvertakePlanner:
         self._rl_cache_key = key
         self._rl_cache_val = geom
         return geom
+
+    @staticmethod
+    def _project_point_to_raceline(
+        px: float,
+        py: float,
+        geom: Dict[str, Any],
+    ) -> Tuple[float, float, int, float]:
+        """Continuously project ``(px, py)`` onto adjacent closed-raceline segments.
+
+        Returns ``(s_proj, d_proj, seg_idx, kappa_at_s)``.
+        """
+        rl = geom["rl"]
+        n = geom["n"]
+        seg_vecs = geom["seg_vecs"]
+        seg_ds = geom["seg_ds"]
+        cum_s = geom["cum_s"]
+        total_len = geom["total_len"]
+        normals_w = geom["normals_w"]
+        kappa_arr = geom["kappa"]
+
+        dx = rl[:, 0] - px
+        dy = rl[:, 1] - py
+        closest_idx = int(np.argmin(dx * dx + dy * dy))
+
+        best_dist2 = float("inf")
+        best_s = float(cum_s[closest_idx])
+        best_d = 0.0
+        best_seg = closest_idx
+        best_kappa = float(kappa_arr[closest_idx])
+
+        for seg_idx in ((closest_idx - 1) % n, closest_idx):
+            p0x = float(rl[seg_idx, 0])
+            p0y = float(rl[seg_idx, 1])
+            svx = float(seg_vecs[seg_idx, 0])
+            svy = float(seg_vecs[seg_idx, 1])
+            sv_len2 = svx * svx + svy * svy
+            if sv_len2 <= 1e-12:
+                continue
+            t_frac = max(0.0, min(1.0, ((px - p0x) * svx + (py - p0y) * svy) / sv_len2))
+            proj_x = p0x + t_frac * svx
+            proj_y = p0y + t_frac * svy
+            dist2 = (px - proj_x) ** 2 + (py - proj_y) ** 2
+            if dist2 < best_dist2:
+                best_dist2 = dist2
+                best_seg = seg_idx
+                nxt_idx = (seg_idx + 1) % n
+                best_s = (float(cum_s[seg_idx]) + t_frac * float(seg_ds[seg_idx])) % total_len
+                nx = (1.0 - t_frac) * float(normals_w[seg_idx, 0]) + t_frac * float(normals_w[nxt_idx, 0])
+                ny = (1.0 - t_frac) * float(normals_w[seg_idx, 1]) + t_frac * float(normals_w[nxt_idx, 1])
+                n_len = math.hypot(nx, ny)
+                if n_len > 1e-9:
+                    nx /= n_len
+                    ny /= n_len
+                best_d = (px - proj_x) * nx + (py - proj_y) * ny
+                best_kappa = (1.0 - t_frac) * float(kappa_arr[seg_idx]) + t_frac * float(kappa_arr[nxt_idx])
+
+        return best_s, best_d, best_seg, best_kappa
 
     def _sample_closed_raceline_frame(
         self,
@@ -205,21 +278,10 @@ class FrenetOvertakePlanner:
             normals = np.tile(np.array([[0.0, 1.0]], dtype=np.float64), (len(s_grid), 1))
             return 0.0, ref_pts, normals, None
 
-        rl = geom["rl"]
         cum_s = geom["cum_s"]
         total_len = geom["total_len"]
-        normals_w = geom["normals_w"]
 
-        dx = rl[:, 0] - float(ego_x)
-        dy = rl[:, 1] - float(ego_y)
-        closest_idx = int(np.argmin(dx * dx + dy * dy))
-
-        e_y_ego = float(
-            (ego_x - rl[closest_idx, 0]) * normals_w[closest_idx, 0]
-            + (ego_y - rl[closest_idx, 1]) * normals_w[closest_idx, 1]
-        )
-
-        s0 = float(cum_s[closest_idx])
+        s0, e_y_ego, _seg_e, _kappa_e = self._project_point_to_raceline(float(ego_x), float(ego_y), geom)
         s_queries = (s0 + s_grid) % total_len
 
         wx = np.interp(s_queries, cum_s, geom["rl_wrap"][:, 0])
@@ -253,6 +315,7 @@ class FrenetOvertakePlanner:
         rivals: Optional[Sequence[Tuple[float, ...]]] = None,
         half_width_m: float = 1.15,
         max_lat_m: Optional[float] = None,
+        dt: float = 0.01,
     ) -> Tuple[float, float, Dict[str, Any]]:
         """
         Score 5-7 cubic-Hermite lateral offset trajectories and select the safest,
@@ -263,18 +326,21 @@ class FrenetOvertakePlanner:
         if not (math.isfinite(ego_x) and math.isfinite(ego_y) and math.isfinite(ego_theta)):
             return 0.0, 0.8, {"fallback": 1.0}
 
+        dt_safe = float(dt) if (math.isfinite(dt) and dt > 0.0) else 0.01
+        eff_slew = self.max_offset_slew_m * max(0.2, min(5.0, dt_safe / 0.01))
+
         if max_lat_m is not None and math.isfinite(max_lat_m):
             max_lat = max(0.0, float(max_lat_m))
         else:
-            max_lat = min(self.max_lat_default_m, max(0.0, float(half_width_m) - self.car_half_width_m - 0.14))
+            max_lat = min(self.max_lat_default_m, max(0.0, float(half_width_m) - self.car_half_width_m - 0.18))
 
         rivals_norm = self._normalize_rivals(rivals)
-        # Rejoin raceline smoothly once no rivals remain ahead of rx >= -0.15 m
-        forward_rivals = [r for r in rivals_norm if r[0] >= -0.15 and math.hypot(r[0], r[1]) < 8.5]
+        # Rejoin raceline smoothly once no rivals remain alongside/ahead of rx >= -0.25 m
+        forward_rivals = [r for r in rivals_norm if r[0] >= -0.25 and math.hypot(r[0], r[1]) < 8.5]
         if max_lat <= 0.05 or not forward_rivals:
             self._clear_steps += 1
             if self._clear_steps >= self.clear_grace_steps:
-                step_back = min(abs(self.prev_d), self.max_offset_slew_m)
+                step_back = min(abs(self.prev_d), eff_slew)
                 if self.prev_d > 0.0:
                     self.prev_d -= step_back
                 elif self.prev_d < 0.0:
@@ -292,6 +358,7 @@ class FrenetOvertakePlanner:
             }
         self._clear_steps = 0
 
+        v_ego_true = max(0.0, float(ego_speed)) if math.isfinite(ego_speed) else 0.0
         v_eff = max(1.5, abs(float(ego_speed)) if math.isfinite(ego_speed) else 2.0)
         s_start = 0.25
         s_grid = np.linspace(s_start, self.s_horizon_m, self.horizon_samples, dtype=np.float64)
@@ -348,7 +415,6 @@ class FrenetOvertakePlanner:
             d_pred_ck = d_start + (d_candidates[:, None] - d_start) * herm_k[None, :]
 
             if geom is not None:
-                rl = geom["rl"]
                 cum_s = geom["cum_s"]
                 total_len = geom["total_len"]
                 normals_w = geom["normals_w"]
@@ -356,21 +422,25 @@ class FrenetOvertakePlanner:
 
                 wr_x = ego_x + cos_e * rx - sin_e * ry
                 wr_y = ego_y + sin_e * rx + cos_e * ry
-                jr = int(np.argmin((rl[:, 0] - wr_x) ** 2 + (rl[:, 1] - wr_y) ** 2))
-                s_r0 = float(cum_s[jr])
-                d_r0 = float((wr_x - rl[jr, 0]) * normals_w[jr, 0] + (wr_y - rl[jr, 1]) * normals_w[jr, 1])
+                s_r0, d_r0, jr, kappa_r = self._project_point_to_raceline(wr_x, wr_y, geom)
 
                 # Absolute rival world velocity components projected onto raceline tangent & normal
-                vx_riv_e = v_eff + vx_rel
+                vx_riv_e = v_ego_true + vx_rel
                 vy_riv_e = vy_rel
                 wv_x = cos_e * vx_riv_e - sin_e * vy_riv_e
                 wv_y = sin_e * vx_riv_e + cos_e * vy_riv_e
                 v_r_s = float(np.clip(wv_x * tangents[jr, 0] + wv_y * tangents[jr, 1], 0.0, 14.0))
                 v_r_d = float(np.clip(wv_x * normals_w[jr, 0] + wv_y * normals_w[jr, 1], -2.5, 2.5))
 
+                # Apex-closing rival intent prediction: when entering/in a corner outside the apex,
+                # bias lateral velocity prediction smoothly toward the inside apex.
+                apex_sign = 1.0 if kappa_r > 0.0 else -1.0
+                if abs(kappa_r) > 0.06 and (d_r0 * apex_sign) < 0.35:
+                    v_r_d_apex = apex_sign * min(0.9, 0.25 + 1.8 * abs(kappa_r))
+                    v_r_d = float(np.clip(v_r_d + 0.55 * v_r_d_apex, -2.5, 2.5))
+
                 # Ego future arc along raceline at t_arr vs rival curved future arc
-                je = int(np.argmin((rl[:, 0] - ego_x) ** 2 + (rl[:, 1] - ego_y) ** 2))
-                s_e0 = float(cum_s[je])
+                s_e0, _d_e0, _je, _kappa_e = self._project_point_to_raceline(ego_x, ego_y, geom)
                 s_riv_k = s_r0 + v_r_s * t_arr
                 ds_int = ((s_riv_k - (s_e0 + v_eff * t_arr) + 0.5 * total_len) % total_len) - 0.5 * total_len
                 d_riv_k = d_r0 + v_r_d * np.minimum(t_arr, 0.65)
@@ -460,7 +530,7 @@ class FrenetOvertakePlanner:
                 self.committed_side = 0
 
         # Smoothly slew-limit lateral offset output to prevent high-speed oscillation
-        delta_d = float(np.clip(best_d - self.prev_d, -self.max_offset_slew_m, self.max_offset_slew_m))
+        delta_d = float(np.clip(best_d - self.prev_d, -eff_slew, eff_slew))
         smooth_d = float(np.clip(self.prev_d + delta_d, -max_lat, max_lat))
         self.prev_d = smooth_d
 
