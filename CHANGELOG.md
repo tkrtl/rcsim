@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [7.0.1] - 2026-12-27
+
+### Added
+- **Hardware Firmware, ROS 2 Package & Open-Source Governance**:
+  - Added ESP32 bridge firmware (`hardware/esp32_firmware/rc_bridge_esp32.ino`) with CRC-16/CCITT-FALSE verification, `300 ms` hardware dead-man watchdog, physical E-stop input, and periodic `ENC`/`BAT`/`YAW`/`ESTOP` telemetry TX.
+  - Added ROS 2 `ament_python` scaffolding (`package.xml`, `launch/rc_autonomy.launch.py`) plus `/imu`, `/emergency_stop`, and `CameraInfo` (`cv2.undistort`) support in `ros2_online_race_node.py`.
+  - Added explicit copyright, copyleft, attribution, and third-party compatibility record (`NOTICE`) alongside verbatim `LICENSE` (GNU GPL-3.0-only).
+  - Added `.gitattributes`, `CONTRIBUTING.md`, `SECURITY.md`, `CITATION.cff`, `.github/ISSUE_TEMPLATE/`, `.github/PULL_REQUEST_TEMPLATE.md`, and regression suite `tests/test_audit_fixes.py`.
+
+### Fixed
+- **GitHub Actions CI Green Across Python 3.10, 3.11 & Tier 2 (`full-verify`)**:
+  - Fixed the `python-socketio >= 5.19.1` 6-hour hang at ~81% by passing `always_connect=True` and `to=sid` in `tests/test_autodrive_integration.py` and `visual_eval_suite.py`, and adding `timeout_sec` to `AutoDriveDirectBridge.run()`.
+  - Hardened all 3 headless Chrome V8 tests with per-test `--user-data-dir`, Linux CI flags, and `timeout=60`.
+  - Added `timeout-minutes` (`25`/`45`), `pytest-timeout>=2.3.0`, `fail-fast: false`, expanded `py_compile` coverage in `.github/workflows/ci.yml`, and CI-scoped timing thresholds (`os.environ.get("CI")`) in `tests/test_renderer_and_trt_perf.py`, `tests/test_slam_mapper.py`, and `tests/test_competition_p0_p1_fixes.py`.
+  - Fixed `obstacle_core_realistic` regression in `core_racing_brain.py` (`_step_recovery_fsm`) by keeping the final reverse-clearance pulse when recovery times out with `front_clr <= 1.35`.
+- **P0–P3 Safety, Protocol, Web 3D, Docker & Packaging Hardening**:
+  - Fixed Web Serial `0xAA 0x55` sync header byte order (`big-endian` wire match with `hardware/esp32_serial.py`), uint16 `sector_mask` clamping, bidirectional RX telemetry parsing, and disconnect `realHardware` reset.
+  - Fixed `DynamicSlipEstimator` opposite-sign spinout oversteer classification, `dt=dt_safe` forwarding, `slip_estimator.reset()`, `RaceTrack.get_curvature_ahead()`, `AckermannVehicle` / `OccupancyGridMapper` / `ParticleFilterLocalizer` NaN guards, `BevWhiteLineTracker` width reset & `np.polyfit` uniqueness guard, `scripts/sysid_calibrate.py` Web JSONL/NaN support, and `telemetry_recorder.py` thread-safety & explicit-`None` distance handling.
+  - Added `threading.Lock` and graceful safe-stop shutdown commands across `ros2_online_race_node.py`, `autodrive_direct_bridge.py` (with `8 MB` WebSocket frame limit), and `donkey_online_client.py` (plus telemetry-stall watchdog fix).
+  - Hardened `run_web.py` (`do_HEAD()` allowlist, `/api/gpu_yolo_infer` CSRF, 30s socket timeout, dataset lock safety, relative stats path), removed hardcoded `/home/taha/ai_env` auto-execs, fixed Docker/Compose/entrypoint traps, pinned `opencv-python-headless<4.12.0` in `requirements-docker.txt`, added `scipy`/`requests`/`pytest-timeout` to manifests, configured `[tool.setuptools]` in `pyproject.toml`, synced `run_windows.bat`/`run_windows.ps1` (14 orchestrator commands), and corrected README CLI flags (`--in`, `--html`, `--max-speed 12.5`).
+  - Removed unreferenced `docs/media/screenshot_web3d.png`.
+
 ## [7.0.0] - 2026-12-26
 
 ### Added

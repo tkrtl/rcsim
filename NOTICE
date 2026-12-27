@@ -1,0 +1,26 @@
+rc_autonomous_sim (v7.0.1 — 2026-12-27)
+Copyright (C) 2026 Taha Kıratlı (tkrtl) <https://github.com/tkrtl/rcsim>
+SPDX-License-Identifier: GPL-3.0-only
+
+This software is licensed under the GNU General Public License, Version 3.0
+(see the verbatim LICENSE file in the repository root).
+
+Ownership, Attribution & Copyleft Notice:
+- Original author and copyright holder: Taha Kıratlı (tkrtl).
+- Any copy, fork, redistribution, academic report, or competition submission
+  must retain this NOTICE file, the LICENSE file, and proper author credit.
+- Modified or derivative works distributed or deployed as part of another
+  project must also be licensed under GPL-3.0 with complete corresponding
+  source code available (strong copyleft).
+- Alternative closed-source, proprietary competition, or commercial licensing
+  requires prior written permission from the copyright holder.
+
+Third-Party Compatibility & Acknowledgements:
+- Interfaces with external platforms and runtimes under their respective
+  licenses (none of which are bundled as proprietary forks here):
+  - F1TENTH Gym (f1tenth_gym)
+  - AutoDRIVE Ecosystem (RoboRacer Sim Racing League)
+  - DonkeyCar / SDSandbox Unity Simulator
+  - ROS 2 (rclpy & standard message packages)
+  - ONNX Runtime / NumPy / SciPy / OpenCV / PyYAML / pygame-ce
+  - Three.js & Tailwind CSS (loaded at runtime in the optional Web 3D view)

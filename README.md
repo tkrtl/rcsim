@@ -394,7 +394,7 @@ rc_autonomous_sim/
 
 ## ⚖️ License &amp; Attribution
 
-Copyright © 2026 **Taha Kıratlı**. Licensed under the **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**.
+Copyright © 2026 **Taha Kıratlı**. Licensed under the **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** — see **[NOTICE](NOTICE)** for attribution and third-party notices.
 
 - **Attribution required:** Any copy, fork, or presentation must retain copyright and license notices and credit the original author.
 - **Copyleft (no closed-source copying):** Modified or derivative versions distributed or deployed as part of another project must also be released under **GPL-3.0** with full source code.

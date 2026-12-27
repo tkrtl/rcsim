@@ -11,7 +11,7 @@ Include:
 
 ## Supported Versions
 
-Only the latest release on `main` (`v7.0.0+`) receives security fixes.
+Only the latest release on `main` (`v7.0.1+`) receives security fixes.
 
 ## Hardware Safety Note
 

@@ -394,7 +394,7 @@ rc_autonomous_sim/
 
 ## ⚖️ Lisans &amp; Atıf
 
-Telif Hakkı © 2026 **Taha Kıratlı**. **[GNU Genel Kamu Lisansı v3.0 (GPL-3.0)](LICENSE)** ile lisanslanmıştır.
+Telif Hakkı © 2026 **Taha Kıratlı**. **[GNU Genel Kamu Lisansı v3.0 (GPL-3.0)](LICENSE)** ile lisanslanmıştır — atıf ve üçüncü taraf bildirimleri için **[NOTICE](NOTICE)** dosyasına bakın.
 
 - **Atıf zorunludur:** Her türlü kopyalama, fork veya sunumda telif/lisans bildirimi ve yazar adı korunmalıdır.
 - **Kapalı kaynak kopyalamaya karşı koruma (Copyleft):** Türev veya değiştirilmiş sürümler dağıtıldığında ya da başka bir projeye dahil edildiğinde aynı **GPL-3.0** lisansıyla açık kaynak paylaşılmak zorundadır.
