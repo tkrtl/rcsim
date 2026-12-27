@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rc-autonomous-sim"
-version = "7.0.1"
+version = "7.1.0"
 description = "1:10 Autonomous RC Simulator, Sensor Fusion, BEV Lane Tracker, and Competition Evaluation Suite"
 readme = "README.md"
 license = { text = "GPL-3.0-only" }
@@ -66,6 +66,7 @@ py-modules = [
     "run_web",
     "sim_hud",
     "sim_to_real_harness",
+    "slam_graph",
     "slam_mapper",
     "telemetry_recorder",
     "track_and_physics",

@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [7.1.0] - 2026-12-28
+
+### Added
+- **Receding-Horizon MPCC & 4-Controller Showdown**:
+  - Added pure-NumPy receding-horizon MPCC controller (`control_modules/mpcc_controller.py`, CPU `p50 = 1.36 ms`, `p99 = 1.79 ms`, Spielberg Lap 2 `41.36 s`, `0` col).
+  - Expanded `scripts/championship_benchmark.py` and `benchmarks/championship_results.json` to a 4-controller showdown (`MAP`, `LQR`, `PP`, `MPCC`).
+- **2D PL-ICP & SE(2) Pose-Graph Loop-Closure SLAM**:
+  - Added `slam_graph.py` implementing 2D PL-ICP scan matching and SE(2) Gauss-Newton Pose-Graph loop-closure SLAM, wired into `f1tenth_gym_runner.py --icp-slam` (zero-GT noisy-odometry Spielberg: `odom_ate = 5.4477 m -> slam_ate = 0.3250 m`, `-94%` ATE, `loop_closures = 1`, Lap 2 `42.65 s`, `0` col).
+- **Live BFMC A* Routing, Multi-Sensor Faults & Pure-LiDAR Web Rival**:
+  - Added live BFMC Smart City A* graph routing (`control_modules/city_router.py`), multi-sensor Sim-to-Real fault injection (`sim_to_real_harness.py` camera frame drops/blur and encoder faults), and a 100% pure-LiDAR rival in Three.js Web 3D (`web/index.html`).
+- **Replay Renderer & 11-Axis Certification**:
+  - Added reusable OpenCV+NumPy MP4 & 3×2 filmstrip race replay renderer (`scripts/race_replay_renderer.py`).
+  - Upgraded **11-Axis World-Reference Certification** (`scripts/reference_certification.py` → `benchmarks/reference_certification.json`: `25/25` race episodes, `0` collisions, `12.5 m/s` max speed) and added regression suite `tests/test_phase4_certification_and_replay.py`.
+
+### Changed
+- **Adaptive Grip, Frenet Overtake & Strong H2H Rivals**:
+  - Wired live `mu_est` online friction adaptation into MAP/LQR controllers, refined dry/wet grip estimation, and upgraded `FrenetOvertakePlanner` with continuous projection, `dt`-scaled slew, and apex intent (Spielberg hidden `μ = 0.65` lap improved `69.38 s -> 61.49 s`, `0` col).
+  - Upgraded F1TENTH H2H AI rivals (`f1tenth_gym_runner.py`: speed-adaptive lookahead, `vxs` preview braking, frontal/flank safety, apex-hugging raceline) so strong `0.82×` rivals stay alive across all laps (`rival_crashes = {}`, ego Lap 2 `50.35 s`, `0` col).
+- **Web 3D Layout & Packaging**:
+  - Polished Three.js Web 3D `1280×800` layout (single-row header, balanced `500/780` split, zero HUD overlaps, 1:10 traffic-facing `DUR` sign, `2.25 m` trigger distance).
+  - Added `slam_graph` to `[tool.setuptools] py-modules` in `pyproject.toml`.
+
+### Fixed
+- Reverted Copilot PR #1 Frenet rejoin cutoff regression (`-0.25 -> -0.15` in `control_modules/frenet_overtake.py`).
+- Tagged `EmbeddedDonkeySimServer` protocol handshake with `"sim_type": "embedded"` (`donkey_online_client.py`) so `DonkeyOnlineRaceClient` auto-selects Ackermann sign for embedded sim (`donkey_tcp_9091 COL: 6 -> 0`) while preserving external Unity steering sign.
+- Suppressed close-range clipped traffic-light pole false-positive `pedestrian` detections and added wide-angle U-turn penalty in FTG gap selection (`fusion_and_controller.py`, `core_racing_brain.py`), fixing `bev_white_line_onnx` (`24.1 m / LAPS=0 -> 85.05 m / LAPS=1 / COL=0`) and bringing all 6 realistic `visual_eval_suite.py` environments to `COL=0`.
+
+### Verification
+- `291/291` fast pytest tests passing (`-m "not slow"`), Chrome V8 Web JS parity passing, 11-axis certification (`25/25`, `0` col), and 4-track championship benchmark (`0` col).
+- Frame-by-frame visual verification across 4 F1TENTH replays, real Unity DonkeyCar (`20 Hz`, `0` hits), real Unity AutoDRIVE (`226 Hz`, `0` col), live Web 3D (`RTX 4060`, `23 FPS`, `0` console/HUD errors), and 6-env realistic `visual_eval_suite`.
+
 ## [7.0.1] - 2026-12-27
 
 ### Added

@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776ab?style=for-the-badge&logo=python&logoColor=white" alt="Python">
   <img src="https://img.shields.io/badge/ONNX-CUDA%20Graph%20%7C%20TRT-005CED?style=for-the-badge&logo=onnx&logoColor=white" alt="ONNX Runtime">
   <img src="https://img.shields.io/badge/F1TENTH-12.5%20m%2Fs%20Sertifikal%C4%B1-00d8ff?style=for-the-badge" alt="12.5 m/s Sertifikalı">
-  <img src="https://img.shields.io/badge/20%2F20%20Yar%C4%B1%C5%9F-0%20%C3%87arp%C4%B1%C5%9Fma-10b981?style=for-the-badge" alt="0 Çarpışma">
+  <img src="https://img.shields.io/badge/25%2F25%20Yar%C4%B1%C5%9F-0%20%C3%87arp%C4%B1%C5%9Fma-10b981?style=for-the-badge" alt="0 Çarpışma">
   <img src="https://img.shields.io/badge/Saf--Sens%C3%B6r-S%C4%B1f%C4%B1r%20Oracle-a371f7?style=for-the-badge" alt="Saf-Sensör">
   <a href="LICENSE"><img src="https://img.shields.io/badge/Lisans-GPLv3-blue?style=for-the-badge" alt="Lisans: GPL v3"></a>
 </p>
@@ -40,7 +40,7 @@
   </td>
   <td align="center" width="25%">
     <h3>🛡️ 0 Çarpışma</h3>
-    <sub>Çoklu seed, 2 rakipli H2H, gizli kaygan zemin (<code>μ=0.65</code>) ve sensör arızası dahil <b>20 / 20</b> yarış tertemiz.</sub>
+    <sub>Çoklu seed, MPCC, PL-ICP SLAM, güçlü H2H, gizli kaygan zemin (<code>μ=0.65</code>), BFMC A* ve sensör arızası dahil <b>25 / 25</b> yarış tertemiz.</sub>
   </td>
   <td align="center" width="25%">
     <h3>⏱️ &lt; 0.55 ms</h3>
@@ -53,7 +53,7 @@
 </tr>
 </table>
 
-> 1:10 ölçekli RC araçlar için **referans otonom yarış ve sensör füzyonu yazılım yığını** — **çift kademeli Cascade YOLO11** (14 sınıf dedektör + 10 sınıf tabela/ışık sınıflandırıcı), **Numba Augmented-MCL SLAM**, **TUM Minimum-Curvature QP**, **ForzaETH MAP v2**, **tahsisatsız skaler DARE LQR**, **eğrisel Frenet sollama** ve **canlı adaptif tutuş kestirimi** ile F1TENTH Gym, AutoDRIVE 2026-IROS, DonkeyCar Unity, ROS 2, Three.js Web 3B ve fiziksel ESP32 donanımını tek çatıda birleştirir.
+> 1:10 ölçekli RC araçlar için **referans otonom yarış ve sensör füzyonu yazılım yığını** — **çift kademeli Cascade YOLO11** (14 sınıf dedektör + 10 sınıf tabela/ışık sınıflandırıcı), **Numba Augmented-MCL + 2B PL-ICP Pose-Graph SLAM**, **TUM Minimum-Curvature QP**, **ForzaETH MAP v2**, **tahsisatsız skaler DARE LQR**, **kayan ufuklu MPCC**, **eğrisel Frenet sollama** ve **canlı adaptif tutuş kestirimi** ile F1TENTH Gym, AutoDRIVE 2026-IROS, DonkeyCar Unity, ROS 2, Three.js Web 3B ve fiziksel ESP32 donanımını tek çatıda birleştirir.
 
 ---
 
@@ -115,17 +115,21 @@ Aşağıdaki tüm metrikler doğrudan [`benchmarks/championship_results.json`](b
   <img src="docs/media/chart_cpu_latency.png" alt="Gerçek-Zamanlı CPU Gecikme Bütçesi" width="100%">
 </p>
 
-### 7 Eksenli Dünya Referansı Sertifikasyonu (`20/20` Yarış · `0` Çarpışma)
+### 11 Eksenli Dünya Referansı Sertifikasyonu (`25/25` Yarış · `0` Çarpışma)
 
 | # | Eksen | Koşul | Doğrulanan Sonuç | Durum |
 | :-: | :--- | :--- | :--- | :-: |
 | 1 | **Çoklu-Seed LQR** | 4 pist × 3 seed (`42, 7, 101`) @ `12.5 m/s` | `12/12` tamamlandı, `0` çarpışma | ✅ |
 | 2 | **ForzaETH MAP v2** | 4 pist @ `11.5 m/s`, aktif yaw sönümleme | `4/4` tamamlandı, `0` çarpışma | ✅ |
-| 3 | **Gizli Düşük Tutuş** | Spielberg `μ = 0.65` (sıfır oracle) | `69.38 s`, `μ̂ = 0.456`, `speed_scale = 0.6594`, `0` çrp. | ✅ |
-| 4 | **Sim-to-Real Arıza** | `9.0 m/s`, `2.5 cm` gürültü, `%3` dropout, `20 ms` gecikme | `43.41 s`, `0` çarpışma | ✅ |
-| 5 | **Eğrisel Frenet H2H** | 2 saf-sensör AI rakip @ `12.5 m/s` | Spielberg `45.72 s`, Monza `48.86 s`, `0` çrp. | ✅ |
-| 6 | **CPU RT Bütçesi** | Çekirdek başına 250 sıcak iterasyon | Tümü `p99 ≤ 0.71 ms` (`< 1.0 ms` 1 kHz bütçesi) | ✅ |
+| 3 | **Gizli Düşük Tutuş** | Spielberg `μ = 0.65` (sıfır oracle) | `61.49 s`, `μ̂ = 0.491`, `speed_scale = 0.684`, `0` çrp. | ✅ |
+| 4 | **Sim-to-Real Arıza** | `9.0 m/s`, `2.5 cm` gürültü, `%3` dropout, `20 ms` gecikme | `43.98 s`, `0` çarpışma | ✅ |
+| 5 | **Eğrisel Frenet H2H** | 2 saf-sensör AI rakip @ `12.5 m/s` | Spielberg `43.94 s`, Monza `63.75 s`, `0` çrp. | ✅ |
+| 6 | **CPU RT Bütçesi** | Çekirdek başına 250 sıcak iterasyon | MAP `p50 0.095 ms`, LQR `0.107 ms`, AMCL `0.431 ms`, Frenet `0.538 ms`, MPCC `1.360 ms` | ✅ |
 | 7 | **SysID Geri-Çatım** | Otomatik JSONL telemetri kalibrasyonu | `μ = 0.8797` (`%0.03` hata), `a_max/a_brake/τ_v = %0.0` | ✅ |
+| 8 | **MPCC Solo** | Spielberg @ `12.5 m/s` (kayan ufuklu) | `41.36 s`, `p50 = 1.36 ms`, `0` çrp. | ✅ |
+| 9 | **PL-ICP + Pose-Graph SLAM** | Gürültülü odom Spielberg (sıfır GT) | `odom ATE 5.45 m → 0.325 m` (`-%94`), `1` döngü kapanışı, `42.65 s`, `0` çrp. | ✅ |
+| 10 | **Güçlü Rakip H2H** | 2 saf-sensör AI rakip @ `0.82×` hız (`rival_crashes = {}`) | `50.35 s`, `0` çrp. | ✅ |
+| 11 | **BFMC A* & Çoklu-Sensör S2R** | Canlı A* yönlendirme + kamera düşüşü/bulanıklık & enkoder arızası | `0` çarpışma | ✅ |
 
 ---
 
@@ -343,6 +347,7 @@ rc_autonomous_sim/
 ├── control_modules/
 │   ├── lqr_mpc.py                    # Tahsisatsız skaler DARE LQR kontrolcüsü
 │   ├── map_controller.py             # ForzaETH MAP v2 + Lastik LuT + aktif yaw sönümleme
+│   ├── mpcc_controller.py            # Saf-NumPy kayan ufuklu MPCC kontrolcü
 │   ├── frenet_overtake.py            # Önbellekli eğrisel 7-yay Frenet sollama planlayıcısı
 │   ├── adaptive_friction.py          # Çift modlu saf-sensör OnlineFrictionEstimator
 │   └── city_router.py                # CityRoadGraph & dinamik A* detour planlayıcı (BFMC/Carolo-Cup)
@@ -353,9 +358,10 @@ rc_autonomous_sim/
 ├── benchmarks/
 │   ├── baseline.json                 # orchestrator eval regresyon referans tabanı
 │   ├── championship_results.json     # 4 pist + 2 rakipli saf-sensör şampiyona sonuçları
-│   └── reference_certification.json  # 7 eksenli (20 yarış + CPU + SysID) sertifikasyon raporu
+│   └── reference_certification.json  # 11 eksenli (25 yarış + CPU + SysID) sertifikasyon raporu
 ├── scripts/
-│   ├── reference_certification.py    # 7 eksenli dünya referansı sertifikasyon aracı
+│   ├── reference_certification.py    # 11 eksenli dünya referansı sertifikasyon aracı
+│   ├── race_replay_renderer.py       # OpenCV+NumPy MP4 & 3×2 filmşeridi tekrar oluşturucu
 │   ├── championship_benchmark.py     # 4 pist + 2 rakipli şampiyona kıyaslama aracı
 │   ├── multi_map_f1tenth_bench.py    # Çoklu harita MAP vs LQR vs Pure-Pursuit & Frenet kıyaslaması
 │   ├── sysid_calibrate.py            # JSONL telemetriden otomatik araç fizik SysID kalibrasyonu
@@ -363,6 +369,7 @@ rc_autonomous_sim/
 │   ├── unseen_track_benchmark.py     # Görülmemiş Fourier pistlerde saf LiDAR stres testi
 │   ├── install_official_sims.py      # DonkeySimWin, AutoDRIVE & F1TENTH Gym kurulumu
 │   └── setup_autodrive.py            # AutoDRIVE Docker/Unity kurulum doğrulayıcı
+├── slam_graph.py                     # 2B PL-ICP tarama eşleştirme & SE(2) pose-graph SLAM
 ├── slam_mapper.py                    # OccupancyGridMapper, Numba Augmented-MCL, TUM QP raceline
 ├── core_racing_brain.py              # Ortak asenkron algılama, takip, semantik FSM & kontrol çekirdeği
 ├── fusion_and_controller.py          # Cascade YOLO11, füzyon, FTG, semantik FSM & UART kontrolcü

@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776ab?style=for-the-badge&logo=python&logoColor=white" alt="Python">
   <img src="https://img.shields.io/badge/ONNX-CUDA%20Graph%20%7C%20TRT-005CED?style=for-the-badge&logo=onnx&logoColor=white" alt="ONNX Runtime">
   <img src="https://img.shields.io/badge/F1TENTH-12.5%20m%2Fs%20Certified-00d8ff?style=for-the-badge" alt="12.5 m/s Certified">
-  <img src="https://img.shields.io/badge/20%2F20%20Races-0%20Collisions-10b981?style=for-the-badge" alt="0 Collisions">
+  <img src="https://img.shields.io/badge/25%2F25%20Races-0%20Collisions-10b981?style=for-the-badge" alt="0 Collisions">
   <img src="https://img.shields.io/badge/Pure--Sensor-Zero%20Oracle-a371f7?style=for-the-badge" alt="Pure-Sensor">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue?style=for-the-badge" alt="License: GPL v3"></a>
 </p>
@@ -40,7 +40,7 @@
   </td>
   <td align="center" width="25%">
     <h3>🛡️ 0 Collisions</h3>
-    <sub><b>20 / 20</b> certification episodes clean across multi-seed, 2-rival H2H, hidden low-grip (<code>μ=0.65</code>) &amp; sensor faults.</sub>
+    <sub><b>25 / 25</b> certification episodes clean across multi-seed, MPCC, PL-ICP SLAM, strong H2H, hidden low-grip (<code>μ=0.65</code>), BFMC A* &amp; sensor faults.</sub>
   </td>
   <td align="center" width="25%">
     <h3>⏱️ &lt; 0.55 ms</h3>
@@ -53,7 +53,7 @@
 </tr>
 </table>
 
-> **World-reference autonomous racing &amp; sensor fusion stack** for 1:10 scale RC platforms — combining **2-stage Cascade YOLO11** (14-class detector + 10-class sign/light classifier), **Numba Augmented-MCL SLAM**, **TUM Minimum-Curvature QP**, **ForzaETH MAP v2**, **Zero-Alloc Scalar DARE LQR**, **Curved Frenet Overtaking**, and **real-time online friction adaptation** across F1TENTH Gym, AutoDRIVE 2026-IROS, DonkeyCar Unity, ROS 2, Three.js Web 3D, and physical ESP32 hardware.
+> **World-reference autonomous racing &amp; sensor fusion stack** for 1:10 scale RC platforms — combining **2-stage Cascade YOLO11** (14-class detector + 10-class sign/light classifier), **Numba Augmented-MCL + 2D PL-ICP Pose-Graph SLAM**, **TUM Minimum-Curvature QP**, **ForzaETH MAP v2**, **Zero-Alloc Scalar DARE LQR**, **Receding-Horizon MPCC**, **Curved Frenet Overtaking**, and **real-time online friction adaptation** across F1TENTH Gym, AutoDRIVE 2026-IROS, DonkeyCar Unity, ROS 2, Three.js Web 3D, and physical ESP32 hardware.
 
 ---
 
@@ -115,17 +115,21 @@ All numbers below are generated directly from [`benchmarks/championship_results.
   <img src="docs/media/chart_cpu_latency.png" alt="Real-Time CPU Latency Budget" width="100%">
 </p>
 
-### 7-Axis World-Reference Certification (`20/20` Races · `0` Collisions)
+### 11-Axis World-Reference Certification (`25/25` Races · `0` Collisions)
 
 | # | Axis | Condition | Verified Result | Status |
 | :-: | :--- | :--- | :--- | :-: |
 | 1 | **Multi-Seed LQR** | 4 tracks × 3 seeds (`42, 7, 101`) @ `12.5 m/s` | `12/12` finished, `0` collisions | ✅ |
 | 2 | **ForzaETH MAP v2** | 4 tracks @ `11.5 m/s`, active yaw damping | `4/4` finished, `0` collisions | ✅ |
-| 3 | **Hidden Low-Grip** | Spielberg `μ = 0.65` (zero oracle) | `69.38 s`, `μ̂ = 0.456`, `speed_scale = 0.6594`, `0` col | ✅ |
-| 4 | **Sim-to-Real Faults** | `9.0 m/s`, `2.5 cm` noise, `3%` dropout, `20 ms` delay | `43.41 s`, `0` collisions | ✅ |
-| 5 | **Curved Frenet H2H** | 2 pure-sensor AI rivals @ `12.5 m/s` | Spielberg `45.72 s`, Monza `48.86 s`, `0` col | ✅ |
-| 6 | **CPU RT Budget** | 250 warm iterations per kernel | All `p99 ≤ 0.71 ms` (`< 1.0 ms` 1 kHz budget) | ✅ |
+| 3 | **Hidden Low-Grip** | Spielberg `μ = 0.65` (zero oracle) | `61.49 s`, `μ̂ = 0.491`, `speed_scale = 0.684`, `0` col | ✅ |
+| 4 | **Sim-to-Real Faults** | `9.0 m/s`, `2.5 cm` noise, `3%` dropout, `20 ms` delay | `43.98 s`, `0` collisions | ✅ |
+| 5 | **Curved Frenet H2H** | 2 pure-sensor AI rivals @ `12.5 m/s` | Spielberg `43.94 s`, Monza `63.75 s`, `0` col | ✅ |
+| 6 | **CPU RT Budget** | 250 warm iterations per kernel | MAP `p50 0.095 ms`, LQR `0.107 ms`, AMCL `0.431 ms`, Frenet `0.538 ms`, MPCC `1.360 ms` | ✅ |
 | 7 | **SysID Round-Trip** | Automated JSONL telemetry calibration | `μ = 0.8797` (`0.03%` err), `a_max/a_brake/τ_v = 0.0%` err | ✅ |
+| 8 | **MPCC Solo** | Spielberg @ `12.5 m/s` (receding-horizon) | `41.36 s`, `p50 = 1.36 ms`, `0` col | ✅ |
+| 9 | **PL-ICP + Pose-Graph SLAM** | Noisy-odom Spielberg (zero GT) | `odom ATE 5.45 m → 0.325 m` (`-94%`), `1` loop closure, `42.65 s`, `0` col | ✅ |
+| 10 | **Strong-Rival H2H** | 2 pure-sensor AI rivals @ `0.82×` speed (`rival_crashes = {}`) | `50.35 s`, `0` col | ✅ |
+| 11 | **BFMC A* & Multi-Sensor S2R** | Live A* routing + camera drops/blur & encoder faults | `0` collisions | ✅ |
 
 ---
 
@@ -343,6 +347,7 @@ rc_autonomous_sim/
 ├── control_modules/
 │   ├── lqr_mpc.py                    # Zero-alloc scalar DARE LQR controller
 │   ├── map_controller.py             # ForzaETH MAP v2 + Dynamic Tire LuT + active yaw damping
+│   ├── mpcc_controller.py            # Pure-NumPy receding-horizon MPCC controller
 │   ├── frenet_overtake.py            # Cached curved-raceline 7-arc Frenet overtake planner
 │   ├── adaptive_friction.py          # Dual-mode pure-sensor OnlineFrictionEstimator
 │   └── city_router.py                # CityRoadGraph & dynamic A* detour planner (BFMC/Carolo-Cup)
@@ -353,9 +358,10 @@ rc_autonomous_sim/
 ├── benchmarks/
 │   ├── baseline.json                 # Regression baseline for orchestrator eval
 │   ├── championship_results.json     # 4-track + 2-rival pure-sensor championship results
-│   └── reference_certification.json  # 7-axis (20 races + CPU + SysID) certification report
+│   └── reference_certification.json  # 11-axis (25 races + CPU + SysID) certification report
 ├── scripts/
-│   ├── reference_certification.py    # 7-axis world-reference certification runner
+│   ├── reference_certification.py    # 11-axis world-reference certification runner
+│   ├── race_replay_renderer.py       # OpenCV+NumPy MP4 & 3×2 filmstrip replay renderer
 │   ├── championship_benchmark.py     # 4-track + 2-rival championship benchmark
 │   ├── multi_map_f1tenth_bench.py    # MAP vs LQR vs Pure-Pursuit & Frenet multi-map bench
 │   ├── sysid_calibrate.py            # Automated JSONL telemetry SysID parameter fitter
@@ -363,6 +369,7 @@ rc_autonomous_sim/
 │   ├── unseen_track_benchmark.py     # Procedural Fourier tracks pure-LiDAR stress benchmark
 │   ├── install_official_sims.py      # DonkeySimWin, AutoDRIVE & F1TENTH Gym installer
 │   └── setup_autodrive.py            # AutoDRIVE Docker/Unity setup verifier
+├── slam_graph.py                     # 2D PL-ICP scan matching & SE(2) pose-graph SLAM
 ├── slam_mapper.py                    # OccupancyGridMapper, Numba Augmented-MCL, TUM QP raceline
 ├── core_racing_brain.py              # Shared async perception, tracking, semantic FSM & control core
 ├── fusion_and_controller.py          # Cascade YOLO11, fusion, FTG, semantic FSM & UART controller
