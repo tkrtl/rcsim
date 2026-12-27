@@ -1440,7 +1440,8 @@ class CoreRacingBrain:
                 self._recovery_elapsed_sec = 0.0
                 self._recovery_yaw_accum = 0.0
                 self.recovery_cooldown_until = now + 1.6
-                return None
+                if front_clr > 1.35:
+                    return None
             if self._recovery_yaw_accum >= math.radians(28.0):
                 rev_steer = 0.0
             else:
