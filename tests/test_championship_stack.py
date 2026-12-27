@@ -127,7 +127,7 @@ def test_championship_results_json_schema_and_four_track_zero_collisions():
     showdown = {row["map"]: row for row in payload["controller_showdown"]}
     assert {"Spielberg", "Monza"}.issubset(set(showdown.keys()))
     for row in showdown.values():
-        assert set(row["controllers"].keys()) == {"pure_pursuit", "lqr", "map"}
+        assert {"pure_pursuit", "lqr", "map"}.issubset(set(row["controllers"].keys()))
         for c_res in row["controllers"].values():
             assert c_res["ok"] is True
             assert c_res["collisions"] == 0

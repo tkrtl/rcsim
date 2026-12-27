@@ -1,6 +1,6 @@
 {
   "ok": true,
-  "generated_at_utc": "2026-12-10T21:10:53.304936+00:00",
+  "generated_at_utc": "2026-12-27T17:21:17.667717+00:00",
   "quick": false,
   "oracle_rival": false,
   "certified_max_speed_mps": 12.5,
@@ -28,20 +28,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 65.95,
-          "lap2_sec": 35.99,
-          "best_lap_sec": 35.99,
-          "avg_speed_mps": 6.642,
-          "sim_time_sec": 101.93,
-          "wall_time_sec": 61.255,
+          "lap2_sec": 41.06,
+          "best_lap_sec": 41.06,
+          "avg_speed_mps": 6.321,
+          "sim_time_sec": 107.0,
+          "wall_time_sec": 23.356,
           "seed": 42,
           "race_profile": "championship",
-          "max_speed_mps": 12.5,
+          "max_speed_mps": 12.171,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0157,
-            "speed_scale": 1.0,
-            "last_ratio": 0.2862,
-            "updates": 473.0
+            "mu_hat": 0.934,
+            "speed_scale": 0.9436,
+            "last_ratio": 0.5305,
+            "updates": 211.0
           }
         },
         {
@@ -53,20 +53,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 66.1,
-          "lap2_sec": 35.95,
-          "best_lap_sec": 35.95,
-          "avg_speed_mps": 6.63,
-          "sim_time_sec": 102.04,
-          "wall_time_sec": 46.434,
+          "lap2_sec": 41.4,
+          "best_lap_sec": 41.4,
+          "avg_speed_mps": 6.288,
+          "sim_time_sec": 107.49,
+          "wall_time_sec": 23.58,
           "seed": 7,
           "race_profile": "championship",
-          "max_speed_mps": 12.5,
+          "max_speed_mps": 11.817,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0389,
-            "speed_scale": 1.0,
-            "last_ratio": 0.5597,
-            "updates": 438.0
+            "mu_hat": 0.7276,
+            "speed_scale": 0.8329,
+            "last_ratio": 0.481,
+            "updates": 204.0
           }
         },
         {
@@ -78,20 +78,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 65.48,
-          "lap2_sec": 35.79,
-          "best_lap_sec": 35.79,
-          "avg_speed_mps": 6.681,
-          "sim_time_sec": 101.26,
-          "wall_time_sec": 62.34,
+          "lap2_sec": 37.12,
+          "best_lap_sec": 37.12,
+          "avg_speed_mps": 6.593,
+          "sim_time_sec": 102.59,
+          "wall_time_sec": 22.307,
           "seed": 101,
           "race_profile": "championship",
           "max_speed_mps": 12.5,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0329,
+            "mu_hat": 1.0407,
             "speed_scale": 1.0,
-            "last_ratio": 0.6868,
-            "updates": 367.0
+            "last_ratio": 1.25,
+            "updates": 311.0
           }
         },
         {
@@ -103,20 +103,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 85.23,
-          "lap2_sec": 43.94,
-          "best_lap_sec": 43.94,
-          "avg_speed_mps": 6.841,
-          "sim_time_sec": 129.16,
-          "wall_time_sec": 69.639,
+          "lap2_sec": 45.52,
+          "best_lap_sec": 45.52,
+          "avg_speed_mps": 6.758,
+          "sim_time_sec": 130.74,
+          "wall_time_sec": 29.45,
           "seed": 42,
           "race_profile": "championship",
           "max_speed_mps": 12.5,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0489,
-            "speed_scale": 1.0,
-            "last_ratio": 0.7615,
-            "updates": 319.0
+            "mu_hat": 0.7897,
+            "speed_scale": 0.8677,
+            "last_ratio": 0.5143,
+            "updates": 245.0
           }
         },
         {
@@ -128,20 +128,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 85.87,
-          "lap2_sec": 43.63,
-          "best_lap_sec": 43.63,
-          "avg_speed_mps": 6.824,
-          "sim_time_sec": 129.49,
-          "wall_time_sec": 64.203,
+          "lap2_sec": 48.01,
+          "best_lap_sec": 48.01,
+          "avg_speed_mps": 6.598,
+          "sim_time_sec": 133.87,
+          "wall_time_sec": 30.017,
           "seed": 7,
           "race_profile": "championship",
           "max_speed_mps": 12.5,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0151,
-            "speed_scale": 1.0,
-            "last_ratio": 0.9094,
-            "updates": 317.0
+            "mu_hat": 0.7412,
+            "speed_scale": 0.8406,
+            "last_ratio": 0.7135,
+            "updates": 216.0
           }
         },
         {
@@ -153,20 +153,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 85.12,
-          "lap2_sec": 44.08,
-          "best_lap_sec": 44.08,
-          "avg_speed_mps": 6.843,
-          "sim_time_sec": 129.19,
-          "wall_time_sec": 31.448,
+          "lap2_sec": 51.55,
+          "best_lap_sec": 51.55,
+          "avg_speed_mps": 6.463,
+          "sim_time_sec": 136.66,
+          "wall_time_sec": 31.025,
           "seed": 101,
           "race_profile": "championship",
-          "max_speed_mps": 12.5,
+          "max_speed_mps": 11.851,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0419,
-            "speed_scale": 1.0,
-            "last_ratio": 0.6563,
-            "updates": 339.0
+            "mu_hat": 0.7697,
+            "speed_scale": 0.8566,
+            "last_ratio": 0.7,
+            "updates": 109.0
           }
         },
         {
@@ -178,20 +178,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 93.99,
-          "lap2_sec": 51.11,
-          "best_lap_sec": 51.11,
-          "avg_speed_mps": 5.675,
-          "sim_time_sec": 145.09,
-          "wall_time_sec": 56.684,
+          "lap2_sec": 53.17,
+          "best_lap_sec": 53.17,
+          "avg_speed_mps": 5.592,
+          "sim_time_sec": 147.15,
+          "wall_time_sec": 31.659,
           "seed": 42,
           "race_profile": "championship",
           "max_speed_mps": 12.5,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 0.9473,
-            "speed_scale": 0.9503,
-            "last_ratio": 0.7547,
-            "updates": 461.0
+            "mu_hat": 0.9351,
+            "speed_scale": 0.9442,
+            "last_ratio": 0.7523,
+            "updates": 316.0
           }
         },
         {
@@ -203,20 +203,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 94.28,
-          "lap2_sec": 51.81,
-          "best_lap_sec": 51.81,
-          "avg_speed_mps": 5.635,
-          "sim_time_sec": 146.08,
-          "wall_time_sec": 92.673,
+          "lap2_sec": 53.52,
+          "best_lap_sec": 53.52,
+          "avg_speed_mps": 5.568,
+          "sim_time_sec": 147.79,
+          "wall_time_sec": 31.462,
           "seed": 7,
           "race_profile": "championship",
-          "max_speed_mps": 12.5,
+          "max_speed_mps": 11.939,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0314,
-            "speed_scale": 1.0,
-            "last_ratio": 0.588,
-            "updates": 438.0
+            "mu_hat": 0.8027,
+            "speed_scale": 0.8748,
+            "last_ratio": 0.8235,
+            "updates": 367.0
           }
         },
         {
@@ -228,20 +228,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 94.43,
-          "lap2_sec": 53.14,
-          "best_lap_sec": 53.14,
-          "avg_speed_mps": 5.582,
-          "sim_time_sec": 147.56,
-          "wall_time_sec": 41.233,
+          "lap2_sec": 54.59,
+          "best_lap_sec": 54.59,
+          "avg_speed_mps": 5.525,
+          "sim_time_sec": 149.01,
+          "wall_time_sec": 31.766,
           "seed": 101,
           "race_profile": "championship",
           "max_speed_mps": 12.5,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0118,
-            "speed_scale": 1.0,
-            "last_ratio": 0.2775,
-            "updates": 464.0
+            "mu_hat": 0.799,
+            "speed_scale": 0.8728,
+            "last_ratio": 0.5462,
+            "updates": 347.0
           }
         },
         {
@@ -253,20 +253,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 77.76,
-          "lap2_sec": 45.28,
-          "best_lap_sec": 45.28,
-          "avg_speed_mps": 6.423,
-          "sim_time_sec": 123.03,
-          "wall_time_sec": 64.28,
+          "lap2_sec": 48.19,
+          "best_lap_sec": 48.19,
+          "avg_speed_mps": 6.27,
+          "sim_time_sec": 125.94,
+          "wall_time_sec": 27.228,
           "seed": 42,
           "race_profile": "championship",
-          "max_speed_mps": 12.5,
+          "max_speed_mps": 12.488,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0399,
-            "speed_scale": 1.0,
-            "last_ratio": 0.1773,
-            "updates": 638.0
+            "mu_hat": 0.7649,
+            "speed_scale": 0.854,
+            "last_ratio": 0.8413,
+            "updates": 459.0
           }
         },
         {
@@ -278,20 +278,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 77.73,
-          "lap2_sec": 46.2,
-          "best_lap_sec": 46.2,
-          "avg_speed_mps": 6.375,
-          "sim_time_sec": 123.92,
-          "wall_time_sec": 50.669,
+          "lap2_sec": 48.36,
+          "best_lap_sec": 48.36,
+          "avg_speed_mps": 6.263,
+          "sim_time_sec": 126.08,
+          "wall_time_sec": 27.445,
           "seed": 7,
           "race_profile": "championship",
-          "max_speed_mps": 12.5,
+          "max_speed_mps": 12.494,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0011,
-            "speed_scale": 1.0,
-            "last_ratio": 0.3481,
-            "updates": 725.0
+            "mu_hat": 0.8731,
+            "speed_scale": 0.9123,
+            "last_ratio": 0.5927,
+            "updates": 418.0
           }
         },
         {
@@ -303,20 +303,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 77.75,
-          "lap2_sec": 45.51,
-          "best_lap_sec": 45.51,
-          "avg_speed_mps": 6.411,
-          "sim_time_sec": 123.25,
-          "wall_time_sec": 41.579,
+          "lap2_sec": 50.23,
+          "best_lap_sec": 50.23,
+          "avg_speed_mps": 6.168,
+          "sim_time_sec": 127.97,
+          "wall_time_sec": 27.599,
           "seed": 101,
           "race_profile": "championship",
-          "max_speed_mps": 12.5,
+          "max_speed_mps": 12.491,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0381,
-            "speed_scale": 1.0,
-            "last_ratio": 0.4522,
-            "updates": 724.0
+            "mu_hat": 0.8703,
+            "speed_scale": 0.9109,
+            "last_ratio": 0.6293,
+            "updates": 376.0
           }
         }
       ]
@@ -333,20 +333,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 65.95,
-          "lap2_sec": 37.06,
-          "best_lap_sec": 37.06,
-          "avg_speed_mps": 6.565,
-          "sim_time_sec": 103.0,
-          "wall_time_sec": 54.174,
+          "lap2_sec": 39.52,
+          "best_lap_sec": 39.52,
+          "avg_speed_mps": 6.406,
+          "sim_time_sec": 105.46,
+          "wall_time_sec": 23.005,
           "seed": 42,
           "race_profile": "championship",
           "max_speed_mps": 11.5,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0171,
-            "speed_scale": 1.0,
-            "last_ratio": 0.3593,
-            "updates": 580.0
+            "mu_hat": 0.9115,
+            "speed_scale": 0.9322,
+            "last_ratio": 0.8157,
+            "updates": 277.0
           }
         },
         {
@@ -358,20 +358,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 85.23,
-          "lap2_sec": 45.19,
-          "best_lap_sec": 45.19,
-          "avg_speed_mps": 6.771,
-          "sim_time_sec": 130.41,
-          "wall_time_sec": 61.495,
+          "lap2_sec": 50.48,
+          "best_lap_sec": 50.48,
+          "avg_speed_mps": 6.503,
+          "sim_time_sec": 135.7,
+          "wall_time_sec": 30.43,
           "seed": 42,
           "race_profile": "championship",
-          "max_speed_mps": 11.5,
+          "max_speed_mps": 11.332,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0406,
-            "speed_scale": 1.0,
-            "last_ratio": 0.5117,
-            "updates": 361.0
+            "mu_hat": 0.8291,
+            "speed_scale": 0.889,
+            "last_ratio": 0.6385,
+            "updates": 146.0
           }
         },
         {
@@ -383,20 +383,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 93.99,
-          "lap2_sec": 51.74,
-          "best_lap_sec": 51.74,
-          "avg_speed_mps": 5.638,
-          "sim_time_sec": 145.72,
-          "wall_time_sec": 39.928,
+          "lap2_sec": 53.67,
+          "best_lap_sec": 53.67,
+          "avg_speed_mps": 5.563,
+          "sim_time_sec": 147.65,
+          "wall_time_sec": 31.904,
           "seed": 42,
           "race_profile": "championship",
           "max_speed_mps": 11.5,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0232,
-            "speed_scale": 1.0,
-            "last_ratio": 0.5467,
-            "updates": 582.0
+            "mu_hat": 0.8228,
+            "speed_scale": 0.8857,
+            "last_ratio": 0.567,
+            "updates": 392.0
           }
         },
         {
@@ -408,20 +408,20 @@
           "laps_completed": 2,
           "collisions": 0,
           "lap1_sec": 77.76,
-          "lap2_sec": 45.77,
-          "best_lap_sec": 45.77,
-          "avg_speed_mps": 6.382,
-          "sim_time_sec": 123.52,
-          "wall_time_sec": 64.471,
+          "lap2_sec": 48.85,
+          "best_lap_sec": 48.85,
+          "avg_speed_mps": 6.223,
+          "sim_time_sec": 126.6,
+          "wall_time_sec": 28.446,
           "seed": 42,
           "race_profile": "championship",
-          "max_speed_mps": 11.5,
+          "max_speed_mps": 10.923,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0386,
-            "speed_scale": 1.0,
-            "last_ratio": 0.3469,
-            "updates": 787.0
+            "mu_hat": 0.8444,
+            "speed_scale": 0.8972,
+            "last_ratio": 0.3346,
+            "updates": 598.0
           }
         }
       ]
@@ -429,26 +429,26 @@
     "hidden_low_grip": {
       "ok": true,
       "map": "Spielberg",
-      "controller": "lqr",
+      "controller": "map",
       "rivals": 0,
       "frenet_overtake": true,
       "laps_completed": 2,
       "collisions": 0,
       "lap1_sec": 66.48,
-      "lap2_sec": 69.38,
-      "best_lap_sec": 66.48,
-      "avg_speed_mps": 5.04,
-      "sim_time_sec": 135.85,
-      "wall_time_sec": 68.52,
+      "lap2_sec": 61.49,
+      "best_lap_sec": 61.49,
+      "avg_speed_mps": 5.297,
+      "sim_time_sec": 127.96,
+      "wall_time_sec": 28.133,
       "seed": 42,
       "race_profile": "championship",
-      "max_speed_mps": 11.143,
+      "max_speed_mps": 9.074,
       "adaptive_grip": {
         "mu_nom": 1.0489,
-        "mu_hat": 0.456,
-        "speed_scale": 0.6594,
-        "last_ratio": 0.45,
-        "updates": 153.0
+        "mu_hat": 0.4907,
+        "speed_scale": 0.684,
+        "last_ratio": 0.4584,
+        "updates": 176.0
       },
       "hidden_track_mu": 0.65
     },
@@ -461,20 +461,20 @@
       "laps_completed": 2,
       "collisions": 0,
       "lap1_sec": 67.03,
-      "lap2_sec": 43.41,
-      "best_lap_sec": 43.41,
-      "avg_speed_mps": 6.131,
-      "sim_time_sec": 110.43,
-      "wall_time_sec": 66.747,
+      "lap2_sec": 43.98,
+      "best_lap_sec": 43.98,
+      "avg_speed_mps": 6.102,
+      "sim_time_sec": 111.0,
+      "wall_time_sec": 25.431,
       "seed": 42,
       "race_profile": "championship",
       "max_speed_mps": 9.0,
       "adaptive_grip": {
         "mu_nom": 1.0489,
-        "mu_hat": 1.0446,
+        "mu_hat": 1.0489,
         "speed_scale": 1.0,
-        "last_ratio": 0.129,
-        "updates": 137.0
+        "last_ratio": 0.8031,
+        "updates": 97.0
       },
       "fault_profile": {
         "lidar_noise_std_m": 0.025,
@@ -493,21 +493,21 @@
           "frenet_overtake": true,
           "laps_completed": 2,
           "collisions": 0,
-          "lap1_sec": 66.66,
-          "lap2_sec": 45.72,
-          "best_lap_sec": 45.72,
-          "avg_speed_mps": 6.024,
-          "sim_time_sec": 112.37,
-          "wall_time_sec": 82.441,
+          "lap1_sec": 67.71,
+          "lap2_sec": 43.94,
+          "best_lap_sec": 43.94,
+          "avg_speed_mps": 6.076,
+          "sim_time_sec": 111.64,
+          "wall_time_sec": 37.745,
           "seed": 42,
           "race_profile": "championship",
-          "max_speed_mps": 11.06,
+          "max_speed_mps": 11.122,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0206,
+            "mu_hat": 1.0489,
             "speed_scale": 1.0,
-            "last_ratio": 0.492,
-            "updates": 269.0
+            "last_ratio": 1.0196,
+            "updates": 157.0
           },
           "oracle_rival": false
         },
@@ -519,21 +519,21 @@
           "frenet_overtake": true,
           "laps_completed": 2,
           "collisions": 0,
-          "lap1_sec": 86.19,
-          "lap2_sec": 48.86,
-          "best_lap_sec": 48.86,
-          "avg_speed_mps": 6.546,
-          "sim_time_sec": 135.04,
-          "wall_time_sec": 97.999,
+          "lap1_sec": 85.74,
+          "lap2_sec": 63.75,
+          "best_lap_sec": 63.75,
+          "avg_speed_mps": 5.906,
+          "sim_time_sec": 149.48,
+          "wall_time_sec": 47.849,
           "seed": 42,
           "race_profile": "championship",
-          "max_speed_mps": 10.619,
+          "max_speed_mps": 9.702,
           "adaptive_grip": {
             "mu_nom": 1.0489,
-            "mu_hat": 1.0411,
-            "speed_scale": 1.0,
-            "last_ratio": 0.6019,
-            "updates": 226.0
+            "mu_hat": 0.7335,
+            "speed_scale": 0.8363,
+            "last_ratio": 0.804,
+            "updates": 97.0
           },
           "oracle_rival": false
         }
@@ -546,27 +546,33 @@
         "amcl_p50_lt": 0.85,
         "lqr_p95_lt": 0.3,
         "map_p95_lt": 0.3,
+        "mpcc_p50_lt": 3.0,
         "frenet_p95_lt": 1.25
       },
       "amcl_total": {
-        "p50_ms": 0.4436,
-        "p95_ms": 0.4798,
-        "p99_ms": 0.535
+        "p50_ms": 0.4307,
+        "p95_ms": 0.5128,
+        "p99_ms": 0.645
       },
       "lqr_dare": {
-        "p50_ms": 0.1066,
-        "p95_ms": 0.1257,
-        "p99_ms": 0.1428
+        "p50_ms": 0.1065,
+        "p95_ms": 0.1496,
+        "p99_ms": 0.2255
       },
       "map_v2": {
-        "p50_ms": 0.0965,
-        "p95_ms": 0.111,
-        "p99_ms": 0.122
+        "p50_ms": 0.0953,
+        "p95_ms": 0.1157,
+        "p99_ms": 0.2128
+      },
+      "mpcc": {
+        "p50_ms": 1.3599,
+        "p95_ms": 1.5953,
+        "p99_ms": 1.7891
       },
       "curved_frenet_2rivals": {
-        "p50_ms": 0.5312,
-        "p95_ms": 0.6123,
-        "p99_ms": 0.7099
+        "p50_ms": 0.5376,
+        "p95_ms": 0.7067,
+        "p99_ms": 0.8563
       }
     },
     "sysid_roundtrip": {
@@ -603,6 +609,130 @@
         "a_brake": 0.0,
         "tau_vel_sec": 0.0
       }
+    },
+    "mpcc_solo": {
+      "ok": true,
+      "map": "Spielberg",
+      "controller": "mpcc",
+      "rivals": 0,
+      "frenet_overtake": true,
+      "laps_completed": 2,
+      "collisions": 0,
+      "lap1_sec": 65.95,
+      "lap2_sec": 41.36,
+      "best_lap_sec": 41.36,
+      "avg_speed_mps": 6.315,
+      "sim_time_sec": 107.3,
+      "wall_time_sec": 27.742,
+      "seed": 42,
+      "race_profile": "championship",
+      "max_speed_mps": 11.358,
+      "adaptive_grip": {
+        "mu_nom": 1.0489,
+        "mu_hat": 1.0476,
+        "speed_scale": 1.0,
+        "last_ratio": 0.6366,
+        "updates": 21.0
+      }
+    },
+    "icp_pose_graph_slam": {
+      "ok": true,
+      "map": "Spielberg",
+      "controller": "map",
+      "rivals": 0,
+      "frenet_overtake": true,
+      "laps_completed": 2,
+      "collisions": 0,
+      "lap1_sec": 65.95,
+      "lap2_sec": 42.65,
+      "best_lap_sec": 42.65,
+      "avg_speed_mps": 6.215,
+      "sim_time_sec": 108.59,
+      "wall_time_sec": 23.452,
+      "seed": 42,
+      "race_profile": "championship",
+      "max_speed_mps": 10.807,
+      "adaptive_grip": {
+        "mu_nom": 1.0489,
+        "mu_hat": 0.6673,
+        "speed_scale": 0.7976,
+        "last_ratio": 0.5002,
+        "updates": 119.0
+      },
+      "icp_slam": {
+        "keyframes": 544,
+        "icp_accepted": 543,
+        "icp_rejected": 0,
+        "loop_closures": 1,
+        "lap_loop_added": 1,
+        "initial_cost": 892.1158,
+        "final_cost": 0.0022,
+        "solve_ms": 320.794,
+        "rebuild_ms": 1305.875,
+        "slam_ate_rmse_m": 0.325,
+        "odom_ate_rmse_m": 5.4477
+      }
+    },
+    "strong_rival_h2h": {
+      "ok": true,
+      "map": "Spielberg",
+      "controller": "map",
+      "rivals": 2,
+      "frenet_overtake": true,
+      "laps_completed": 2,
+      "collisions": 0,
+      "lap1_sec": 66.91,
+      "lap2_sec": 50.35,
+      "best_lap_sec": 50.35,
+      "avg_speed_mps": 5.763,
+      "sim_time_sec": 117.25,
+      "wall_time_sec": 39.203,
+      "seed": 42,
+      "race_profile": "championship",
+      "max_speed_mps": 8.389,
+      "adaptive_grip": {
+        "mu_nom": 1.0489,
+        "mu_hat": 0.763,
+        "speed_scale": 0.8529,
+        "last_ratio": 0.4567,
+        "updates": 30.0
+      },
+      "rival_speed_scale": 0.82,
+      "oracle_rival": false
+    },
+    "bfmc_city_and_multi_sensor_s2r": {
+      "ok": true,
+      "bfmc_smart_city": {
+        "collisions": 0,
+        "distance_m": 37.94,
+        "competition_score": 70.0,
+        "city_router": {
+          "route_nodes": [
+            "N0",
+            "N7"
+          ],
+          "waypoints_count": 13,
+          "replan_count": 0,
+          "blocked_edges": [],
+          "active_detour": false
+        }
+      },
+      "multi_sensor_s2r": {
+        "ok": true,
+        "collisions": 0,
+        "laps_completed": 0,
+        "avg_speed_mps": 4.409,
+        "steer_rms_rate_deg_s": 48.755,
+        "sim_time_sec": 10.0,
+        "multi_sensor_faults": {
+          "with_obstacles": true,
+          "obstacles_count": 4,
+          "with_camera": true,
+          "camera_frames_rendered": 250,
+          "camera_frames_dropped": 64,
+          "encoder_faults_active": true
+        }
+      }
     }
   },
   "summary": {
@@ -613,7 +743,11 @@
     "curved_frenet_h2h_ok": true,
     "cpu_latency_ok": true,
     "sysid_roundtrip_ok": true,
+    "mpcc_solo_ok": true,
+    "icp_slam_ok": true,
+    "strong_rival_h2h_ok": true,
+    "bfmc_s2r_ok": true,
     "total_collisions": 0,
-    "total_race_episodes": 20
+    "total_race_episodes": 25
   }
 }

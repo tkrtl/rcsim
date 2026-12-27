@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """
-World-Reference 7-Axis Autonomous Stack Certification Suite (100% Pure-Sensor).
+World-Reference 11-Axis Autonomous Stack Certification Suite (100% Pure-Sensor).
 
-Verifies all seven engineering pillars without ground-truth oracle leaks
+Verifies all eleven engineering pillars without ground-truth oracle leaks
 (``oracle_rival=False``) or per-map tuning:
   1. Multi-seed stability across all installed F1TENTH circuits.
   2. Active-damped ForzaETH MAP v2 4-track verification.
   3. Hidden low-grip adaptation (``mu=0.65`` physics override with ``adaptive_grip=True``).
   4. Sim-to-Real F1TENTH fault injection (LiDAR noise + ray dropout + actuation delay).
   5. Curved-raceline Frenet 2-rival Head-to-Head overtaking (``oracle_rival=False``).
-  6. Hard real-time CPU latency gate (Numba AMCL, Scalar DARE LQR, MAP v2, Curved Frenet).
+  6. Hard real-time CPU latency gate (Numba AMCL, Scalar DARE LQR, MAP v2, MPCC, Curved Frenet).
   7. Automated Vehicle SysID closed-loop parameter recovery round-trip.
+  8. Pure-NumPy receding-horizon MPCC solo run (Spielberg, ``11.5 m/s``).
+  9. Noisy-odometry 2D PL-ICP + SE(2) pose-graph loop-closure SLAM (zero-GT).
+ 10. Strong-rival H2H overtaking (``rivals=2``, ``rival_speed_scale=0.82``).
+ 11. BFMC smart-city live A* routing + multi-sensor Sim-to-Real fault injection.
 """
 
 import argparse
@@ -35,10 +39,13 @@ from control_modules import (
     ForzaETHMAPController,
     FrenetOvertakePlanner,
     RacelineLQRController,
+    RacelineMPCCController,
 )
 from f1tenth_gym_runner import run_f1tenth_race
+from headless_eval import run_headless_evaluation
 from scripts.multi_map_f1tenth_bench import _summarize_run, discover_installed_maps
 from scripts.sysid_calibrate import fit_vehicle_params
+from sim_to_real_harness import run_sim_to_real_stress_test
 from slam_mapper import OccupancyGridMapper, ParticleFilterLocalizer
 
 DEFAULT_CERT_OUT = REPO_ROOT / "benchmarks" / "reference_certification.json"
@@ -61,6 +68,7 @@ def _benchmark_cpu_latency(iters: int = 250) -> Dict[str, Any]:
     lqr = RacelineLQRController()
     tire_lut = DynamicTireLookupTable(tire_model="linear")
     map_ctrl = ForzaETHMAPController(tire_lut=tire_lut, epsi_damp_gain=0.28, yaw_rate_damp_gain=0.04)
+    mpcc_ctrl = RacelineMPCCController(horizon=10, dt_mpc=0.06, mu_nom=1.0489)
     frenet = FrenetOvertakePlanner(s_horizon_m=8.5)
     rivals = [(3.8, 0.15, -2.5, 0.0), (6.5, -0.30, -2.0, 0.0)]
 
@@ -73,6 +81,10 @@ def _benchmark_cpu_latency(iters: int = 250) -> Dict[str, Any]:
         lqr.compute_control(8.05, 0.2, 0.5 * math.pi, 8.5, raceline, speeds, wb, s_min, s_max)
         map_ctrl.compute_control(
             8.05, 0.2, 0.5 * math.pi, 8.5, raceline, speeds, wb, s_min, s_max, yaw_rate_rad_s=0.2
+        )
+        mpcc_ctrl.compute_control(
+            8.05, 0.2, 0.5 * math.pi, 8.5, raceline, speeds, wb, s_min, s_max,
+            yaw_rate_rad_s=0.2, rivals=rivals,
         )
         frenet.plan(8.05, 0.2, 0.5 * math.pi, 8.5, raceline, scan_wall, angles, rivals, half_width_m=1.15)
 
@@ -87,6 +99,7 @@ def _benchmark_cpu_latency(iters: int = 250) -> Dict[str, Any]:
     amcl_ms: List[float] = []
     lqr_ms: List[float] = []
     map_ms: List[float] = []
+    mpcc_ms: List[float] = []
     frenet_ms: List[float] = []
 
     for i in range(int(iters)):
@@ -110,18 +123,24 @@ def _benchmark_cpu_latency(iters: int = 250) -> Dict[str, Any]:
         map_ms.append((time.perf_counter() - t0) * 1000.0)
 
         t0 = time.perf_counter()
+        mpcc_ctrl.compute_control(px, py, pt, 8.5, raceline, speeds, wb, s_min, s_max, yaw_rate_rad_s=0.2, rivals=rivals)
+        mpcc_ms.append((time.perf_counter() - t0) * 1000.0)
+
+        t0 = time.perf_counter()
         frenet.plan(px, py, pt, 8.5, raceline, scan_wall, angles, rivals, half_width_m=1.15)
         frenet_ms.append((time.perf_counter() - t0) * 1000.0)
 
     amcl_st = _stats(amcl_ms)
     lqr_st = _stats(lqr_ms)
     map_st = _stats(map_ms)
+    mpcc_st = _stats(mpcc_ms)
     frenet_st = _stats(frenet_ms)
 
     ok = bool(
         amcl_st["p50_ms"] < 0.85
         and lqr_st["p95_ms"] < 0.30
         and map_st["p95_ms"] < 0.30
+        and mpcc_st["p50_ms"] < 3.0
         and frenet_st["p95_ms"] < 1.25
     )
     return {
@@ -131,11 +150,13 @@ def _benchmark_cpu_latency(iters: int = 250) -> Dict[str, Any]:
             "amcl_p50_lt": 0.85,
             "lqr_p95_lt": 0.30,
             "map_p95_lt": 0.30,
+            "mpcc_p50_lt": 3.0,
             "frenet_p95_lt": 1.25,
         },
         "amcl_total": amcl_st,
         "lqr_dare": lqr_st,
         "map_v2": map_st,
+        "mpcc": mpcc_st,
         "curved_frenet_2rivals": frenet_st,
     }
 
@@ -327,7 +348,7 @@ def run_reference_certification(
             )
     map_v2_ok = bool(map_v2_runs) and all(e["ok"] and int(e["collisions"]) == 0 for e in map_v2_runs)
 
-    # Axis 3: Hidden Low-Grip Surface Adaptation (physics-only mu=0.65)
+    # Axis 3: Hidden Low-Grip Surface Adaptation (physics-only mu=0.65, MAP + live mu_est)
     lg_rep = run_f1tenth_race(
         map_name=selected_maps[0],
         rivals=0,
@@ -339,7 +360,7 @@ def run_reference_certification(
         verbose=False,
         oracle_rival=False,
         slam_racing=True,
-        controller="lqr",
+        controller="map",
         frenet_overtake=True,
         race_profile="championship",
         adaptive_grip=True,
@@ -424,12 +445,159 @@ def run_reference_certification(
             )
     h2h_ok = bool(h2h_runs) and all(e["ok"] and int(e["collisions"]) == 0 for e in h2h_runs)
 
+    # Axis 8: Pure-NumPy Receding-Horizon MPCC Solo (Spielberg, 11.5 m/s)
+    mpcc_rep = run_f1tenth_race(
+        map_name=selected_maps[0],
+        rivals=0,
+        target_laps=2,
+        max_steps=None,
+        max_speed=11.5,
+        headless=True,
+        seed=int(eval_seeds[0]),
+        verbose=False,
+        oracle_rival=False,
+        slam_racing=True,
+        controller="mpcc",
+        frenet_overtake=True,
+        race_profile="championship",
+        adaptive_grip=True,
+    )
+    mpcc_entry = _collect_entry(mpcc_rep, {"seed": int(eval_seeds[0])})
+    mpcc_solo_ok = bool(mpcc_entry["ok"] and int(mpcc_entry["collisions"]) == 0)
+    if verbose:
+        print(
+            f"[CERT-8 MPCC]     {selected_maps[0]:10s} | ok={mpcc_solo_ok} | "
+            f"col={mpcc_entry['collisions']} | lap2={mpcc_entry['lap2_sec']}s",
+            flush=True,
+        )
+
+    # Axis 9: Noisy-Odometry 2D PL-ICP + SE(2) Pose-Graph Loop-Closure SLAM (Zero-GT)
+    icp_rep = run_f1tenth_race(
+        map_name=selected_maps[0],
+        rivals=0,
+        target_laps=2,
+        max_steps=None,
+        max_speed=11.5,
+        headless=True,
+        seed=int(eval_seeds[0]),
+        verbose=False,
+        oracle_rival=False,
+        slam_racing=True,
+        use_icp_slam=True,
+        odom_v_noise_std=0.06,
+        odom_yaw_noise_std=0.02,
+        odom_yaw_bias_rps=0.012,
+        controller="map",
+        frenet_overtake=True,
+        race_profile="championship",
+        adaptive_grip=True,
+    )
+    icp_info = (icp_rep.get("slam_info") or {}).get("icp_slam") or {}
+    icp_entry = _collect_entry(icp_rep, {"seed": int(eval_seeds[0]), "icp_slam": icp_info})
+    icp_slam_ok = bool(
+        icp_entry["ok"]
+        and int(icp_entry["collisions"]) == 0
+        and int(icp_info.get("loop_closures", 0)) >= 1
+        and float(icp_info.get("slam_ate_rmse_m", 99.0)) < float(icp_info.get("odom_ate_rmse_m", 0.0))
+        and float(icp_info.get("slam_ate_rmse_m", 99.0)) < 1.2
+    )
+    icp_entry["ok"] = icp_slam_ok
+    if verbose:
+        print(
+            f"[CERT-9 ICP-SLAM] {selected_maps[0]:10s} | ok={icp_slam_ok} | "
+            f"col={icp_entry['collisions']} | loops={icp_info.get('loop_closures')} | "
+            f"ate={icp_info.get('slam_ate_rmse_m')}m (odom={icp_info.get('odom_ate_rmse_m')}m) | lap2={icp_entry['lap2_sec']}s",
+            flush=True,
+        )
+
+    # Axis 10: Strong-Rival H2H Overtaking (rivals=2, rival_speed_scale=0.82)
+    strong_rep = run_f1tenth_race(
+        map_name=selected_maps[0],
+        rivals=2,
+        rival_speed_scale=0.82,
+        target_laps=2,
+        max_steps=None,
+        max_speed=11.5,
+        headless=True,
+        seed=int(eval_seeds[0]),
+        verbose=False,
+        oracle_rival=False,
+        slam_racing=True,
+        controller="map",
+        frenet_overtake=True,
+        race_profile="championship",
+        adaptive_grip=True,
+    )
+    strong_entry = _collect_entry(
+        strong_rep, {"seed": int(eval_seeds[0]), "rival_speed_scale": 0.82, "oracle_rival": False}
+    )
+    strong_rival_h2h_ok = bool(strong_entry["ok"] and int(strong_entry["collisions"]) == 0)
+    if verbose:
+        print(
+            f"[CERT-10 H2H-STR] {selected_maps[0]:10s} | ok={strong_rival_h2h_ok} | "
+            f"col={strong_entry['collisions']} | lap2={strong_entry['lap2_sec']}s",
+            flush=True,
+        )
+
+    # Axis 11: BFMC Smart-City Live A* Routing + Multi-Sensor Sim-to-Real Faults
+    bfmc_rep = run_headless_evaluation(
+        profile="bfmc_smart_city",
+        max_seconds=12.0,
+        brain_type="fusion",
+        with_camera=False,
+        seed=int(eval_seeds[0]),
+    )
+    ms_s2r_rep = run_sim_to_real_stress_test(
+        delay_sec=0.05,
+        dropout_prob=0.05,
+        noise_std_m=0.04,
+        deadband_rad=0.008,
+        sim_sec=10.0,
+        dt=0.02,
+        seed=int(eval_seeds[0]),
+        with_obstacles=True,
+        with_camera=True,
+        camera_delay_sec=0.08,
+        camera_drop_prob=0.25,
+        encoder_slip_scale=0.92,
+        encoder_noise_std_mps=0.06,
+        encoder_dropout_prob=0.05,
+    )
+    bfmc_s2r_ok = bool(
+        int(bfmc_rep.get("collisions", 1)) == 0
+        and "city_router" in bfmc_rep
+        and bool(ms_s2r_rep.get("ok"))
+        and int(ms_s2r_rep.get("collisions", 1)) == 0
+        and bool((ms_s2r_rep.get("multi_sensor_faults") or {}).get("with_camera"))
+    )
+    bfmc_s2r_entry = {
+        "ok": bfmc_s2r_ok,
+        "bfmc_smart_city": {
+            "collisions": int(bfmc_rep.get("collisions", 0)),
+            "distance_m": bfmc_rep.get("distance_m"),
+            "competition_score": bfmc_rep.get("competition_score"),
+            "city_router": bfmc_rep.get("city_router"),
+        },
+        "multi_sensor_s2r": ms_s2r_rep,
+    }
+    if verbose:
+        print(
+            f"[CERT-11 BFMC+S2R] ok={bfmc_s2r_ok} | bfmc_col={bfmc_rep.get('collisions')} | "
+            f"ms_col={ms_s2r_rep.get('collisions')} | cam_drop={(ms_s2r_rep.get('multi_sensor_faults') or {}).get('camera_frames_dropped')}",
+            flush=True,
+        )
+
     total_collisions = int(
         sum(int(e.get("collisions", 0)) for e in multi_seed_runs)
         + sum(int(e.get("collisions", 0)) for e in map_v2_runs)
         + int(lg_entry.get("collisions", 0))
         + int(s2r_entry.get("collisions", 0))
         + sum(int(e.get("collisions", 0)) for e in h2h_runs)
+        + int(mpcc_entry.get("collisions", 0))
+        + int(icp_entry.get("collisions", 0))
+        + int(strong_entry.get("collisions", 0))
+        + int(bfmc_rep.get("collisions", 0))
+        + int(ms_s2r_rep.get("collisions", 0))
     )
     overall_ok = bool(
         multi_seed_ok
@@ -439,6 +607,10 @@ def run_reference_certification(
         and h2h_ok
         and cpu_latency["ok"]
         and sysid_check["ok"]
+        and mpcc_solo_ok
+        and icp_slam_ok
+        and strong_rival_h2h_ok
+        and bfmc_s2r_ok
     )
 
     report: Dict[str, Any] = {
@@ -466,6 +638,10 @@ def run_reference_certification(
             },
             "cpu_latency_budget": cpu_latency,
             "sysid_roundtrip": sysid_check,
+            "mpcc_solo": mpcc_entry,
+            "icp_pose_graph_slam": icp_entry,
+            "strong_rival_h2h": strong_entry,
+            "bfmc_city_and_multi_sensor_s2r": bfmc_s2r_entry,
         },
         "summary": {
             "multi_seed_ok": multi_seed_ok,
@@ -475,8 +651,12 @@ def run_reference_certification(
             "curved_frenet_h2h_ok": h2h_ok,
             "cpu_latency_ok": bool(cpu_latency["ok"]),
             "sysid_roundtrip_ok": bool(sysid_check["ok"]),
+            "mpcc_solo_ok": mpcc_solo_ok,
+            "icp_slam_ok": icp_slam_ok,
+            "strong_rival_h2h_ok": strong_rival_h2h_ok,
+            "bfmc_s2r_ok": bfmc_s2r_ok,
             "total_collisions": total_collisions,
-            "total_race_episodes": int(len(multi_seed_runs) + len(map_v2_runs) + 2 + len(h2h_runs)),
+            "total_race_episodes": int(len(multi_seed_runs) + len(map_v2_runs) + 7 + len(h2h_runs)),
         },
     }
 
@@ -494,7 +674,7 @@ def run_reference_certification(
 def main(argv: Optional[List[str]] = None) -> int:
     configure_windows_console_utf8()
     parser = argparse.ArgumentParser(
-        description="World-Reference 7-Axis Pure-Sensor Autonomous Stack Certification Suite"
+        description="World-Reference 11-Axis Pure-Sensor Autonomous Stack Certification Suite"
     )
     parser.add_argument("--maps", nargs="+", default=None, help="Specific F1TENTH map names")
     parser.add_argument("--quick", action="store_true", help="Quick 2-map x 2-seed smoke certification")

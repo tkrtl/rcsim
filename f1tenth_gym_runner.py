@@ -72,11 +72,15 @@ def compute_pure_pursuit_control(
     max_speed: float = 4.6,
     scan: Optional[np.ndarray] = None,
     lateral_offset_m: float = 0.0,
+    current_speed: float = 0.0,
+    v_scale: float = 0.72,
 ) -> Tuple[float, float]:
     """AI rakip araçlar için pist merkez/yarış çizgisi üzerinde Pure-Pursuit kontrolü üretir."""
     n = len(xs)
     if n < 2:
         return 0.0, 2.0
+
+    eff_lookahead = max(float(lookahead_m), 0.70 + 0.16 * max(0.0, float(current_speed)))
 
     dx_all = xs - pose_x
     dy_all = ys - pose_y
@@ -85,16 +89,29 @@ def compute_pure_pursuit_control(
 
     target_idx = closest_idx
     min_d = math.sqrt(float(d2[closest_idx]))
-    if min_d <= lookahead_m:
+    if min_d <= eff_lookahead:
         for offset in range(1, n):
             cand = (closest_idx + offset) % n
-            if math.hypot(float(xs[cand] - pose_x), float(ys[cand] - pose_y)) >= lookahead_m:
+            if math.hypot(float(xs[cand] - pose_x), float(ys[cand] - pose_y)) >= eff_lookahead:
                 target_idx = cand
                 break
 
     tx_pt = float(xs[target_idx])
     ty_pt = float(ys[target_idx])
-    if abs(float(lateral_offset_m)) > 1e-4:
+    eff_lat_off = float(lateral_offset_m)
+    if abs(eff_lat_off) > 1e-4 and scan is not None and len(scan) > 20:
+        m_scan = len(scan)
+        left_slice = scan[int(0.62 * m_scan) : int(0.84 * m_scan)]
+        right_slice = scan[int(0.16 * m_scan) : int(0.38 * m_scan)]
+        side_slice = left_slice if eff_lat_off > 0.0 else right_slice
+        if len(side_slice) > 0:
+            side_clear = float(np.percentile(side_slice, 15))
+            if not math.isfinite(side_clear):
+                side_clear = 0.0
+            if side_clear < 0.80:
+                eff_lat_off *= max(0.0, min(1.0, side_clear / 0.80))
+
+    if abs(eff_lat_off) > 1e-4:
         prev_i = (target_idx - 1) % n
         next_i = (target_idx + 1) % n
         seg_dx = float(xs[next_i] - xs[prev_i])
@@ -103,8 +120,8 @@ def compute_pure_pursuit_control(
         if seg_len > 1e-6:
             nx = -seg_dy / seg_len
             ny = seg_dx / seg_len
-            tx_pt += nx * float(lateral_offset_m)
-            ty_pt += ny * float(lateral_offset_m)
+            tx_pt += nx * eff_lat_off
+            ty_pt += ny * eff_lat_off
 
     gx = tx_pt - pose_x
     gy = ty_pt - pose_y
@@ -116,15 +133,52 @@ def compute_pure_pursuit_control(
     curvature = (2.0 * local_y) / dist2
     steer = float(np.clip(math.atan(wheelbase * curvature), s_min, s_max))
 
-    base_v = float(vxs[target_idx]) * 0.72 if (vxs is not None and len(vxs) == n) else max_speed
+    if vxs is not None and len(vxs) == n:
+        v_ref = float(vxs[target_idx])
+        if n >= 20:
+            v_preview_min = v_ref
+            arc_dist = 0.0
+            max_preview_steps = min(n - 1, 45)
+            prev_px = float(xs[closest_idx])
+            prev_py = float(ys[closest_idx])
+            for offset in range(1, max_preview_steps + 1):
+                p_idx = (closest_idx + offset) % n
+                px = float(xs[p_idx])
+                py = float(ys[p_idx])
+                arc_dist += math.hypot(px - prev_px, py - prev_py)
+                prev_px, prev_py = px, py
+                v_cand = float(vxs[p_idx])
+                if v_cand < v_preview_min:
+                    v_preview_min = v_cand
+                if arc_dist >= 4.0:
+                    break
+            v_ref = min(v_ref, v_preview_min)
+        base_v = v_ref * float(v_scale)
+    else:
+        base_v = max_speed
     target_spd = min(max_speed, max(1.4, base_v) * math.exp(-0.9 * abs(steer)))
 
     if scan is not None and len(scan) > 20:
-        mid = len(scan) // 2
-        span = max(3, len(scan) // 16)
-        front_min = float(np.min(scan[max(0, mid - span) : min(len(scan), mid + span + 1)]))
+        m_scan = len(scan)
+        mid = m_scan // 2
+        span = max(3, m_scan // 16)
+        front_min = float(np.min(scan[max(0, mid - span) : min(m_scan, mid + span + 1)]))
+        v_front = math.sqrt(2.0 * 5.2 * max(0.05, front_min - 0.50))
+        target_spd = min(target_spd, max(0.8, v_front))
         if front_min < 1.1:
             target_spd = min(target_spd, max(0.8, 1.5 * front_min))
+
+        left_flank = scan[min(m_scan - 1, mid + span) : min(m_scan, mid + 4 * span)]
+        right_flank = scan[max(0, mid - 4 * span) : max(1, mid - span)]
+        left_min = float(np.min(left_flank)) if len(left_flank) > 0 else 10.0
+        right_min = float(np.min(right_flank)) if len(right_flank) > 0 else 10.0
+        nudge = 0.0
+        if left_min < 0.42:
+            nudge -= min(0.15, (0.42 - left_min) * 0.6)
+        if right_min < 0.42:
+            nudge += min(0.15, (0.42 - right_min) * 0.6)
+        if abs(nudge) > 0.0:
+            steer = float(np.clip(steer + nudge, s_min, s_max))
 
     return steer, target_spd
 
@@ -1265,12 +1319,14 @@ def run_f1tenth_race(
 
             for r_idx in range(1, num_agents):
                 r_scan = np.asarray(scans[r_idx], dtype=np.float32)
-                r_lat_off = 0.0 if num_agents <= 2 else (0.35 if (r_idx % 2) == 1 else -0.35)
+                r_lat_off = 0.0
                 r_lookahead = 1.05 + 0.15 * ((r_idx - 1) % 3)
                 r_scale_base = float(rival_speed_scale) if math.isfinite(rival_speed_scale) else 0.68
                 if r_scale_base > 0.75:
-                    r_max_spd = min(max_speed * 0.92, max_speed * (r_scale_base + 0.03 * ((r_idx - 1) % 3)))
+                    r_v_scale = min(0.95, r_scale_base + 0.03 * ((r_idx - 1) % 3))
+                    r_max_spd = min(max_speed * 0.90, max_speed * r_v_scale)
                 else:
+                    r_v_scale = min(0.75, r_scale_base + 0.04 * ((r_idx - 1) % 3))
                     r_max_spd = min(4.8, max_speed * (r_scale_base + 0.06 * ((r_idx - 1) % 3)))
                 r_steer, r_spd = compute_pure_pursuit_control(
                     pose_x=float(poses_x[r_idx]),
@@ -1286,6 +1342,8 @@ def run_f1tenth_race(
                     max_speed=r_max_spd,
                     scan=r_scan,
                     lateral_offset_m=r_lat_off,
+                    current_speed=float(vels_x[r_idx]),
+                    v_scale=r_v_scale,
                 )
                 actions[r_idx, 0] = r_steer
                 actions[r_idx, 1] = r_spd

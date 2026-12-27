@@ -94,7 +94,7 @@ def run_championship_benchmark(
         row: Dict[str, Any] = {"map": map_name, "controllers": {}}
         best_ctrl = None
         best_lap2 = float("inf")
-        for ctrl_name in ("pure_pursuit", "lqr", "map"):
+        for ctrl_name in ("pure_pursuit", "lqr", "map", "mpcc"):
             rep = run_f1tenth_race(
                 map_name=map_name,
                 rivals=0,
@@ -125,8 +125,8 @@ def run_championship_benchmark(
             c = row["controllers"]
             print(
                 f"[SHOWDOWN 6.5 m/s] {map_name:10s} | "
-                f"MAP={c['map']['lap2_sec']}s | LQR={c['lqr']['lap2_sec']}s | "
-                f"PP={c['pure_pursuit']['lap2_sec']}s | winner={best_ctrl}"
+                f"MAP={c['map']['lap2_sec']}s | MPCC={c['mpcc']['lap2_sec']}s | "
+                f"LQR={c['lqr']['lap2_sec']}s | PP={c['pure_pursuit']['lap2_sec']}s | winner={best_ctrl}"
             )
 
     # 2. 4-Track Championship Time-Trial (100% pure-sensor SLAM, 11.5 m/s)
