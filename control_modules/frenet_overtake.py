@@ -335,8 +335,8 @@ class FrenetOvertakePlanner:
             max_lat = min(self.max_lat_default_m, max(0.0, float(half_width_m) - self.car_half_width_m - 0.18))
 
         rivals_norm = self._normalize_rivals(rivals)
-        # Rejoin raceline smoothly once no rivals remain alongside/ahead of rx >= -0.25 m
-        forward_rivals = [r for r in rivals_norm if r[0] >= -0.25 and math.hypot(r[0], r[1]) < 8.5]
+        # Rejoin raceline smoothly once no rivals remain alongside/ahead of rx >= -0.15 m
+        forward_rivals = [r for r in rivals_norm if r[0] >= -0.15 and math.hypot(r[0], r[1]) < 8.5]
         if max_lat <= 0.05 or not forward_rivals:
             self._clear_steps += 1
             if self._clear_steps >= self.clear_grace_steps:
