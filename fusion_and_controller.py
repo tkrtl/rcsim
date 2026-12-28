@@ -17,7 +17,7 @@ import numpy as np
 import cv2
 
 from config import get_preferred_onnx_providers, load_config
-from hardware.esp32_serial import ESP32SerialBridge, calculate_crc16_ccitt
+from hardware.esp32_serial import ESP32SerialBridge, calculate_crc16_ccitt  # noqa: F401
 from perception_modules.bev_lane_tracker import BevWhiteLineTracker
 from perception_tracker import (
     TemporalDetectionTracker,
@@ -1697,15 +1697,14 @@ class SensorFusionAndController:
         return float(np.clip(target_steer, -self.max_steer_rad, self.max_steer_rad))
 
     def _filter_and_slew_steer(self, target_steer, dt_safe, min_b_dist, overtake_active, sync_prev_cmd: bool = True):
-        """Türevsel sönümleme, dt-normalize EMA yumuşatma ve slew-rate sınırlamasını uygular."""
+        """dt-normalize EMA yumuşatma ve slew-rate sınırlamasını uygular (pozitif türev geri beslemesi kaldırıldı)."""
         was_warm = self._has_prev_steer
         prev_base = self._prev_base_steer_cmd if was_warm else self.prev_steer_cmd
+        raw_in = target_steer
         if was_warm:
-            raw_ds = float(np.clip((target_steer - self._prev_raw_steer_rad) / dt_safe, -8.0, 8.0))
+            raw_ds = float(np.clip((raw_in - self._prev_raw_steer_rad) / dt_safe, -8.0, 8.0))
             self._steer_deriv_lpf += (1.0 - math.exp(-dt_safe / 0.08)) * (raw_ds - self._steer_deriv_lpf)
-            if not overtake_active and min_b_dist > 0.9:
-                target_steer += float(np.clip(0.045 * self._steer_deriv_lpf, -math.radians(3.5), math.radians(3.5)))
-        self._prev_raw_steer_rad = target_steer
+        self._prev_raw_steer_rad = raw_in
         target_steer = float(np.clip(target_steer, -self.max_steer_rad, self.max_steer_rad))
 
         if not was_warm:

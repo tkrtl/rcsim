@@ -1,0 +1,24 @@
+# 1:10 F1TENTH baseline physical & tire parameters (SysID runtime target).
+# Matches f1tenth_gym single-track defaults; replace via scripts/sysid_calibrate.py on hardware.
+
+wheelbase_m: 0.3302
+lf_m: 0.15875
+lr_m: 0.17145
+mass_kg: 3.74
+Iz_kgm2: 0.04712
+car_width_m: 0.31
+car_length_m: 0.58
+C_Sf: 4.718
+C_Sr: 5.4562
+pacejka_c: 1.55
+mu_nom: 1.0489
+max_steer_rad: 0.4189
+max_steer_rate_rad_s: 3.2
+a_max_mps2: 9.0
+a_brake_mps2: 9.5
+v_max_mps: 12.5
+esc_lag_sec: 0.05
+servo_latency_sec: 0.02
+tire_model: "linear"
+scan_duration_sec: 0.0
+gravity: 9.81

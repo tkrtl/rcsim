@@ -280,11 +280,15 @@ class DonkeyOnlineRaceClient:
         steering_sign: str = "auto",
         no_viewer: bool = False,
         record_telemetry_path: Optional[str] = None,
+        arena: str = "urban",
     ):
         self.host = host
         self.port = port
         self.racer_name = racer_name
         self.scene_name = scene_name
+        self.arena = str(arena or "urban").strip().lower()
+        if self.arena not in ("donkey", "urban"):
+            raise ValueError(f"Unsupported Donkey arena '{arena}'. Expected 'donkey' or 'urban'.")
         sign_mode = str(steering_sign or "auto").strip().lower()
         if sign_mode not in ("auto", "unity", "ackermann"):
             raise ValueError(f"Geçersiz steering_sign='{steering_sign}'. Seçenekler: auto, unity, ackermann")
@@ -295,9 +299,14 @@ class DonkeyOnlineRaceClient:
         self.cfg = cfg
         model_path = model_path or cfg["models"]["detector"]
         cls_model_path = cls_model_path or cfg["models"]["classifier"]
-        self.brain = CoreRacingBrain(
-            model_path=model_path, cls_model_path=cls_model_path, v_max_mps=max_speed, cfg=cfg
-        )
+        if self.arena == "donkey":
+            from arenas.donkey import DonkeyBrain
+
+            self.brain: Any = DonkeyBrain(v_max_mps=max_speed, cfg=cfg)
+        else:
+            self.brain = CoreRacingBrain(
+                model_path=model_path, cls_model_path=cls_model_path, v_max_mps=max_speed, cfg=cfg
+            )
         self.sock: Optional[socket.socket] = None
         self.embedded_server: Optional[EmbeddedDonkeySimServer] = None
         self.unity_proc: Optional[subprocess.Popen] = None
@@ -1257,6 +1266,12 @@ def build_arg_parser(cfg: Optional[Dict[str, Any]] = None) -> argparse.ArgumentP
         help="9091 kapaliysa yerel DonkeySimWin veya dahili sunucuyu otomatik baslatma",
     )
     parser.add_argument(
+        "--arena",
+        choices=("donkey", "urban"),
+        default=os.environ.get("RC_ARENA", "urban"),
+        help="Beyin mimarisi seçimi: 'donkey' (DonkeyBrain, ridge+BEV) veya 'urban' (CoreRacingBrain)",
+    )
+    parser.add_argument(
         "--record-telemetry",
         type=str,
         default=None,
@@ -1287,6 +1302,7 @@ def main() -> int:
         steering_sign=args.steering_sign,
         no_viewer=args.no_viewer,
         record_telemetry_path=args.record_telemetry,
+        arena=args.arena,
     )
     try:
         client.connect(auto_start_local_sim=(not args.no_auto_launch))

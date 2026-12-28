@@ -544,12 +544,16 @@ class AutoDriveUnityBridgeServer:
         variant: str = "practice",
         record_telemetry_path: Optional[str] = None,
         race_phase: str = "qualification",
+        arena: str = "urban",
     ):
         self.cfg = cfg or load_config()
         self.host = host
         self.port = int(port)
         self.compute_hz = max(10.0, float(compute_hz))
         self.race_phase = normalize_race_phase(race_phase)
+        self.arena = str(arena or "urban").strip().lower()
+        if self.arena not in ("urban", "open_track"):
+            raise ValueError(f"Unsupported AutoDRIVE arena '{arena}'. Expected 'urban' or 'open_track'.")
         self.lidar_fov_deg = float(
             self.cfg.get("lidar", {}).get("fov_deg", 270.0)
             if lidar_fov_deg is None
@@ -561,14 +565,25 @@ class AutoDriveUnityBridgeServer:
         self.no_graphics = bool(no_graphics)
         self.variant = str(variant or "practice")
 
-        self.brain = CoreRacingBrain(
-            model_path=model_path,
-            cls_model_path=cls_model_path,
-            v_max_mps=max_speed,
-            max_lidar_range_m=self.max_range_m,
-            cfg=self.cfg,
-        )
-        apply_race_phase_profile(self.brain, self.race_phase, max_speed=max_speed)
+        if self.arena == "open_track":
+            from arenas.open_track import OpenTrackBlindBrain
+
+            self.brain: Any = OpenTrackBlindBrain(
+                v_max_mps=max_speed,
+                max_lidar_range_m=self.max_range_m,
+                cfg=self.cfg,
+                control_delay_sec=0.06,
+            )
+        else:
+            self.brain = CoreRacingBrain(
+                model_path=model_path,
+                cls_model_path=cls_model_path,
+                v_max_mps=max_speed,
+                max_lidar_range_m=self.max_range_m,
+                cfg=self.cfg,
+            )
+            self.brain.control_delay_sec = 0.06
+            apply_race_phase_profile(self.brain, self.race_phase, max_speed=max_speed)
         self.watchdog = DeadmanSafetyWatchdog(timeout_sec=SCAN_WATCHDOG_TIMEOUT_SEC)
         self._last_lidar_ts: Optional[float] = None
         self.hud = OpenCVHUD(
@@ -1252,26 +1267,41 @@ class AutoDriveDirectBridge:
         cfg: Optional[Dict[str, Any]] = None,
         record_telemetry_path: Optional[str] = None,
         race_phase: str = "qualification",
+        arena: str = "urban",
     ):
         self.cfg = cfg or load_config()
         self.host = host
         self.port = int(port)
         self.compute_hz = max(1.0, float(compute_hz))
         self.race_phase = normalize_race_phase(race_phase)
+        self.arena = str(arena or "urban").strip().lower()
+        if self.arena not in ("urban", "open_track"):
+            raise ValueError(f"Unsupported AutoDRIVE arena '{arena}'. Expected 'urban' or 'open_track'.")
         self.lidar_fov_deg = float(
             self.cfg.get("lidar", {}).get("fov_deg", 270.0)
             if lidar_fov_deg is None
             else lidar_fov_deg
         )
         self.max_range_m = float(self.cfg.get("lidar", {}).get("max_range_m", 12.0))
-        self.brain = CoreRacingBrain(
-            model_path=model_path,
-            cls_model_path=cls_model_path,
-            v_max_mps=max_speed,
-            max_lidar_range_m=self.max_range_m,
-            cfg=self.cfg,
-        )
-        apply_race_phase_profile(self.brain, self.race_phase, max_speed=max_speed)
+        if self.arena == "open_track":
+            from arenas.open_track import OpenTrackBlindBrain
+
+            self.brain: Any = OpenTrackBlindBrain(
+                v_max_mps=max_speed,
+                max_lidar_range_m=self.max_range_m,
+                cfg=self.cfg,
+                control_delay_sec=0.06,
+            )
+        else:
+            self.brain = CoreRacingBrain(
+                model_path=model_path,
+                cls_model_path=cls_model_path,
+                v_max_mps=max_speed,
+                max_lidar_range_m=self.max_range_m,
+                cfg=self.cfg,
+            )
+            self.brain.control_delay_sec = 0.06
+            apply_race_phase_profile(self.brain, self.race_phase, max_speed=max_speed)
         self.watchdog = DeadmanSafetyWatchdog(timeout_sec=SCAN_WATCHDOG_TIMEOUT_SEC)
         self.hud = OpenCVHUD(
             enabled=bool(show_hud),
@@ -1581,6 +1611,12 @@ def build_arg_parser(cfg: Optional[Dict[str, Any]] = None) -> argparse.ArgumentP
     parser.add_argument("--compute-hz", type=float, default=30.0)
     parser.add_argument("--lidar-fov", type=float, default=None)
     parser.add_argument(
+        "--arena",
+        choices=("urban", "open_track"),
+        default=os.environ.get("RC_ARENA", "urban"),
+        help="Beyin mimarisi seçimi: 'urban' (CoreRacingBrain) veya 'open_track' (OpenTrackBlindBrain, YOLO/ONNX yok)",
+    )
+    parser.add_argument(
         "--record-telemetry",
         type=str,
         default=None,
@@ -1612,8 +1648,9 @@ def main():
             variant=args.variant,
             record_telemetry_path=args.record_telemetry,
             race_phase=race_phase,
+            arena=args.arena,
         )
-        print(f"[AutoDRIVE-Bridge] {args.host}:{args.port} üzerinden Unity bağlantısı bekleniyor (Faz: {race_phase})...")
+        print(f"[AutoDRIVE-Bridge] {args.host}:{args.port} üzerinden Unity bağlantısı bekleniyor (Arena: {args.arena}, Faz: {race_phase})...")
         try:
             server.run(max_frames=args.max_frames)
         finally:
@@ -1631,6 +1668,7 @@ def main():
         lidar_fov_deg=args.lidar_fov,
         record_telemetry_path=args.record_telemetry,
         race_phase=race_phase,
+        arena=args.arena,
     )
     print(f"[AutoDRIVE] {args.host}:{args.port} bekleniyor...")
     try:

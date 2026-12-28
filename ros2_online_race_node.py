@@ -1415,6 +1415,13 @@ def main():
         choices=["autodrive", "f1tenth"],
         help="Yarışma modu: 'autodrive' veya 'f1tenth'",
     )
+    parser.add_argument(
+        "--arena",
+        type=str,
+        default=os.environ.get("RC_ARENA", "urban"),
+        choices=["urban", "f1tenth", "open_track"],
+        help="İzole arena mimarisi: 'urban' (CoreRacingBrain, varsayılan), 'f1tenth' (F1TenthROS2Node), 'open_track' (OpenTrackBlindBrain)",
+    )
     cfg = load_config()
     parser.add_argument(
         "--model",
@@ -1479,6 +1486,41 @@ def main():
             use_sim_time=bool(args.use_sim_time),
         )
         return
+
+    if args.arena == "f1tenth":
+        try:
+            import rclpy
+            from rclpy.node import Node
+            from rclpy.qos import qos_profile_sensor_data
+        except ImportError:
+            from arenas.f1tenth.ros2_node import F1TenthROS2Node
+
+            print(
+                "[Bilgi] 'rclpy' yüklü değil; izole F1TenthROS2Node smoke doğrulaması çalıştırıldı "
+                "(canlı yarış için `f1tenth_gym_runner.py` kullanın)."
+            )
+            _node = F1TenthROS2Node(v_max_mps=args.max_speed)
+            _node.reset()
+            return
+        from arenas.f1tenth.ros2_node import create_f1tenth_rclpy_node
+
+        rclpy.init(args=ros_args)
+        F1NodeCls = create_f1tenth_rclpy_node(Node, qos_profile_sensor_data, v_max_mps=args.max_speed)
+        node = F1NodeCls()
+        try:
+            spin_ros2_node(node, rclpy)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            node.destroy_node()
+            rclpy.shutdown()
+        return
+
+    if args.arena == "open_track":
+        print(
+            "[Bilgi] '--arena open_track' için Unity/AutoDRIVE WebSocket köprüsü önerilir: "
+            "`python autodrive_direct_bridge.py --arena open_track`."
+        )
 
     try:
         import rclpy

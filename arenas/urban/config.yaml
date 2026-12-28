@@ -1,0 +1,22 @@
+# Urban Autonomy Arena defaults (BFMC / Carolo-Cup / AutoDRIVE urban + semantics).
+arena: urban
+
+vehicle:
+  wheelbase_m: 0.32
+  width_m: 0.28
+  length_m: 0.46
+  max_steer_deg: 26.0
+  max_steer_rate_dps: 160.0
+
+control:
+  v_min_mps: 1.2
+  v_max_mps: 6.5
+  strict_sensor_only: false
+  throttle_max: 0.50
+
+semantics:
+  stop_distance_m: 1.8
+  stop_hold_sec: 3.0
+  pedestrian_stop_distance_m: 2.2
+  red_light_stop_distance_m: 2.2
+  crosswalk_slow_distance_m: 2.5

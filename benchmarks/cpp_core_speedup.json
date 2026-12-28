@@ -1,0 +1,18 @@
+{
+  "iterations": 1000,
+  "ekf_predict": {
+    "python_us": 135.98,
+    "cpp17_us": 1.63,
+    "speedup_x": 83.58
+  },
+  "dare_lqr_4state": {
+    "python_us": 100.24,
+    "cpp17_us": 4.88,
+    "speedup_x": 20.54
+  },
+  "safety_shield_270rays": {
+    "python_us": 651.04,
+    "cpp17_us": 436.3,
+    "speedup_x": 1.49
+  }
+}

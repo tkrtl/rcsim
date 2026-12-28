@@ -1,28 +1,27 @@
-"""Control and motion-planning modules for autonomous F1TENTH raceline racing."""
+"""Control and motion-planning modules for autonomous racing (lazy exports for strict arena isolation)."""
 
-from control_modules.adaptive_friction import OnlineFrictionEstimator
-from control_modules.city_router import (
-    AStarRoutePlanner,
-    CityRoadGraph,
-    LiveCityRouteTracker,
-    build_bfmc_demo_graph,
-    build_bfmc_track_graph,
-)
-from control_modules.frenet_overtake import FrenetOvertakePlanner
-from control_modules.lqr_mpc import RacelineLQRController
-from control_modules.map_controller import DynamicTireLookupTable, ForzaETHMAPController
-from control_modules.mpcc_controller import RacelineMPCCController
+_LAZY_EXPORTS = {
+    "AStarRoutePlanner": ("control_modules.city_router", "AStarRoutePlanner"),
+    "CityRoadGraph": ("control_modules.city_router", "CityRoadGraph"),
+    "LiveCityRouteTracker": ("control_modules.city_router", "LiveCityRouteTracker"),
+    "build_bfmc_demo_graph": ("control_modules.city_router", "build_bfmc_demo_graph"),
+    "build_bfmc_track_graph": ("control_modules.city_router", "build_bfmc_track_graph"),
+    "OnlineFrictionEstimator": ("control_modules.adaptive_friction", "OnlineFrictionEstimator"),
+    "RacelineLQRController": ("control_modules.lqr_mpc", "RacelineLQRController"),
+    "RacelineMPCCController": ("control_modules.mpcc_controller", "RacelineMPCCController"),
+    "SQPMPCCController": ("control_modules.sqp_mpcc_controller", "SQPMPCCController"),
+    "FrenetOvertakePlanner": ("control_modules.frenet_overtake", "FrenetOvertakePlanner"),
+    "DynamicTireLookupTable": ("control_modules.map_controller", "DynamicTireLookupTable"),
+    "ForzaETHMAPController": ("control_modules.map_controller", "ForzaETHMAPController"),
+}
 
-__all__ = [
-    "CityRoadGraph",
-    "AStarRoutePlanner",
-    "LiveCityRouteTracker",
-    "build_bfmc_demo_graph",
-    "build_bfmc_track_graph",
-    "OnlineFrictionEstimator",
-    "RacelineLQRController",
-    "RacelineMPCCController",
-    "FrenetOvertakePlanner",
-    "DynamicTireLookupTable",
-    "ForzaETHMAPController",
-]
+
+def __getattr__(name: str):
+    if name in _LAZY_EXPORTS:
+        mod_name, attr_name = _LAZY_EXPORTS[name]
+        module = __import__(mod_name, fromlist=[attr_name])
+        return getattr(module, attr_name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__all__ = list(_LAZY_EXPORTS.keys())

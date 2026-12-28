@@ -1,0 +1,114 @@
+{
+  "track_name": "Nurburgring GP-Strecke (1:10)",
+  "source_points": 1029,
+  "scale": 0.1,
+  "length_1to1_m": 5144.11,
+  "length_1to10_m": 514.41,
+  "raw_width_1to10_m": {
+    "min": 0.762,
+    "mean": 1.175,
+    "max": 2.135
+  },
+  "unity_width_1to10_m": {
+    "floor_m": 1.6,
+    "min": 1.6,
+    "mean": 1.609,
+    "max": 2.135
+  },
+  "max_abs_curvature_1pm": 0.63454,
+  "min_corner_radius_m": 1.576,
+  "elevation_delta_1to10_m": 3.5,
+  "ggv_ref": {
+    "v_max_mps": 10.0,
+    "mu": 0.95,
+    "v_min_mps": 3.83,
+    "v_mean_mps": 8.91,
+    "theoretical_lap_sec": 60.27
+  },
+  "sectors_m": {
+    "S1": 171.93,
+    "S2": 171.49,
+    "S3": 170.99
+  },
+  "sharpest_corners": [
+    {
+      "idx": 81,
+      "s_m": 40.49,
+      "direction": "RIGHT",
+      "curvature_1pm": 0.6345,
+      "radius_m": 1.58,
+      "v_ref_mps": 3.83,
+      "sector": 1
+    },
+    {
+      "idx": 192,
+      "s_m": 95.94,
+      "direction": "RIGHT",
+      "curvature_1pm": 0.4395,
+      "radius_m": 2.28,
+      "v_ref_mps": 4.6,
+      "sector": 1
+    },
+    {
+      "idx": 916,
+      "s_m": 457.91,
+      "direction": "RIGHT",
+      "curvature_1pm": 0.3447,
+      "radius_m": 2.9,
+      "v_ref_mps": 5.2,
+      "sector": 3
+    },
+    {
+      "idx": 440,
+      "s_m": 219.93,
+      "direction": "RIGHT",
+      "curvature_1pm": 0.323,
+      "radius_m": 3.1,
+      "v_ref_mps": 5.37,
+      "sector": 2
+    },
+    {
+      "idx": 323,
+      "s_m": 161.44,
+      "direction": "RIGHT",
+      "curvature_1pm": 0.3135,
+      "radius_m": 3.19,
+      "v_ref_mps": 5.45,
+      "sector": 1
+    },
+    {
+      "idx": 640,
+      "s_m": 319.94,
+      "direction": "LEFT",
+      "curvature_1pm": -0.2954,
+      "radius_m": 3.38,
+      "v_ref_mps": 5.62,
+      "sector": 2
+    },
+    {
+      "idx": 864,
+      "s_m": 431.93,
+      "direction": "LEFT",
+      "curvature_1pm": -0.2944,
+      "radius_m": 3.4,
+      "v_ref_mps": 5.63,
+      "sector": 3
+    },
+    {
+      "idx": 125,
+      "s_m": 62.47,
+      "direction": "LEFT",
+      "curvature_1pm": -0.1834,
+      "radius_m": 5.45,
+      "v_ref_mps": 7.13,
+      "sector": 1
+    }
+  ],
+  "bounds_xz_m": {
+    "min_x": -29.12,
+    "max_x": 40.61,
+    "min_z": -51.65,
+    "max_z": 135.13
+  },
+  "closed_loop_gap_m": 0.5
+}

@@ -1,0 +1,32 @@
+# Open-Track Blind Racing Arena defaults (e.g., Unity 6.7 Nürburgring GP strict blind).
+# ZERO YOLO / ONNX / MPCC / SQP / CityRoadGraph.
+
+arena: open_track
+
+vehicle:
+  wheelbase_m: 0.32
+  width_m: 0.28
+  length_m: 0.46
+  max_steer_deg: 26.0
+  max_steer_rate_dps: 160.0
+
+control:
+  v_min_mps: 1.2
+  v_max_mps: 6.5
+  control_delay_sec: 0.06
+  safety_margin_m: 0.08
+  disparity_thresh_m: 0.30
+  ttc_brake_sec: 0.28
+  k_steer: 2.4
+  lookahead_m: 4.5
+  open_road_latch_sec: 4.0
+  open_bev_hold_sec: 0.75
+  hold_steer_decay: 0.94
+  no_line_v_cap_mps: 1.65
+  obstacle_ftg_v_cap_mps: 2.00
+  throttle_max: 0.50
+
+realism:
+  tire_grip_mu: 0.85
+  esc_lag_sec: 0.06
+  servo_latency_sec: 0.03

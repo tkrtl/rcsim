@@ -2,6 +2,16 @@
 Constrained receding-horizon pure-NumPy Model Predictive Contouring Controller
 (MPCC) for closed F1TENTH racelines.
 
+Independent pure-NumPy implementation (no third-party source code copied).
+Formulation informed by:
+- A. Liniger, A. Domahidi, and M. Morari, "Optimization-Based Autonomous Racing
+  of 1:43 Scale RC Cars," Optimal Control Applications and Methods,
+  36(5):628-647, 2015 (arXiv:1711.07300; reference repo:
+  https://github.com/alexliniger/MPCC, Apache-2.0).
+- J. Kabzan, M. I. Valls, V. J. F. Reijgwart, et al. (incl. A. Liniger,
+  J. Lygeros, and R. Siegwart), "AMZ Driverless: The Full Autonomous Racing
+  System," arXiv:1905.05150, 2019.
+
 Parameterizes control trajectories over a receding horizon with a 5-DOF spline
 basis ``(d_steer_0, d_steer_mid, d_steer_end, v_scale_near, v_scale_far)`` and
 evaluates vectorized nonlinear dynamic-understeer bicycle rollouts with explicit
@@ -61,17 +71,44 @@ class RacelineMPCCController:
         speed_scale: float = 1.0,
         gravity: float = 9.81,
         v_min_ctrl: float = 1.0,
+        lf: float = 0.15875,
+        lr: float = 0.17145,
+        mass: float = 3.74,
+        Iz: float = 0.04712,
+        C_Sf: float = 4.718,
+        C_Sr: float = 5.4562,
+        pacejka_c: float = 1.55,
+        vx_blend_min: float = 1.5,
+        vx_blend_max: float = 3.5,
+        q_beta: float = 0.35,
+        p_long: float = 0.85,
+        p_ellipse: float = 0.98,
+        alpha_max_rad: float = 0.40,
+        w_alpha: float = 60.0,
+        horizon_dt_growth: float = 1.04,
+        tire_model: str = "pacejka",
     ) -> None:
+        tire_mode = str(tire_model).strip().lower()
+        if tire_mode not in ("pacejka", "linear"):
+            raise ValueError(f"Unsupported tire_model {tire_model!r}; expected 'pacejka' or 'linear'")
+        self.tire_model = tire_mode
         self.horizon = max(4, min(20, int(horizon)))
         self.dt_mpc = max(0.02, min(0.15, float(dt_mpc)))
+        self.horizon_dt_growth = max(1.0, min(1.25, float(horizon_dt_growth)))
+        self._dt_steps = self.dt_mpc * (self.horizon_dt_growth ** np.arange(self.horizon, dtype=np.float64))
+        self._t_steps = np.cumsum(self._dt_steps)
+        self.horizon_sec = float(self._t_steps[-1])
+
         self.q_contour = max(0.0, float(q_contour))
         self.q_lag = max(0.0, float(q_lag))
         self.q_heading = max(0.0, float(q_heading))
         self.q_progress = max(0.0, float(q_progress))
+        self.q_beta = max(0.0, float(q_beta))
         self.r_steer_rate = max(0.0, float(r_steer_rate))
         self.r_accel = max(0.0, float(r_accel))
         self.w_boundary = max(0.0, float(w_boundary))
         self.w_friction = max(0.0, float(w_friction))
+        self.w_alpha = max(0.0, float(w_alpha))
         self.w_rival = max(0.0, float(w_rival))
         self.mu_nom = max(0.2, float(mu_nom))
         self.k_us = float(k_us)
@@ -83,8 +120,23 @@ class RacelineMPCCController:
         self.gravity = max(1.0, float(gravity))
         self.v_min_ctrl = max(0.2, float(v_min_ctrl))
 
-        # Precompute smooth 3-knot spline basis weights over horizon steps (H, 3)
-        u_h = np.linspace(0.0, 1.0, self.horizon, dtype=np.float64)
+        # AMZ blended kinematic-dynamic single-track Pacejka parameters
+        self.lf = max(0.02, float(lf))
+        self.lr = max(0.02, float(lr))
+        self.mass = max(0.2, float(mass))
+        self.Iz = max(1e-4, float(Iz))
+        self.C_Sf = max(0.2, float(C_Sf))
+        self.C_Sr = max(0.2, float(C_Sr))
+        self.pacejka_c = max(1.05, min(1.95, float(pacejka_c)))
+        self.vx_blend_min = max(0.2, float(vx_blend_min))
+        self.vx_blend_max = max(self.vx_blend_min + 0.25, float(vx_blend_max))
+        self.p_long = max(0.1, float(p_long))
+        self.p_ellipse = max(0.5, min(1.25, float(p_ellipse)))
+        self.alpha_max_rad = max(0.12, min(0.85, float(alpha_max_rad)))
+
+        # Precompute smooth 3-knot spline basis weights over non-uniform horizon times (H, 3)
+        t_span = max(1e-6, float(self._t_steps[-1] - self._t_steps[0]))
+        u_h = (self._t_steps - self._t_steps[0]) / t_span
         # Quadratic Lagrange basis anchored at u = 0, 0.5, 1.0
         b0 = (u_h - 0.5) * (u_h - 1.0) / 0.5
         b1 = -u_h * (u_h - 1.0) / 0.25
@@ -329,7 +381,7 @@ class RacelineMPCCController:
         if not r_list:
             return None
         arr = np.asarray(r_list, dtype=np.float64)
-        t_steps = (np.arange(1, self.horizon + 1, dtype=np.float64)) * self.dt_mpc  # (H,)
+        t_steps = self._t_steps  # (H,) non-uniform horizon timestamps
         # Shapes: (R, H)
         rx_w = arr[:, 0:1] + arr[:, 2:3] * t_steps[None, :]
         ry_w = arr[:, 1:2] + arr[:, 3:4] * t_steps[None, :]
@@ -345,73 +397,149 @@ class RacelineMPCCController:
         pose_theta: float,
         v_init: float,
         delta_init: float,
+        yaw_rate_init: float,
         s0: float,
         ref_s_grid: np.ndarray,
         ref_xy: np.ndarray,
         ref_tan: np.ndarray,
         ref_nrm: np.ndarray,
         ref_theta: np.ndarray,
+        ref_kappa: np.ndarray,
         ref_v: np.ndarray,
+        hw_steps: np.ndarray,
         wb: float,
         s_lo: float,
         s_hi: float,
         lat_off: float,
         mu_eff: float,
-        half_width_m: float,
         v_max_eff: float,
         rivals_w: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Vectorized nonlinear bicycle rollout & MPCC cost over ``B`` candidates."""
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Vectorized AMZ blended kinematic-dynamic Pacejka rollout & MPCC cost over ``B`` candidates."""
         b = len(u_batch)
         h = self.horizon
-        dt = self.dt_mpc
 
         # Steering and velocity reference sequences (B, H)
         steer_cmds = np.clip(u_batch[:, 0:3] @ self._steer_basis.T, s_lo, s_hi)
         v_scales = np.clip(u_batch[:, 3:5] @ self._vel_basis.T, 0.25, 1.15)
         v_cmds = np.clip(v_scales * ref_v[None, :], 0.4, v_max_eff)
 
+        v0 = max(0.35, float(v_init))
         x = np.full(b, pose_x, dtype=np.float64)
         y = np.full(b, pose_y, dtype=np.float64)
         psi = np.full(b, pose_theta, dtype=np.float64)
-        v = np.full(b, max(0.0, v_init), dtype=np.float64)
+        vx = np.full(b, v0, dtype=np.float64)
+        r0_clamped = float(np.clip(yaw_rate_init, -8.0, 8.0))
+        r = np.full(b, r0_clamped, dtype=np.float64)
         delta = np.full(b, delta_init, dtype=np.float64)
 
         total_cost = np.zeros(b, dtype=np.float64)
         max_util = np.zeros(b, dtype=np.float64)
         max_bdry_viol = np.zeros(b, dtype=np.float64)
         min_rival_ell = np.full(b, 99.0, dtype=np.float64)
+        max_beta_dyn = np.zeros(b, dtype=np.float64)
+        max_alpha_f = np.zeros(b, dtype=np.float64)
 
-        max_d_delta = self.sv_max * dt
-        max_dv_up = self.a_max * dt
-        max_dv_dn = self.a_brake * dt
-        mu_ratio = max(0.30, mu_eff / max(0.2, self.mu_nom))
-        a_lat_lim = max(1.5, mu_eff * self.gravity)
-        a_lon_lim = max(1.5, self.a_max * mu_ratio)
-        half_w_eff = max(0.35, float(half_width_m) - self.car_margin_m)
-        s_track_b = np.full(b, s0, dtype=np.float64)
-        _ = s_track_b  # arc progress accumulated via forward velocity projection
+        # Pacejka / linear-clamped static axle loads scaled online by estimated mu_eff
+        f_zf = self.mass * self.gravity * (self.lr / wb)
+        f_zr = self.mass * self.gravity * (self.lf / wb)
+        d_f = max(1e-3, mu_eff * f_zf)
+        d_r = max(1e-3, mu_eff * f_zr)
+        b_f = self.C_Sf / self.pacejka_c
+        b_r = self.C_Sr / self.pacejka_c
+        c_pac = self.pacejka_c
+        cf_lin = d_f * c_pac * b_f
+        cr_lin = d_r * c_pac * b_r
+        inv_mass = 1.0 / self.mass
+        inv_iz = 1.0 / self.Iz
+        blend_span = max(0.25, self.vx_blend_max - self.vx_blend_min)
+        lr_over_wb = self.lr / wb
+
+        # Steady-state rear-slip vy0 initialization blended with kinematic target
+        alpha_r_ss = float(np.clip((self.mass * self.lf * v0 * r0_clamped) / max(1e-3, wb * cr_lin), -0.35, 0.35))
+        vy_dyn0 = float(np.clip(self.lr * r0_clamped - v0 * math.tan(alpha_r_ss), -1.8, 1.8))
+        vy_kin0 = float(np.clip(lr_over_wb * v0 * math.tan(delta_init), -1.5, 1.5))
+        lam0 = float(np.clip((v0 - self.vx_blend_min) / blend_span, 0.0, 1.0))
+        vy0 = lam0 * vy_dyn0 + (1.0 - lam0) * vy_kin0
+        vy = np.full(b, vy0, dtype=np.float64)
+
+        # Cap rollout longitudinal accel/brake by live tire grip so wet surfaces stay feasible
+        a_lon_up_eff = min(self.a_max, max(2.0, mu_eff * self.gravity * 0.95))
+        a_lon_dn_eff = min(self.a_brake, max(2.5, mu_eff * self.gravity * 1.05))
+        use_linear_tire = self.tire_model == "linear"
+
+        _ = s0
         _ = ref_s_grid
         _ = ref_nrm
 
         a_lon_scale = max(1.0, self.a_max)
         for k in range(h):
+            dt_k = float(self._dt_steps[k])
+            max_d_delta = self.sv_max * dt_k
+            max_dv_up = a_lon_up_eff * dt_k
+            max_dv_dn = a_lon_dn_eff * dt_k
+
             d_cmd = steer_cmds[:, k]
             d_next = np.clip(delta + np.clip(d_cmd - delta, -max_d_delta, max_d_delta), s_lo, s_hi)
-            d_rate = (d_next - delta) / dt
+            d_rate = (d_next - delta) / dt_k
 
             v_cmd = v_cmds[:, k]
-            v_next = np.clip(v + np.clip(v_cmd - v, -max_dv_dn, max_dv_up), 0.4, v_max_eff)
-            a_long = (v_next - v) / dt
+            vx_next = np.clip(vx + np.clip(v_cmd - vx, -max_dv_dn, max_dv_up), 0.4, v_max_eff)
+            a_long = (vx_next - vx) / dt_k
+            vx_mid = 0.5 * (vx + vx_next)
+            vx_dyn = np.maximum(vx_mid, 1.0)
 
-            v_mid = 0.5 * (v + v_next)
-            l_eff = np.maximum(0.1 * wb, wb + self.k_us * (v_mid * v_mid))
-            omega = v_mid * np.tan(d_next) / l_eff
-            psi_mid = psi + 0.5 * omega * dt
+            # AMZ Eq. (11): linear kinematic <-> dynamic blend weight
+            lam = np.clip((vx_mid - self.vx_blend_min) / blend_span, 0.0, 1.0)
+            tan_d = np.tan(d_next)
+            cos_d = np.cos(d_next)
 
-            x = x + v_mid * np.cos(psi_mid) * dt
-            y = y + v_mid * np.sin(psi_mid) * dt
-            psi = _wrap_angle_np(psi + omega * dt)
+            # Kinematic reference states (AMZ Eq. 10)
+            vy_kin = lr_over_wb * vx_next * tan_d
+            r_kin = vx_next * tan_d / wb
+
+            # Dynamic single-track model (AMZ Eq. 5-6) with exact 2x2 coupled implicit Jacobian solve
+            alpha_f = d_next - np.arctan2(vy + self.lf * r, vx_dyn)
+            alpha_r = -np.arctan2(vy - self.lr * r, vx_dyn)
+            if use_linear_tire:
+                raw_fy = cf_lin * alpha_f
+                f_fy = np.clip(raw_fy, -d_f, d_f)
+                caf = np.where(np.abs(raw_fy) < d_f, cf_lin, 0.05 * cf_lin)
+                raw_ry = cr_lin * alpha_r
+                f_ry = np.clip(raw_ry, -d_r, d_r)
+                car = np.where(np.abs(raw_ry) < d_r, cr_lin, 0.05 * cr_lin)
+            else:
+                atan_bf = np.arctan(b_f * alpha_f)
+                f_fy = d_f * np.sin(c_pac * atan_bf)
+                caf = np.maximum(0.05 * cf_lin, cf_lin * np.cos(c_pac * atan_bf) / (1.0 + (b_f * alpha_f) ** 2))
+                atan_br = np.arctan(b_r * alpha_r)
+                f_ry = d_r * np.sin(c_pac * atan_br)
+                car = np.maximum(0.05 * cr_lin, cr_lin * np.cos(c_pac * atan_br) / (1.0 + (b_r * alpha_r) ** 2))
+
+            vy_dot_dyn = (f_ry + f_fy * cos_d) * inv_mass - vx_dyn * r
+            r_dot_dyn = (self.lf * f_fy * cos_d - self.lr * f_ry) * inv_iz
+
+            j11 = -(caf * cos_d + car) / (self.mass * vx_dyn)
+            j12 = -(self.lf * caf * cos_d - self.lr * car) / (self.mass * vx_dyn) - vx_dyn
+            j21 = -(self.lf * caf * cos_d - self.lr * car) / (self.Iz * vx_dyn)
+            j22 = -(self.lf * self.lf * caf * cos_d + self.lr * self.lr * car) / (self.Iz * vx_dyn)
+            a11 = 1.0 - dt_k * j11
+            a12 = -dt_k * j12
+            a21 = -dt_k * j21
+            a22 = 1.0 - dt_k * j22
+            det = np.maximum(1e-6, a11 * a22 - a12 * a21)
+            vy_next_dyn = vy + dt_k * (a22 * vy_dot_dyn - a12 * r_dot_dyn) / det
+            r_next_dyn = r + dt_k * (-a21 * vy_dot_dyn + a11 * r_dot_dyn) / det
+
+            vy_next = np.clip(lam * vy_next_dyn + (1.0 - lam) * vy_kin, -3.0, 3.0)
+            r_next = np.clip(lam * r_next_dyn + (1.0 - lam) * r_kin, -8.0, 8.0)
+
+            psi_mid = psi + 0.5 * r_next * dt_k
+            cos_pm = np.cos(psi_mid)
+            sin_pm = np.sin(psi_mid)
+            x = x + (vx_mid * cos_pm - vy_next * sin_pm) * dt_k
+            y = y + (vx_mid * sin_pm + vy_next * cos_pm) * dt_k
+            psi = _wrap_angle_np(psi + r_next * dt_k)
 
             # Reference point at step k
             rx_k = ref_xy[k, 0]
@@ -435,23 +563,41 @@ class RacelineMPCCController:
                 + self.q_lag * (e_l_behind * e_l_behind)
                 + 0.10 * self.q_lag * (e_l * e_l)
                 + self.q_heading * (e_psi * e_psi)
-                - self.q_progress * (v_next * dt)
+                - self.q_progress * (vx_next * dt_k)
                 + self.r_steer_rate * (d_rate * d_rate) * 0.08
                 + self.r_accel * ((a_long / a_lon_scale) ** 2)
             )
 
-            # Track boundary constraint penalty
-            bdry_viol = np.maximum(0.0, np.abs(e_c_raw) - half_w_eff)
+            # AMZ Sec. 5.3 sideslip regularization: q_beta * (beta_kin - beta_dyn)^2
+            beta_dyn = np.arctan2(vy_next, vx_dyn)
+            beta_kin = np.arctan(tan_d * lr_over_wb)
+            if self.q_beta > 0.0:
+                beta_diff = beta_kin - beta_dyn
+                total_cost += self.q_beta * (beta_diff * beta_diff)
+            max_beta_dyn = np.maximum(max_beta_dyn, np.abs(beta_dyn))
+            max_alpha_f = np.maximum(max_alpha_f, np.abs(alpha_f))
+
+            # Curvature-tightened convex inner track boundary (AMZ Eq. 15)
+            sagitta_k = 0.5 * abs(float(ref_kappa[k])) * np.minimum(e_l * e_l, 0.8)
+            r_eff_k = np.maximum(0.30, float(hw_steps[k]) - self.car_margin_m - sagitta_k)
+            bdry_viol = np.maximum(0.0, np.abs(e_c_raw) - r_eff_k)
             if self.w_boundary > 0.0:
-                total_cost += self.w_boundary * (bdry_viol * bdry_viol)
+                total_cost += self.w_boundary * (0.10 * bdry_viol + bdry_viol * bdry_viol)
             max_bdry_viol = np.maximum(max_bdry_viol, bdry_viol)
 
-            # Coupled friction circle constraint penalty
-            a_lat = v_mid * omega
-            util = np.sqrt((a_lat / a_lat_lim) ** 2 + (a_long / a_lon_lim) ** 2)
-            fric_viol = np.maximum(0.0, util - 0.92)
+            # Front slip-angle constraint (understeer protection)
+            alpha_viol = np.maximum(0.0, np.abs(alpha_f) - self.alpha_max_rad)
+            if self.w_alpha > 0.0:
+                total_cost += self.w_alpha * (0.15 * alpha_viol + alpha_viol * alpha_viol)
+
+            # Coupled per-axle friction ellipse constraints (AMZ Eq. 12)
+            f_ax = 0.5 * self.mass * a_long
+            u_rear = np.sqrt((f_ry / d_r) ** 2 + ((self.p_long * f_ax) / d_r) ** 2)
+            u_front = np.sqrt((f_fy / d_f) ** 2 + ((self.p_long * f_ax) / d_f) ** 2)
+            util = np.maximum(u_rear, u_front)
+            fric_viol = np.maximum(0.0, util - self.p_ellipse)
             if self.w_friction > 0.0:
-                total_cost += self.w_friction * (fric_viol * fric_viol)
+                total_cost += self.w_friction * (0.10 * fric_viol + fric_viol * fric_viol)
             max_util = np.maximum(max_util, util)
 
             # Ellipsoidal rival collision avoidance (1.10 m x 0.58 m)
@@ -473,10 +619,12 @@ class RacelineMPCCController:
                 )
                 min_rival_ell = np.minimum(min_rival_ell, np.min(ell_d, axis=0))
 
-            v = v_next
+            vx = vx_next
+            vy = vy_next
+            r = r_next
             delta = d_next
 
-        return total_cost, max_util, max_bdry_viol, min_rival_ell
+        return total_cost, max_util, max_bdry_viol, min_rival_ell, max_beta_dyn, max_alpha_f
 
     def compute_control(
         self,
@@ -495,6 +643,7 @@ class RacelineMPCCController:
         mu_est: Optional[float] = None,
         half_width_m: float = 1.15,
         rivals: Optional[Sequence[Tuple[float, ...]]] = None,
+        half_widths: Optional[np.ndarray] = None,
     ) -> Tuple[float, float, Dict[str, float]]:
         """
         Solve receding-horizon MPCC problem and return
@@ -555,15 +704,14 @@ class RacelineMPCCController:
             v_prof_max = 6.5 * self.speed_scale
             base_brake_speed = 3.0 * self.speed_scale
 
-        # Integrate horizon reference arc forward using the planned raceline speed profile
-        # so accelerating toward target speed never incurs artificial lag error.
+        # Integrate horizon reference arc forward using non-uniform dt_steps
         s_grid = np.empty(self.horizon, dtype=np.float64)
         s_cur = s0
         v_cur_ref = max(self.v_min_ctrl, min(v_prof_max, v_abs if v_abs > 0.5 else float(spd_wrap[closest_idx])))
         for k_h in range(self.horizon):
             v_ref_here = float(np.interp(s_cur, cum_s, spd_wrap)) * self.speed_scale
             v_step = max(self.v_min_ctrl, min(v_prof_max, 0.35 * v_cur_ref + 0.65 * v_ref_here))
-            s_cur = (s_cur + v_step * self.dt_mpc) % total_len
+            s_cur = (s_cur + v_step * float(self._dt_steps[k_h])) % total_len
             s_grid[k_h] = s_cur
         v_roll = max(self.v_min_ctrl, min(v_prof_max, 0.5 * v_abs + 0.5 * float(np.interp(s0, cum_s, spd_wrap)) * self.speed_scale))
 
@@ -580,6 +728,17 @@ class RacelineMPCCController:
         ref_theta = np.arctan2(ty_k, tx_k)
         ref_kappa = np.interp(s_grid, cum_s, geom["kappa_wrap"])
         ref_v_raw = np.interp(s_grid, cum_s, spd_wrap) * self.speed_scale
+
+        # Variable per-waypoint track half-width support (AMZ Eq. 15)
+        if half_widths is not None:
+            hw_arr = np.asarray(half_widths, dtype=np.float64).ravel()
+            if len(hw_arr) == n and bool(np.all(np.isfinite(hw_arr))):
+                hw_wrap = np.concatenate([hw_arr, hw_arr[0:1]])
+                hw_steps = np.interp(s_grid, cum_s, hw_wrap)
+            else:
+                hw_steps = np.full(self.horizon, float(half_width_m), dtype=np.float64)
+        else:
+            hw_steps = np.full(self.horizon, float(half_width_m), dtype=np.float64)
 
         # Enforce physical friction-circle lateral speed ceiling on horizon reference speed
         v_cap_h = np.sqrt((0.92 * mu_eff * self.gravity) / np.maximum(np.abs(ref_kappa), 1e-4))
@@ -611,32 +770,39 @@ class RacelineMPCCController:
 
         # Round 1: Evaluate structured offsets centered on feedforward seed + warm-start seed
         delta_init = self._prev_delta if (self._prev_delta is not None and math.isfinite(self._prev_delta)) else ff_0
+        yaw_rate_init = (
+            float(yaw_rate_rad_s)
+            if (yaw_rate_rad_s is not None and math.isfinite(yaw_rate_rad_s))
+            else (max(0.35, v_abs) * math.tan(delta_init) / l_eff0)
+        )
         u_r1 = seed_ff[None, :] + self._init_offsets
         u_r1 = np.vstack([u_r1, self._warm_u[None, :]])
         u_r1[:, 0:3] = np.clip(u_r1[:, 0:3], s_lo_eff, s_hi_eff)
         u_r1[:, 3:5] = np.clip(u_r1[:, 3:5], 0.25, 1.10)
 
         rivals_w = self._prepare_rivals_world(rivals, float(pose_x), float(pose_y), float(pose_theta), v_abs)
-        costs1, util1, bdry1, riv1 = self._evaluate_candidates(
+        costs1, util1, bdry1, riv1, beta1, af1 = self._evaluate_candidates(
             u_r1,
             float(pose_x),
             float(pose_y),
             float(pose_theta),
             v_abs,
             delta_init,
+            yaw_rate_init,
             s0,
             s_grid,
             ref_xy,
             ref_tan,
             ref_nrm,
             ref_theta,
+            ref_kappa,
             ref_v,
+            hw_steps,
             wb,
             s_lo_eff,
             s_hi_eff,
             lat_off,
             mu_eff,
-            half_width_m,
             v_prof_max,
             rivals_w,
         )
@@ -648,26 +814,28 @@ class RacelineMPCCController:
         u_r2 = np.vstack([best_u1[None, :] + self._refine_offsets, elite_mean[None, :]])
         u_r2[:, 0:3] = np.clip(u_r2[:, 0:3], s_lo_eff, s_hi_eff)
         u_r2[:, 3:5] = np.clip(u_r2[:, 3:5], 0.25, 1.10)
-        costs2, util2, bdry2, riv2 = self._evaluate_candidates(
+        costs2, util2, bdry2, riv2, beta2, af2 = self._evaluate_candidates(
             u_r2,
             float(pose_x),
             float(pose_y),
             float(pose_theta),
             v_abs,
             delta_init,
+            yaw_rate_init,
             s0,
             s_grid,
             ref_xy,
             ref_tan,
             ref_nrm,
             ref_theta,
+            ref_kappa,
             ref_v,
+            hw_steps,
             wb,
             s_lo_eff,
             s_hi_eff,
             lat_off,
             mu_eff,
-            half_width_m,
             v_prof_max,
             rivals_w,
         )
@@ -679,6 +847,8 @@ class RacelineMPCCController:
             best_util = float(util2[i2])
             best_bdry = float(bdry2[i2])
             best_riv = float(riv2[i2])
+            best_beta = float(beta2[i2])
+            best_af = float(af2[i2])
         else:
             i1 = int(elite_idx[0])
             best_u = u_r1[i1]
@@ -686,6 +856,8 @@ class RacelineMPCCController:
             best_util = float(util1[i1])
             best_bdry = float(bdry1[i1])
             best_riv = float(riv1[i1])
+            best_beta = float(beta1[i1])
+            best_af = float(af1[i1])
 
         if not np.all(np.isfinite(best_u)):
             best_u = seed_ff.copy()
@@ -717,6 +889,7 @@ class RacelineMPCCController:
             target_speed = 1.5
         target_speed = float(np.clip(target_speed, 0.4, v_prof_max))
 
+        blend_lam = float(np.clip((v_abs - self.vx_blend_min) / max(0.25, self.vx_blend_max - self.vx_blend_min), 0.0, 1.0))
         debug_info: Dict[str, float] = {
             "e_y": float(e_y),
             "e_psi": float(e_psi0),
@@ -726,6 +899,10 @@ class RacelineMPCCController:
             "friction_util_max": float(best_util),
             "boundary_viol_max": float(best_bdry),
             "min_rival_ell": float(best_riv),
+            "beta_dyn_max": float(best_beta),
+            "alpha_f_max": float(best_af),
+            "horizon_sec": float(self.horizon_sec),
+            "blend_lambda": float(blend_lam),
             "v_scale_near": float(best_u[3]),
             "closest_idx": float(closest_idx),
         }

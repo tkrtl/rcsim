@@ -399,6 +399,18 @@ rc_autonomous_sim/
 
 ---
 
+## 📚 Academic References
+
+All control and planning modules in this repository are **independent pure-Python/NumPy implementations** under **GPL-3.0-only** (no third-party source files copied). Algorithmic formulations are informed by the following published works:
+
+- **MPCC (Model Predictive Contouring Control):** A. Liniger, A. Domahidi, and M. Morari, *"Optimization-Based Autonomous Racing of 1:43 Scale RC Cars,"* *Optimal Control Applications and Methods*, 36(5):628–647, 2015 — [DOI](https://doi.org/10.1002/oca.2123) · [arXiv:1711.07300](https://arxiv.org/abs/1711.07300) · [Reference Repo (Apache-2.0)](https://github.com/alexliniger/MPCC).
+- **Full Autonomous Racing System (AMZ Driverless):** J. Kabzan, M. I. Valls, V. J. F. Reijgwart, et al. (incl. A. Liniger, J. Lygeros, R. Siegwart), *"AMZ Driverless: The Full Autonomous Racing System,"* 2019 — [arXiv:1905.05150](https://arxiv.org/abs/1905.05150).
+- **Minimum-Curvature Raceline QP (TUMFTM):** A. Heilmeier, A. Wischnewski, L. Hermansdorfer, J. Betz, M. Lienkamp, and B. Lohmann, *"Minimum curvature trajectory planning and control for an autonomous race car,"* *Vehicle System Dynamics*, 58(10):1497–1527, 2020 — [DOI](https://doi.org/10.1080/00423114.2019.1631455).
+- **Model- and Acceleration-based Pursuit (ForzaETH MAP):** J. Becker, N. Imholz, L. Schwarzenbach, E. Ghignone, N. Baumann, and M. Magno, *"Model- and Acceleration-based Pursuit Controller for High-Performance Autonomous Racing,"* *IEEE ICRA*, 2023 — [arXiv:2209.04346](https://arxiv.org/abs/2209.04346).
+- **4-State Online DARE-LQR (Single-Ackermann adaptation):** Adapted from Sections 6–11 of [zylyehuo/DARE-LQR](https://github.com/zylyehuo/DARE-LQR) using the front-steer Single-Ackermann Jacobian `v / (L cos²δ_ff)`.
+
+---
+
 ## ⚖️ License &amp; Attribution
 
 Copyright © 2026 **Taha Kıratlı**. Licensed under the **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** — see **[NOTICE](NOTICE)** for attribution and third-party notices.

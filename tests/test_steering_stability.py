@@ -343,3 +343,190 @@ def test_web_index_steering_stability_guards():
     assert "Math.exp(-dtc / STEER_TAU_SEC)" in slew_body
     assert "MAX_STEER_SLEW_RAD_S" in slew_body
     assert len(re.findall(r"applySteerFilterAndSlew\s*\(", html)) >= 3
+
+
+def test_smith_predictor_and_active_yaw_damping_in_core():
+    brain = CoreRacingBrain(async_inference=False)
+    try:
+        brain.control_delay_sec = 0.06
+        angles = _angles_270()
+        # Open barrier-free road (all rays 8 m)
+        open_ranges = np.full(270, 8.0, dtype=np.float32)
+
+        # Warm up straight at 4.0 m/s with zero yaw rate
+        for _ in range(5):
+            out_zero = brain.compute_lidar_camera_control(
+                ranges=open_ranges,
+                angle_min=float(angles[0]),
+                angle_max=float(angles[-1]),
+                current_speed_mps=4.0,
+                camera_frame_bgr=None,
+                dt=0.02,
+                yaw_rate_rad_s=0.0,
+            )
+
+        # Sudden spurious LEFT yaw rate (+1.2 rad/s) while driving straight -> active ESC countersteers RIGHT (< 0)
+        out_damp = brain.compute_lidar_camera_control(
+            ranges=open_ranges,
+            angle_min=float(angles[0]),
+            angle_max=float(angles[-1]),
+            current_speed_mps=4.0,
+            camera_frame_bgr=None,
+            dt=0.02,
+            yaw_rate_rad_s=1.2,
+        )
+        assert out_damp.steering_rad < out_zero.steering_rad - math.radians(0.5)
+
+        # Verify Smith Predictor lookup pulls earlier command from history
+        brain.reset_launch_grace(0.0)
+        brain._ctrl_time = 0.10
+        brain._steer_cmd_history.append((0.02, 0.25))
+        brain._steer_cmd_history.append((0.04, 0.20))
+        brain._steer_cmd_history.append((0.10, -0.10))
+        assert abs(brain._lookup_delayed_steer(0.0) - 0.20) < 1e-6
+    finally:
+        brain.close()
+
+
+def test_bev_clothoid_filter_kerb_suppression_and_tracking_gate():
+    from perception_modules.bev_lane_tracker import BevWhiteLineTracker
+
+    tracker = BevWhiteLineTracker()
+    # Build synthetic straight road image with crisp white lines + bright red/white kerbs outside them
+    img_straight = np.full((240, 320, 3), (46, 48, 50), dtype=np.uint8)
+    # White edge lines converging slightly
+    cv2.line(img_straight, (28, 238), (118, 120), (240, 240, 240), 5)
+    cv2.line(img_straight, (292, 238), (202, 120), (240, 240, 240), 5)
+    # Alternating saturated red & white kerb blocks on outer left edge
+    for k in range(6):
+        y0 = 130 + k * 18
+        y1 = y0 + 10
+        col = (20, 20, 225) if (k % 2 == 0) else (245, 245, 245)
+        cv2.rectangle(img_straight, (10, y0), (22, y1), col, -1)
+
+    res = tracker.process_frame(img_straight, max_steer_rad=0.45, speed_mps=3.0)
+    assert res["valid"] is True
+    assert res["mode"] == "BOTH_LINES"
+    assert "curvature_1pm" in res
+    assert abs(res["steer_rad"]) < math.radians(6.0)
+    assert tracker._prev_left_x_base is not None and tracker._prev_right_x_base is not None
+
+    # Left-curving road should yield positive curvature / left steering (> 0)
+    tracker.reset()
+    img_left = np.full((240, 320, 3), (46, 48, 50), dtype=np.uint8)
+    ys = np.linspace(120, 238, 40)
+    s_norm = (238.0 - ys) / 118.0
+    pts_l = np.stack([105.0 - 32.0 * s_norm - 28.0 * (s_norm ** 2), ys], axis=1).astype(np.int32)
+    pts_r = np.stack([265.0 - 32.0 * s_norm - 28.0 * (s_norm ** 2), ys], axis=1).astype(np.int32)
+    cv2.polylines(img_left, [pts_l], False, (240, 240, 240), 5)
+    cv2.polylines(img_left, [pts_r], False, (240, 240, 240), 5)
+    res_l = tracker.process_frame(img_left, max_steer_rad=0.45, speed_mps=3.0)
+    assert res_l["valid"] is True
+    assert res_l["steer_rad"] > 0.0
+    assert res_l["curvature_1pm"] >= 0.0
+
+
+def test_bev_upper_band_recovery_and_bumpless_single_line_transition():
+    from perception_modules.bev_lane_tracker import BevWhiteLineTracker
+
+    tracker = BevWhiteLineTracker()
+    # 1. Start locked on BOTH_LINES on a straight road
+    img_both = np.full((240, 320, 3), (46, 48, 50), dtype=np.uint8)
+    cv2.line(img_both, (36, 238), (120, 120), (240, 240, 240), 5)
+    cv2.line(img_both, (284, 238), (200, 120), (240, 240, 240), 5)
+    res_both = tracker.process_frame(img_both, max_steer_rad=0.45, speed_mps=3.0)
+    assert res_both["valid"] is True and res_both["mode"] == "BOTH_LINES"
+
+    # 2. Drop right line abruptly -> bumpless anchor keeps near lat_err jump minimal
+    img_left_only = np.full((240, 320, 3), (46, 48, 50), dtype=np.uint8)
+    # Shift visible left line slightly inward to verify bias anchoring damps the jump
+    cv2.line(img_left_only, (54, 238), (132, 120), (240, 240, 240), 5)
+    res_single = tracker.process_frame(img_left_only, max_steer_rad=0.45, speed_mps=3.0)
+    assert res_single["valid"] is True
+    assert res_single["mode"] == "SINGLE_LEFT_RECOVERY"
+    assert abs(res_single["lat_err_m"] - res_both["lat_err_m"]) < 0.04
+
+    # 3. Upper-band curve recovery: line only visible in upper-middle band (bottom half empty)
+    tracker.reset()
+    img_upper = np.full((240, 320, 3), (46, 48, 50), dtype=np.uint8)
+    # Keep bottom portion blank; draw strong left & right segments in rows 126..170 (upper half of IPM)
+    cv2.line(img_upper, (92, 168), (126, 122), (240, 240, 240), 5)
+    cv2.line(img_upper, (228, 168), (194, 122), (240, 240, 240), 5)
+    res_upper = tracker.process_frame(img_upper, max_steer_rad=0.45, speed_mps=2.5)
+    assert res_upper["valid"] is True
+    assert res_upper["mode"] == "BOTH_LINES"
+
+    # 4. Pure mottled green grass (Unity off-road HLS H=56, S=55, L=130±18) must NEVER fire lines
+    tracker.reset()
+    rng = np.random.default_rng(123)
+    grass_hls = np.empty((240, 320, 3), dtype=np.uint8)
+    grass_hls[:, :, 0] = 56
+    grass_hls[:, :, 1] = np.clip(130 + rng.normal(0.0, 18.0, size=(240, 320)), 60, 210).astype(np.uint8)
+    grass_hls[:, :, 2] = 55
+    img_grass = cv2.cvtColor(grass_hls, cv2.COLOR_HLS2BGR)
+    res_grass = tracker.process_frame(img_grass, max_steer_rad=0.45, speed_mps=2.5)
+    assert res_grass["valid"] is False
+    assert res_grass["mode"] == "NO_LINE"
+
+    # 5. Sunlit bright gravel (L≈205, local_bg > 165) must NOT trigger false white lane pixels
+    tracker.reset()
+    gravel_hls = np.empty((240, 320, 3), dtype=np.uint8)
+    gravel_hls[:, :, 0] = 22
+    gravel_hls[:, :, 1] = np.clip(205 + rng.normal(0.0, 22.0, size=(240, 320)), 165, 250).astype(np.uint8)
+    gravel_hls[:, :, 2] = 32
+    img_gravel = cv2.cvtColor(gravel_hls, cv2.COLOR_HLS2BGR)
+    res_gravel = tracker.process_frame(img_gravel, max_steer_rad=0.45, speed_mps=2.5)
+    assert res_gravel["valid"] is False
+    assert res_gravel["mode"] == "NO_LINE"
+
+
+def test_open_road_session_latch_prevents_ftg_speed_runaway_and_brakes_decisively():
+    brain = CoreRacingBrain(async_inference=False)
+    try:
+        angles = _angles_270()
+        straight_cam = np.full((240, 320, 3), (46, 48, 50), dtype=np.uint8)
+        cv2.line(straight_cam, (36, 238), (120, 120), (240, 240, 240), 5)
+        cv2.line(straight_cam, (284, 238), (200, 120), (240, 240, 240), 5)
+
+        open_ranges = np.full(270, 8.0, dtype=np.float32)
+        for _ in range(3):
+            out_open = brain.compute_lidar_camera_control(
+                ranges=open_ranges,
+                angle_min=float(angles[0]),
+                angle_max=float(angles[-1]),
+                current_speed_mps=2.8,
+                camera_frame_bgr=straight_cam,
+                dt=0.03,
+            )
+        assert "4S-DARE-LQR" in out_open.status_text
+
+        # Roadside tree on left (d_left = 1.35 m, r_min = 1.35 m): LQR stays latched
+        tree_ranges = np.full(270, 8.0, dtype=np.float32)
+        tree_ranges[(angles >= math.radians(35.0)) & (angles <= math.radians(95.0))] = 1.35
+        out_tree = brain.compute_lidar_camera_control(
+            ranges=tree_ranges,
+            angle_min=float(angles[0]),
+            angle_max=float(angles[-1]),
+            current_speed_mps=2.8,
+            camera_frame_bgr=straight_cam,
+            dt=0.03,
+        )
+        assert "4S-DARE-LQR" in out_tree.status_text
+
+        # Close obstacle (r_min = 0.95 m) at 3.2 m/s: cap <= 2.05 m/s, zero throttle, decisive braking
+        obs_ranges = np.full(270, 8.0, dtype=np.float32)
+        obs_ranges[(angles >= math.radians(35.0)) & (angles <= math.radians(85.0))] = 0.95
+        out_obs = brain.compute_lidar_camera_control(
+            ranges=obs_ranges,
+            angle_min=float(angles[0]),
+            angle_max=float(angles[-1]),
+            current_speed_mps=3.2,
+            camera_frame_bgr=straight_cam,
+            dt=0.03,
+        )
+        assert out_obs.target_speed_mps <= 2.05
+        assert out_obs.throttle_norm == 0.0
+        assert out_obs.brake_norm >= 0.18
+        assert "OPEN-ROAD OBSTACLE CAP" in out_obs.status_text
+    finally:
+        brain.close()

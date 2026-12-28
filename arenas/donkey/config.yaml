@@ -1,0 +1,17 @@
+# DonkeyCar Virtual Race League Arena defaults (SDSandbox TCP 9091).
+# Monocular symmetric 2D ridge + BEV fallback + optional pluggable detector.
+# ZERO MPCC / SQP / MAP / 4S-DARE-LQR / CityRoadGraph / slam_mapper.
+
+arena: donkey
+
+vehicle:
+  wheelbase_m: 0.32
+  max_steer_deg: 26.0
+  max_steer_rate_dps: 160.0
+
+control:
+  v_min_mps: 1.2
+  v_max_mps: 6.5
+  throttle_max: 0.50
+  steer_ema_alpha: 0.72
+  max_curve_speed_mps: 3.4

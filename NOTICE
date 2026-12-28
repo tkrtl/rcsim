@@ -24,3 +24,25 @@ Third-Party Compatibility & Acknowledgements:
   - ROS 2 (rclpy & standard message packages)
   - ONNX Runtime / NumPy / SciPy / OpenCV / PyYAML / pygame-ce
   - Three.js & Tailwind CSS (loaded at runtime in the optional Web 3D view)
+
+Academic & Algorithmic References (Independent Implementations):
+- All control and planning modules in this repository are independent
+  pure-Python/NumPy implementations under GPL-3.0-only; no third-party source
+  code is copied into them. Algorithmic concepts draw from the following works:
+  - MPCC formulation: A. Liniger, A. Domahidi, and M. Morari, "Optimization-
+    Based Autonomous Racing of 1:43 Scale RC Cars," Optimal Control Applications
+    and Methods, 36(5):628-647, 2015 (arXiv:1711.07300; reference repo:
+    https://github.com/alexliniger/MPCC, Apache-2.0); and J. Kabzan, M. I.
+    Valls, V. J. F. Reijgwart, et al., "AMZ Driverless: The Full Autonomous
+    Racing System," arXiv:1905.05150, 2019.
+  - Minimum-Curvature Raceline QP: A. Heilmeier, A. Wischnewski, L.
+    Hermansdorfer, J. Betz, M. Lienkamp, and B. Lohmann, "Minimum curvature
+    trajectory planning and control for an autonomous race car," Vehicle System
+    Dynamics, 58(10):1497-1527, 2020 (TUMFTM).
+  - Model- and Acceleration-based Pursuit (MAP): J. Becker, N. Imholz, L.
+    Schwarzenbach, E. Ghignone, N. Baumann, and M. Magno, "Model- and
+    Acceleration-based Pursuit Controller for High-Performance Autonomous
+    Racing," IEEE ICRA 2023 (arXiv:2209.04346, ForzaETH Race Stack).
+  - 4-State Online DARE-LQR (adapted strictly to front-steer Single-Ackermann
+    Jacobian v / (L cos^2(delta_ff))): https://github.com/zylyehuo/DARE-LQR
+    (Sections 6-11).

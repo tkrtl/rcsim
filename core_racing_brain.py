@@ -21,7 +21,8 @@ import os
 import math
 import time
 import threading
-from dataclasses import dataclass, field, replace
+from collections import deque
+from dataclasses import replace
 from typing import List, Tuple, Optional, Dict, Any
 
 import numpy as np
@@ -44,6 +45,9 @@ from perception_tracker import (
     resolve_stage2_classification,
     run_stage1_yolo_onnx,
 )
+from control_modules.four_state_dare_lqr import FourStateDARELQRController
+from core.fault_and_delay import ObservationDelayCompensator
+from core.types import ControlOutput, VisualDetection
 from fusion_and_controller import (
     TARGET_CLASSES,
     NAME_TO_CLS_ID,
@@ -71,39 +75,6 @@ CLASS_REF_HEIGHT_M: Dict[int, float] = {
     15: 0.52,  # light_yellow
     16: 0.52,  # light_green
 }
-
-
-@dataclass
-class VisualDetection:
-    """Kamera üzerinde tespit edilen nesne ve açısal izdüşümü."""
-    x1: int
-    y1: int
-    x2: int
-    y2: int
-    conf: float
-    cls_id: int
-    cls_name: str
-    theta_min: float  # Radyan (Sol pozitif, Sağ negatif — ROS 2 standart ekseni)
-    theta_max: float  # Radyan
-    theta_center: float
-    est_dist_m: float = 10.0
-    lidar_confirmed: bool = True
-
-
-@dataclass
-class ControlOutput:
-    """Hem ROS 2 (AutoDRIVE / F1TENTH) hem de TCP (DonkeyCar) için birleşik kontrol çıktısı."""
-    steering_rad: float          # Radyan cinsinden direksiyon açısı (Sol +, Sağ -)
-    steering_norm: float         # [-1.0, +1.0] normalize direksiyon komutu
-    target_speed_mps: float      # Hedef hız (m/s)
-    throttle_norm: float         # [-1.0, +1.0] normalize gaz/fren komutu
-    brake_norm: float            # [0.0, +1.0] fren şiddeti
-    ttc_sec: float               # Çarpışma süresi (saniye)
-    min_front_dist_m: float      # Ön koridordaki en yakın engel mesafesi (m)
-    emergency_brake: bool        # TTC acil fren bayrağı
-    in_recovery: bool            # Takılma kurtarma (geri manevra) aktif mi?
-    status_text: str             # Telemetri durum açıklaması
-    detections: List[VisualDetection] = field(default_factory=list)
 
 
 class YOLO11nFastDetector:
@@ -786,6 +757,13 @@ class CoreRacingBrain:
             )
         self.bev_tracker = BevWhiteLineTracker(cfg=cfg)
         self.last_bev_info = None
+        self.open_road_lqr = FourStateDARELQRController(
+            wheelbase_m=max(0.15, float(vehicle_cfg.get("wheelbase_m", 0.32)))
+        )
+        self._last_open_bev_steer: float = 0.0
+        self._last_open_bev_vcap: float = 2.4
+        self._open_bev_hold_sec: float = 0.0
+        self._open_road_latch_sec: float = 0.0
 
         self.car_width_m = float(vehicle_cfg.get("width_m", 0.28) if car_width_m is None else car_width_m)
         self.car_length_m = max(0.20, float(vehicle_cfg.get("length_m", 0.46)))
@@ -815,6 +793,10 @@ class CoreRacingBrain:
         from sim_to_real_harness import DynamicSlipEstimator
 
         self.slip_estimator = DynamicSlipEstimator(wheelbase_m=self.wheelbase_m)
+        self._obs_delay_comp = ObservationDelayCompensator()
+        self.control_delay_sec: float = float(control_cfg.get("control_delay_sec", 0.0))
+        self._ctrl_time: float = 0.0
+        self._steer_cmd_history: deque = deque(maxlen=64)
 
         # Zaman içi tespit takibi (flicker önleme) ve asenkron çıkarım
         track_cfg = perc_cfg.get("tracking", {})
@@ -916,6 +898,8 @@ class CoreRacingBrain:
         self._overtake_hold_until = 0.0
         self._prev_base_steer_rad = self.prev_steer_rad
         self._slip_delta_lpf = 0.0
+        self._ctrl_time = 0.0
+        self._steer_cmd_history.clear()
         self._stale_started_ts = None
         self._last_tracked_detections = None
         self._last_fresh_tracked_detections = None
@@ -944,7 +928,13 @@ class CoreRacingBrain:
         self.parking_cooldown_until = 0.0
         self.detection_tracker.reset()
         self.bev_tracker.reset()
+        self.open_road_lqr.reset()
+        self._last_open_bev_steer = 0.0
+        self._last_open_bev_vcap = 2.4
+        self._open_bev_hold_sec = 0.0
+        self._open_road_latch_sec = 0.0
         self.slip_estimator.reset()
+        self._obs_delay_comp.reset()
 
     def _infer_frame(self, frame_bgr: np.ndarray) -> List[VisualDetection]:
         """Asenkron iş parçacığının çağırdığı saf çıkarım fonksiyonu."""
@@ -1848,6 +1838,8 @@ class CoreRacingBrain:
         overtake_active: bool,
         track_eff: Optional[Any],
         vehicle: Optional[Any],
+        d_left: float = 1.2,
+        open_road_steer_override: Optional[float] = None,
     ) -> float:
         """Blend right-lane guidance on two-lane tracks and BEV white-line steering when clear."""
         if two_lane_active and two_lane_cl is not None and (tail_target_speed is not None or (not overtake_active and not two_lane_has_blocker)):
@@ -1879,7 +1871,31 @@ class CoreRacingBrain:
             raw_steer_rad = (1.0 - blend_w) * raw_steer_rad + blend_w * rl_steer
 
         cone_detected = any(d.cls_id == 2 and getattr(d, "lidar_confirmed", True) for d in detections)
-        if (
+        cone_blocking_open_road = any(
+            d.cls_id == 2
+            and getattr(d, "lidar_confirmed", True)
+            and float(getattr(d, "distance_m", 99.0)) < 2.2
+            and abs(float(getattr(d, "angle_rad", 0.0))) < math.radians(28.0)
+            for d in detections
+        )
+        open_road_env = (
+            (not two_lane_active)
+            and (track_eff is None)
+            and (bev_res is not None or open_road_steer_override is not None)
+            and (d_left > 1.75)
+            and (d_right > 1.75)
+            and (r_min > 1.05)
+        )
+        if open_road_env and (not cone_blocking_open_road) and open_road_steer_override is not None:
+            open_clr = float(np.clip((r_min - 1.05) / 0.55, 0.35, 1.0))
+            bev_w = 0.94 * open_clr
+            raw_steer_rad = bev_w * float(open_road_steer_override) + (1.0 - bev_w) * raw_steer_rad
+        elif open_road_env and (not cone_blocking_open_road) and bev_res is not None and bev_res.get("valid"):
+            open_clr = float(np.clip((r_min - 1.05) / 0.55, 0.25, 1.0))
+            base_w = 0.88 if bev_res.get("mode") == "BOTH_LINES" else 0.78
+            bev_w = base_w * open_clr
+            raw_steer_rad = bev_w * float(bev_res["steer_rad"]) + (1.0 - bev_w) * raw_steer_rad
+        elif (
             not cone_detected
             and bev_res is not None
             and bev_res.get("mode") == "BOTH_LINES"
@@ -1895,6 +1911,20 @@ class CoreRacingBrain:
             raw_steer_rad = bev_w * bev_res["steer_rad"] + (1.0 - bev_w) * raw_steer_rad
         return raw_steer_rad
 
+    def _lookup_delayed_steer(self, fallback_steer: float) -> float:
+        """Smith Predictor: return steering command emitted ~control_delay_sec ago."""
+        if self.control_delay_sec <= 1e-4 or not self._steer_cmd_history:
+            return float(fallback_steer)
+        target_t = self._ctrl_time - self.control_delay_sec
+        best_steer = float(self._steer_cmd_history[0][1])
+        best_err = abs(self._steer_cmd_history[0][0] - target_t)
+        for ts, st in self._steer_cmd_history:
+            err = abs(ts - target_t)
+            if err <= best_err:
+                best_err = err
+                best_steer = float(st)
+        return best_steer
+
     def _filter_and_limit_steering(
         self,
         raw_steer_rad: float,
@@ -1903,25 +1933,45 @@ class CoreRacingBrain:
         r_min: float,
         overtake_active: bool,
         yaw_rate_rad_s: Optional[float] = None,
+        open_road_env: bool = False,
     ) -> Tuple[float, float]:
-        """Apply speed attenuation, derivative damping, live slip compensation, EMA filter, and slew clamp."""
+        """Apply speed attenuation, physical envelope, Smith-aligned slip & active IMU yaw damping, EMA, and slew clamp."""
         dt_safe = max(0.002, min(0.20, float(dt)))
+        speed_f = max(0.0, float(current_speed_mps))
+        raw_in = float(raw_steer_rad)
         if not overtake_active and r_min > 1.0:
             small_blend = 1.0 - float(np.clip((abs(raw_steer_rad) - math.radians(10.0)) / math.radians(3.0), 0.0, 1.0))
-            speed_atten = 1.0 / (1.0 + 0.08 * max(0.0, float(current_speed_mps) - 2.5))
+            speed_atten = 1.0 / (1.0 + 0.08 * max(0.0, speed_f - 2.5))
             raw_steer_rad *= (1.0 - small_blend) + small_blend * speed_atten
 
+        if open_road_env and abs(raw_steer_rad) < math.radians(1.0):
+            raw_steer_rad *= abs(raw_steer_rad) / math.radians(1.0)
+
         if self._has_prev_steer:
-            raw_dsteer = float(np.clip((raw_steer_rad - self._prev_raw_steer_rad) / dt_safe, -8.0, 8.0))
+            deriv_src = raw_in if (open_road_env or self.control_delay_sec > 1e-4) else raw_steer_rad
+            raw_dsteer = float(np.clip((deriv_src - self._prev_raw_steer_rad) / dt_safe, -8.0, 8.0))
             alpha_d_filt = 1.0 - math.exp(-dt_safe / 0.08)
             self._steer_deriv_lpf += alpha_d_filt * (raw_dsteer - self._steer_deriv_lpf)
-            if not overtake_active and r_min > 0.9:
+            # Zero-lag internal sim keeps mild lead; delayed/Unity/open-road loops use ESC yaw damping instead.
+            if (not overtake_active) and r_min > 0.9 and (not open_road_env) and self.control_delay_sec <= 1e-4:
                 raw_steer_rad += float(np.clip(0.045 * self._steer_deriv_lpf, -math.radians(3.5), math.radians(3.5)))
         else:
             self._steer_deriv_lpf = 0.0
-        self._prev_raw_steer_rad = raw_steer_rad
+        self._prev_raw_steer_rad = raw_in if (open_road_env or self.control_delay_sec > 1e-4) else raw_steer_rad
 
-        tau_steer = 0.030 if (r_min < 0.95 or overtake_active) else 0.065
+        eff_max_steer = self.max_steer_rad
+        if (open_road_env or self.control_delay_sec > 0.0) and speed_f > 3.2 and r_min > 1.1 and not overtake_active:
+            phys_max = math.atan2(11.5 * max(0.15, self.wheelbase_m), speed_f * speed_f)
+            eff_max_steer = min(self.max_steer_rad, max(math.radians(8.0), phys_max))
+            raw_steer_rad = float(np.clip(raw_steer_rad, -eff_max_steer, eff_max_steer))
+
+        if r_min < 0.95 or overtake_active:
+            tau_steer = 0.030
+        elif open_road_env:
+            tau_steer = 0.065
+        else:
+            tau_steer = 0.065
+
         if r_min < 0.65:
             slew_mult = 2.30
         elif r_min < 0.90 or overtake_active:
@@ -1936,8 +1986,8 @@ class CoreRacingBrain:
             base_steer = float(
                 np.clip(
                     ema_cold * raw_steer_rad + (1.0 - ema_cold) * self._prev_base_steer_rad,
-                    -self.max_steer_rad,
-                    self.max_steer_rad,
+                    -eff_max_steer,
+                    eff_max_steer,
                 )
             )
         else:
@@ -1946,25 +1996,32 @@ class CoreRacingBrain:
             delta_b = base_steer - self._prev_base_steer_rad
             if abs(delta_b) > max_delta:
                 base_steer = self._prev_base_steer_rad + math.copysign(max_delta, delta_b)
-            base_steer = float(np.clip(base_steer, -self.max_steer_rad, self.max_steer_rad))
+            base_steer = float(np.clip(base_steer, -eff_max_steer, eff_max_steer))
         self._prev_base_steer_rad = base_steer
 
+        self._ctrl_time += dt_safe
+        delayed_steer = self._lookup_delayed_steer(base_steer)
         target_slip_delta = 0.0
         if yaw_rate_rad_s is not None and math.isfinite(float(yaw_rate_rad_s)):
-            speed_f = float(current_speed_mps)
+            yaw_meas = float(yaw_rate_rad_s)
             if speed_f > 1.5:
                 comp_steer = self.slip_estimator.slip_compensated_steer(
-                    base_steer,
+                    delayed_steer,
                     speed_f,
-                    float(yaw_rate_rad_s),
+                    yaw_meas,
                     max_steer_rad=self.max_steer_rad,
                     dt=dt_safe,
                 )
-                target_slip_delta = comp_steer - base_steer
+                target_slip_delta = comp_steer - delayed_steer
+            if speed_f > 1.2 and (open_road_env or self.control_delay_sec > 0.0):
+                r_expected = speed_f * math.tan(delayed_steer) / max(0.15, self.wheelbase_m)
+                yaw_err = float(np.clip(yaw_meas - r_expected, -2.5, 2.5))
+                yaw_damp = float(np.clip(-0.085 * yaw_err, -math.radians(6.0), math.radians(6.0)))
+                target_slip_delta += yaw_damp
 
         if not self._has_prev_steer:
             self._slip_delta_lpf = target_slip_delta
-            steer_rad = float(np.clip(base_steer + self._slip_delta_lpf, -self.max_steer_rad, self.max_steer_rad))
+            steer_rad = float(np.clip(base_steer + self._slip_delta_lpf, -eff_max_steer, eff_max_steer))
         else:
             alpha_slip = 1.0 - math.exp(-dt_safe / 0.045)
             self._slip_delta_lpf += alpha_slip * (target_slip_delta - self._slip_delta_lpf)
@@ -1972,10 +2029,11 @@ class CoreRacingBrain:
             delta_s = steer_rad - self.prev_steer_rad
             if abs(delta_s) > max_delta:
                 steer_rad = self.prev_steer_rad + math.copysign(max_delta, delta_s)
-            steer_rad = float(np.clip(steer_rad, -self.max_steer_rad, self.max_steer_rad))
+            steer_rad = float(np.clip(steer_rad, -eff_max_steer, eff_max_steer))
 
         self.prev_steer_rad = steer_rad
         self._has_prev_steer = True
+        self._steer_cmd_history.append((self._ctrl_time, steer_rad))
         steer_norm = float(np.clip(steer_rad / self.max_steer_rad, -1.0, 1.0))
         return steer_rad, steer_norm
 
@@ -2362,6 +2420,86 @@ class CoreRacingBrain:
             d_flank=corridor["d_flank"],
         )
 
+        open_road_env_instant = (
+            (not two_lane_active)
+            and (track_eff is None)
+            and (camera_frame_bgr is not None)
+            and (d_left > 1.75)
+            and (d_right > 1.75)
+            and (r_min > 1.05)
+        )
+        if open_road_env_instant:
+            self._open_road_latch_sec = 4.0
+        else:
+            self._open_road_latch_sec = max(0.0, self._open_road_latch_sec - max(0.002, float(dt)))
+        in_open_road_session = open_road_env_instant or (
+            self._open_road_latch_sec > 0.0
+            and (not two_lane_active)
+            and (track_eff is None)
+            and (camera_frame_bgr is not None)
+        )
+        open_road_env = open_road_env_instant or (in_open_road_session and r_min > 1.05)
+        if open_road_env or self.control_delay_sec > 1e-4:
+            yr_obs = (
+                float(yaw_rate_rad_s)
+                if (yaw_rate_rad_s is not None and math.isfinite(float(yaw_rate_rad_s)))
+                else (float(current_speed_mps) * math.tan(self.prev_steer_rad) / max(0.15, self.wheelbase_m))
+            )
+            self._obs_delay_comp.record(self._ctrl_time, float(current_speed_mps), yr_obs)
+
+        cone_blocking_open_road = any(
+            d.cls_id == 2
+            and getattr(d, "lidar_confirmed", True)
+            and float(getattr(d, "distance_m", 99.0)) < 2.2
+            and abs(float(getattr(d, "angle_rad", 0.0))) < math.radians(28.0)
+            for d in detections
+        )
+        open_road_steer_override: Optional[float] = None
+        open_road_v_cap: Optional[float] = None
+        open_road_status: Optional[str] = None
+        if open_road_env and (not cone_blocking_open_road):
+            if bev_res is not None and bev_res.get("valid"):
+                lat_err_in = float(bev_res.get("lat_err_m", 0.0))
+                hdg_err_in = float(bev_res.get("heading_err_rad", 0.0))
+                curv_in = float(bev_res.get("curvature_1pm", 0.0))
+                if self.control_delay_sec > 1e-4:
+                    obs_lag = 0.5 * self.control_delay_sec
+                    lat_err_in, hdg_err_in = self._obs_delay_comp.compensate_lane_error(
+                        lat_err_m=lat_err_in,
+                        heading_err_rad=hdg_err_in,
+                        curvature_1pm=curv_in,
+                        t_obs=self._ctrl_time - obs_lag,
+                        t_now=self._ctrl_time,
+                    )
+                lqr_out = self.open_road_lqr.compute(
+                    lat_err_m=lat_err_in,
+                    heading_err_rad=hdg_err_in,
+                    curvature_1pm=curv_in,
+                    speed_mps=float(current_speed_mps),
+                    dt=float(dt),
+                    yaw_rate_rad_s=yaw_rate_rad_s,
+                    max_steer_rad=self.max_steer_rad,
+                    single_line_mode=(bev_res.get("mode") != "BOTH_LINES"),
+                    far_heading_err_rad=float(bev_res.get("far_heading_err_rad", 0.0)),
+                )
+                open_road_steer_override = float(lqr_out["steer_rad"])
+                open_road_v_cap = float(lqr_out["v_cap_mps"])
+                self._last_open_bev_steer = open_road_steer_override
+                self._last_open_bev_vcap = open_road_v_cap
+                self._open_bev_hold_sec = 0.75
+                open_road_status = f"4S-DARE-LQR ({bev_res.get('mode')})"
+            elif self._open_bev_hold_sec > 0.0:
+                self._open_bev_hold_sec = max(0.0, self._open_bev_hold_sec - max(0.002, float(dt)))
+                open_road_steer_override = 0.94 * self._last_open_bev_steer
+                open_road_v_cap = 1.65
+                open_road_status = "4S-DARE-LQR (HOLD)"
+            else:
+                open_road_v_cap = 1.65
+                open_road_status = "OPEN-ROAD SAFE (NO_LINE)"
+        if in_open_road_session and open_road_v_cap is None:
+            open_road_v_cap = 2.0
+            open_road_status = "OPEN-ROAD OBSTACLE CAP (FTG)"
+
         raw_steer_rad = self._blend_two_lane_and_bev_steer(
             raw_steer_rad=raw_steer_rad,
             r_min=r_min,
@@ -2377,6 +2515,8 @@ class CoreRacingBrain:
             overtake_active=overtake_active,
             track_eff=track_eff,
             vehicle=vehicle,
+            d_left=d_left,
+            open_road_steer_override=open_road_steer_override,
         )
 
         steer_rad, steer_norm = self._filter_and_limit_steering(
@@ -2386,6 +2526,7 @@ class CoreRacingBrain:
             r_min=r_min,
             overtake_active=overtake_active,
             yaw_rate_rad_s=yaw_rate_rad_s,
+            open_road_env=open_road_env,
         )
 
         d_corridor, d_min_corridor, d_curve_open = self._estimate_curved_corridor_clearance(
@@ -2481,6 +2622,23 @@ class CoreRacingBrain:
         )
 
         status_msg = sign_rule_str if sign_rule_str else f"FTG + CASCADE YOLO (T_MAX={self.throttle_max:.2f})"
+        if open_road_v_cap is not None:
+            v_bev_cap = open_road_v_cap
+            if v_target > v_bev_cap:
+                v_target = v_bev_cap
+                if current_speed_mps > v_bev_cap + 0.15:
+                    throttle_norm = 0.0
+                    brake_norm = min(0.80, max(0.18, 0.55 * (current_speed_mps - v_bev_cap)))
+                elif current_speed_mps > v_bev_cap:
+                    throttle_norm = 0.0
+                    brake_norm = 0.0
+                else:
+                    throttle_norm = min(
+                        throttle_norm,
+                        max(0.12, (v_bev_cap / max(1.0, self.v_max_mps)) * self.throttle_max),
+                    )
+            if not sign_rule_str and open_road_status:
+                status_msg = open_road_status
         if dynamic_margin_scale > 1.0 and not sign_rule_str:
             status_msg = f"YOLO ENGEL SOLLAMA (GENISLIK={passable_width_m:.2f}m)"
 

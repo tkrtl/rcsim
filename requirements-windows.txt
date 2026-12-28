@@ -3,6 +3,7 @@
 # Ultralytics/PyTorch is optional because inference runs natively on models/*.onnx via ONNX Runtime.
 numpy>=1.26.0,<2.3.0
 scipy>=1.11.0
+osqp>=0.6.7
 opencv-python>=4.8.0
 pygame-ce>=2.5.0
 PyYAML>=6.0

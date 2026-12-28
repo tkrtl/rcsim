@@ -23,6 +23,7 @@ eval_outputs/
 .launcher_state.json
 .ruff_cache/
 .trt_cache/
+cpp_core/build/
 .env
 .env.*
 logs/

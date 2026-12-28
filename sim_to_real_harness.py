@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 
 from config import load_config
+from core.fault_and_delay import MultiSensorFaultDetector, ObservationDelayCompensator  # noqa: F401
 from core_racing_brain import CoreRacingBrain
 from track_and_physics import AckermannVehicle, LiDAR2D, Obstacle, RaceTrack, RealismConfig
 
@@ -546,3 +547,4 @@ def run_sim_to_real_stress_test(
             "encoder_faults_active": bool(encoder_faults_active),
         },
     }
+

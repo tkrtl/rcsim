@@ -399,6 +399,18 @@ rc_autonomous_sim/
 
 ---
 
+## 📚 Akademik Kaynaklar &amp; Atıflar
+
+Bu depodaki tüm kontrol ve planlama modülleri **GPL-3.0-only** lisansı altında geliştirilmiş **bağımsız saf-Python/NumPy uygulamalarıdır** (üçüncü taraf kaynak kodu kopyalanmamıştır). Algoritmik yaklaşımlarda aşağıdaki bilimsel çalışmalardan yararlanılmıştır:
+
+- **MPCC (Model Predictive Contouring Control):** A. Liniger, A. Domahidi ve M. Morari, *"Optimization-Based Autonomous Racing of 1:43 Scale RC Cars,"* *Optimal Control Applications and Methods*, 36(5):628–647, 2015 — [DOI](https://doi.org/10.1002/oca.2123) · [arXiv:1711.07300](https://arxiv.org/abs/1711.07300) · [Referans Depo (Apache-2.0)](https://github.com/alexliniger/MPCC).
+- **Tam Otonom Yarış Sistemi (AMZ Driverless):** J. Kabzan, M. I. Valls, V. J. F. Reijgwart vd. (A. Liniger, J. Lygeros, R. Siegwart dahil), *"AMZ Driverless: The Full Autonomous Racing System,"* 2019 — [arXiv:1905.05150](https://arxiv.org/abs/1905.05150).
+- **Minimum Eğrilikli Yarış Çizgisi QP (TUMFTM):** A. Heilmeier, A. Wischnewski, L. Hermansdorfer, J. Betz, M. Lienkamp ve B. Lohmann, *"Minimum curvature trajectory planning and control for an autonomous race car,"* *Vehicle System Dynamics*, 58(10):1497–1527, 2020 — [DOI](https://doi.org/10.1080/00423114.2019.1631455).
+- **Model- and Acceleration-based Pursuit (ForzaETH MAP):** J. Becker, N. Imholz, L. Schwarzenbach, E. Ghignone, N. Baumann ve M. Magno, *"Model- and Acceleration-based Pursuit Controller for High-Performance Autonomous Racing,"* *IEEE ICRA*, 2023 — [arXiv:2209.04346](https://arxiv.org/abs/2209.04346).
+- **4-Durumlu Çevrimiçi DARE-LQR (Tek-Ackermann uyarlaması):** [zylyehuo/DARE-LQR](https://github.com/zylyehuo/DARE-LQR) (Bölüm 6–11) temel alınarak ön-teker yönlendirmeli Tek-Ackermann Jakobyeni (`v / (L cos²δ_ff)`) ile uyarlanmıştır.
+
+---
+
 ## ⚖️ Lisans &amp; Atıf
 
 Telif Hakkı © 2026 **Taha Kıratlı**. **[GNU Genel Kamu Lisansı v3.0 (GPL-3.0)](LICENSE)** ile lisanslanmıştır — atıf ve üçüncü taraf bildirimleri için **[NOTICE](NOTICE)** dosyasına bakın.

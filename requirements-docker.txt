@@ -1,5 +1,6 @@
 numpy>=1.26.0,<2.0
 scipy>=1.11.0
+osqp>=0.6.7
 pyyaml>=6.0
 opencv-python-headless>=4.8.0,<4.12.0
 onnxruntime-gpu>=1.16.0

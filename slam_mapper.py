@@ -152,6 +152,60 @@ else:  # pragma: no cover
     _amcl_estimate_pose_numba = None
 
 
+def deskew_lidar_scan(
+    ranges: np.ndarray,
+    angles: np.ndarray,
+    vx_mps: float,
+    yaw_rate_rad_s: float,
+    scan_duration_sec: float = 0.05,
+    max_range_m: float = 12.0,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Vectorized midpoint-referenced SE(2) LiDAR scan motion deskewing (inspired
+    by AMZ Driverless, Kabzan et al., arXiv:1905.05150, Sec. 3.1.1).
+
+    Transforms each ray acquired at offset ``tau`` in ``[-T/2, +T/2]`` into the
+    scan midpoint vehicle frame to remove straight-wall bending under rotation
+    and high speed. Invalid and max-range beams are returned unchanged.
+    """
+    r_arr = np.asarray(ranges, dtype=np.float64).ravel().copy()
+    a_arr = np.asarray(angles, dtype=np.float64).ravel().copy()
+    if r_arr.size == 0 or r_arr.size != a_arr.size:
+        return r_arr, a_arr
+    dur = float(scan_duration_sec)
+    vx = float(vx_mps) if math.isfinite(float(vx_mps)) else 0.0
+    yr = float(yaw_rate_rad_s) if math.isfinite(float(yaw_rate_rad_s)) else 0.0
+    if dur <= 1e-6 or (abs(vx) <= 1e-4 and abs(yr) <= 1e-4):
+        return r_arr, a_arr
+
+    valid = np.isfinite(r_arr) & np.isfinite(a_arr) & (r_arr > 0.01) & (r_arr < float(max_range_m) - 1e-3)
+    if not np.any(valid):
+        return r_arr, a_arr
+
+    n_rays = r_arr.size
+    tau = np.linspace(-0.5, 0.5, n_rays, dtype=np.float64) * dur
+    rv = r_arr[valid]
+    av = a_arr[valid]
+    tv = tau[valid]
+
+    px = rv * np.cos(av)
+    py = rv * np.sin(av)
+
+    dth = yr * tv
+    th_half = 0.5 * dth
+    dx = vx * tv * np.cos(th_half)
+    dy = vx * tv * np.sin(th_half)
+
+    cos_t = np.cos(dth)
+    sin_t = np.sin(dth)
+    mx = dx + cos_t * px - sin_t * py
+    my = dy + sin_t * px + cos_t * py
+
+    r_arr[valid] = np.hypot(mx, my)
+    a_arr[valid] = np.arctan2(my, mx)
+    return r_arr, a_arr
+
+
 def _discrete_curvature(pts: np.ndarray) -> np.ndarray:
     """Compute signed discrete curvature kappa along a closed (N, 2) polyline."""
     p_prev = np.roll(pts, 1, axis=0)
@@ -385,10 +439,14 @@ class OccupancyGridMapper:
         ranges: np.ndarray,
         angles: np.ndarray,
         max_range_m: float = 12.0,
+        vx_mps: float = 0.0,
+        yaw_rate_rad_s: float = 0.0,
+        scan_duration_sec: float = 0.0,
     ) -> None:
         """
         Integrate a 2D LiDAR scan from pose `(x, y, heading)` using vectorized ray marching.
         `angles` are relative ray bearings (e.g. `LiDAR2D.relative_angles`).
+        When `scan_duration_sec > 0`, applies midpoint SE(2) motion deskewing first.
         """
         if not (math.isfinite(float(x)) and math.isfinite(float(y)) and math.isfinite(float(heading))):
             return
@@ -400,6 +458,15 @@ class OccupancyGridMapper:
             return
         if ranges_arr.size != angles_arr.size:
             raise ValueError("ranges and angles must have the same length")
+        if float(scan_duration_sec) > 1e-6 and (abs(float(vx_mps)) > 1e-3 or abs(float(yaw_rate_rad_s)) > 1e-3):
+            ranges_arr, angles_arr = deskew_lidar_scan(
+                ranges_arr,
+                angles_arr,
+                vx_mps=vx_mps,
+                yaw_rate_rad_s=yaw_rate_rad_s,
+                scan_duration_sec=scan_duration_sec,
+                max_range_m=max_range_m,
+            )
 
         valid = np.isfinite(ranges_arr) & np.isfinite(angles_arr) & (ranges_arr > 0.01)
         if not np.any(valid):

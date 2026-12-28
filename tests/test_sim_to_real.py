@@ -221,3 +221,68 @@ def test_run_sim_to_real_stress_test_passes_with_latency_noise_and_deadband():
     assert report["avg_speed_mps"] > 2.0
     assert 0.0 < report["steer_rms_rate_deg_s"] < 65.0
     assert report["sim_time_sec"] >= 19.9
+
+
+def test_multi_sensor_fault_detector_spike_drift_and_zsmu():
+    from sim_to_real_harness import MultiSensorFaultDetector
+
+    det = MultiSensorFaultDetector(chi2_thresh=9.21, variance_thresh=0.35, zsmu_speed_limit_mps=6.0)
+
+    # 1. Stage-1 chi-square spike rejection
+    r1 = det.filter_measurements(
+        {"wss": 4.02, "imu": 3.98, "gnss": 9.50},
+        predicted=4.0,
+        innovation_var=0.25,
+        speed_mps=4.0,
+    )
+    assert "gnss" in r1["rejected_spike"]
+    assert set(r1["accepted"].keys()) == {"wss", "imu"}
+    assert math.isclose(r1["fused"], 4.0, abs_tol=0.05)
+    assert r1["zsmu_recommended"] is False
+
+    # 2. Stage-2 variance-based continuous drift isolation (passes chi2 individually)
+    r2 = det.filter_measurements(
+        {"wss": 4.00, "imu": 4.04, "gnss": 4.95},
+        predicted=4.3,
+        innovation_var=0.50,
+        speed_mps=4.0,
+    )
+    assert "gnss" in r2["rejected_drift"]
+    assert set(r2["accepted"].keys()) == {"wss", "imu"}
+    assert math.isclose(r2["fused"], 4.02, abs_tol=0.05)
+
+    # 3. Single surviving sensor at low speed recommends ZSMU fallback
+    r3 = det.filter_measurements(
+        {"wss": 3.5, "imu": float("nan"), "gnss": 15.0},
+        predicted=3.5,
+        innovation_var=0.25,
+        speed_mps=3.5,
+    )
+    assert list(r3["accepted"].keys()) == ["wss"]
+    assert r3["zsmu_recommended"] is True
+
+    # Above ZSMU speed limit, zsmu_recommended must stay False
+    r4 = det.filter_measurements({"wss": 8.0}, predicted=8.0, speed_mps=8.0)
+    assert r4["zsmu_recommended"] is False
+
+
+def test_observation_delay_compensator_integration_and_lane_error_signs():
+    from sim_to_real_harness import ObservationDelayCompensator
+
+    comp = ObservationDelayCompensator()
+    for i in range(11):
+        comp.record(i * 0.02, vx_mps=3.0, yaw_rate_rad_s=0.5)
+
+    dx, dy, dtheta = comp.integrate_delta_pose(t_obs=0.10, t_now=0.20)
+    assert math.isclose(dtheta, 0.05, abs_tol=1e-4)
+    assert math.isclose(dx, 0.30, abs_tol=0.01)
+    assert dy > 0.0
+
+    # Turning LEFT (yaw_rate > 0) on straight road (kappa=0) reduces +heading_err (road tangent left)
+    lat_n, hdg_n = comp.compensate_lane_error(
+        lat_err_m=0.0, heading_err_rad=0.10, curvature_1pm=0.0, t_obs=0.10, t_now=0.20
+    )
+    assert hdg_n < 0.10
+    assert lat_n > 0.0  # moving forward while aimed left of road shifts road center right? Wait: check sign!
+    # With +hdg = road tangent LEFT, car nose is RIGHT of road -> advancing forward moves RIGHT -> road shifts further LEFT (+lat_err)
+    assert math.isclose(hdg_n, 0.05, abs_tol=1e-3)

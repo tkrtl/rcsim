@@ -732,3 +732,51 @@ def test_f1tenth_runner_closes_telemetry_recorder_on_error(monkeypatch, tmp_path
     assert fake_env.closed is True
     assert closed_flags == [False]
     assert len(load_telemetry_log(telem_path)) == 1
+
+
+def test_deskew_lidar_scan_recovers_straight_wall_under_turn():
+    from slam_mapper import OccupancyGridMapper, deskew_lidar_scan
+
+    # True wall at x_mid = 3.0 m in scan-midpoint frame; robot moving at vx=4.0 m/s, yr=1.2 rad/s
+    n_rays = 121
+    dur = 0.08
+    vx = 4.0
+    yr = 1.2
+    tau = np.linspace(-0.5, 0.5, n_rays) * dur
+    mid_angles = np.linspace(-0.6, 0.6, n_rays)
+
+    # Generate distorted measurements acquired from each beam's moving pose
+    skewed_r = np.empty(n_rays, dtype=np.float64)
+    skewed_a = np.empty(n_rays, dtype=np.float64)
+    for i in range(n_rays):
+        t = tau[i]
+        dth = yr * t
+        dx = vx * t * math.cos(0.5 * dth)
+        dy = vx * t * math.sin(0.5 * dth)
+        wx = 3.0
+        wy = 3.0 * math.tan(mid_angles[i])
+        rx = (wx - dx) * math.cos(dth) + (wy - dy) * math.sin(dth)
+        ry = -(wx - dx) * math.sin(dth) + (wy - dy) * math.cos(dth)
+        skewed_r[i] = math.hypot(rx, ry)
+        skewed_a[i] = math.atan2(ry, rx)
+
+    raw_x = skewed_r * np.cos(skewed_a)
+    raw_std = float(np.std(raw_x))
+
+    # Deskewing uses linspace(-0.5, 0.5, n_rays)*dur matching tau above
+    dr, da = deskew_lidar_scan(skewed_r, skewed_a, vx_mps=vx, yaw_rate_rad_s=yr, scan_duration_sec=dur)
+    deskewed_x = dr * np.cos(da)
+    deskewed_std = float(np.std(deskewed_x))
+    assert deskewed_std < 0.02 * raw_std
+    assert np.allclose(deskewed_x, 3.0, atol=0.015)
+
+    # Invalid/max-range beams remain untouched
+    r_inv = np.array([12.0, 2.0, float("nan")], dtype=np.float64)
+    a_inv = np.array([-0.2, 0.0, 0.2], dtype=np.float64)
+    dr_inv, _ = deskew_lidar_scan(r_inv, a_inv, vx_mps=4.0, yaw_rate_rad_s=1.0, scan_duration_sec=0.05)
+    assert dr_inv[0] == 12.0 and math.isnan(dr_inv[2])
+
+    # OccupancyGridMapper.update_scan accepts deskew kwargs cleanly
+    mapper = OccupancyGridMapper(resolution_m=0.10, width_m=12.0, height_m=12.0, origin_xy=(-2.0, -6.0))
+    mapper.update_scan(0.0, 0.0, 0.0, skewed_r, skewed_a, max_range_m=12.0, vx_mps=vx, yaw_rate_rad_s=yr, scan_duration_sec=dur)
+    assert mapper.version > 0

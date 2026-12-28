@@ -73,6 +73,8 @@ COPY asset_generator.py /home/autodrive_devkit/asset_generator.py
 COPY track_and_physics.py /home/autodrive_devkit/track_and_physics.py
 COPY camera_3d_renderer.py /home/autodrive_devkit/camera_3d_renderer.py
 COPY control_modules/ /home/autodrive_devkit/control_modules/
+COPY core/ /home/autodrive_devkit/core/
+COPY arenas/ /home/autodrive_devkit/arenas/
 COPY hardware/ /home/autodrive_devkit/hardware/
 COPY perception_modules/ /home/autodrive_devkit/perception_modules/
 COPY scripts/ /home/autodrive_devkit/scripts/

@@ -27,8 +27,9 @@ from control_modules import (
     OnlineFrictionEstimator,
     RacelineLQRController,
     RacelineMPCCController,
+    SQPMPCCController,
 )
-from core_racing_brain import CoreRacingBrain
+from arenas.f1tenth import F1TenthBrain
 from perception_tracker import LidarRivalTracker
 from slam_graph import PoseGraphSLAM, align_trajectory_se2_ate
 from slam_mapper import (
@@ -570,9 +571,9 @@ def run_f1tenth_race(
 ) -> Dict[str, Any]:
     """Resmi F1TENTH Gym ortamında yarış koşturur ve özet metrik sözlüğü döndürür."""
     ctrl_mode = str(controller).strip().lower()
-    if ctrl_mode not in ("lqr", "map", "mpcc", "pure_pursuit"):
+    if ctrl_mode not in ("lqr", "map", "mpcc", "sqp_mpcc", "pure_pursuit"):
         raise ValueError(
-            f"Unsupported controller '{controller}'; expected 'lqr', 'map', 'mpcc', or 'pure_pursuit'"
+            f"Unsupported controller '{controller}'; expected 'lqr', 'map', 'mpcc', 'sqp_mpcc', or 'pure_pursuit'"
         )
     profile_mode = str(race_profile).strip().lower()
     if profile_mode not in ("standard", "championship"):
@@ -666,10 +667,11 @@ def run_f1tenth_race(
         if (slam_racing and profile_mode == "championship")
         else min(float(max_speed), v_max_env)
     )
-    brain = CoreRacingBrain(
+    brain = F1TenthBrain(
         v_max_mps=brain_v_max,
         max_steer_rad=abs(s_max),
         max_lidar_range_m=min(15.0, scan_max_range),
+        wheelbase_m=wheelbase,
         async_inference=False,
         cfg=cfg,
     )
@@ -724,6 +726,7 @@ def run_f1tenth_race(
     lqr_ctrl: Optional[RacelineLQRController] = None
     map_ctrl: Optional[ForzaETHMAPController] = None
     mpcc_ctrl: Optional[RacelineMPCCController] = None
+    sqp_mpcc_ctrl: Optional[SQPMPCCController] = None
     frenet_planner: Optional[FrenetOvertakePlanner] = None
     if slam_racing:
         if icp_slam_active:
@@ -749,6 +752,40 @@ def run_f1tenth_race(
             }
             lqr_kwargs = {k: v for k, v in ctrl_params.items() if k in lqr_allowed_keys}
             lqr_ctrl = RacelineLQRController(**lqr_kwargs)
+        elif ctrl_mode == "sqp_mpcc":
+            sqp_allowed_keys = {
+                "horizon",
+                "dt_mpc",
+                "q_ey",
+                "q_epsi",
+                "q_v",
+                "q_delta",
+                "r_steer_rate",
+                "r_accel",
+                "w_slack",
+                "w_slack_lin",
+                "car_margin_m",
+                "speed_scale",
+                "v_min_ctrl",
+                "rival_margin_lon_m",
+                "rival_margin_lat_m",
+                "max_iter",
+            }
+            sqp_kwargs = {k: v for k, v in ctrl_params.items() if k in sqp_allowed_keys}
+            sqp_mpcc_ctrl = SQPMPCCController(
+                mu_nom=mu_env,
+                sv_max=sv_max_env,
+                a_max=a_max_env,
+                a_brake=max(a_max_env, 9.5),
+                lf=float(params.get("lf", 0.15875)),
+                lr=float(params.get("lr", 0.17145)),
+                mass=float(params.get("m", 3.74)),
+                Iz=float(params.get("I", 0.04712)),
+                C_Sf=float(params.get("C_Sf", 4.718)),
+                C_Sr=float(params.get("C_Sr", 5.4562)),
+                tire_model="linear",
+                **sqp_kwargs,
+            )
         elif ctrl_mode == "mpcc":
             mpcc_allowed_keys = {
                 "horizon",
@@ -766,13 +803,29 @@ def run_f1tenth_race(
                 "car_margin_m",
                 "speed_scale",
                 "v_min_ctrl",
+                "q_beta",
+                "p_long",
+                "p_ellipse",
+                "alpha_max_rad",
+                "w_alpha",
+                "vx_blend_min",
+                "vx_blend_max",
+                "horizon_dt_growth",
+                "tire_model",
             }
             mpcc_kwargs = {k: v for k, v in ctrl_params.items() if k in mpcc_allowed_keys}
+            mpcc_kwargs.setdefault("tire_model", "linear")
             mpcc_ctrl = RacelineMPCCController(
                 mu_nom=mu_env,
                 sv_max=sv_max_env,
                 a_max=a_max_env,
                 a_brake=max(a_max_env, 9.5),
+                lf=float(params.get("lf", 0.15875)),
+                lr=float(params.get("lr", 0.17145)),
+                mass=float(params.get("m", 3.74)),
+                Iz=float(params.get("I", 0.04712)),
+                C_Sf=float(params.get("C_Sf", 4.718)),
+                C_Sr=float(params.get("C_Sr", 5.4562)),
                 **mpcc_kwargs,
             )
         elif ctrl_mode == "map":
@@ -998,6 +1051,9 @@ def run_f1tenth_race(
                 "camera_frame_bgr": None,
                 "opponent_rel_xy": opp_rel,
                 "dt": timestep,
+                "yaw_rate_rad_s": odom_yr if icp_slam_active else ego_yaw_rate,
+                "odom_pose": (ego_x, ego_y, ego_theta),
+                "applied_steer_rad": prev_steer_cmd,
             }
             if supports_multi_rival:
                 brain_kwargs["opponents_rel_xy"] = rivals_rel
@@ -1106,7 +1162,25 @@ def run_f1tenth_race(
                             break
 
                 mu_hat_live = friction_est.mu_hat if friction_est is not None else None
-                if ctrl_mode == "mpcc" and mpcc_ctrl is not None:
+                if ctrl_mode == "sqp_mpcc" and sqp_mpcc_ctrl is not None:
+                    rl_steer, rl_speed, _ = sqp_mpcc_ctrl.compute_control(
+                        pose_x=loc_x,
+                        pose_y=loc_y,
+                        pose_theta=loc_theta,
+                        speed_mps=ego_speed,
+                        raceline=opt_raceline,
+                        speeds=opt_speeds,
+                        wheelbase=wheelbase,
+                        s_min=s_min,
+                        s_max=s_max,
+                        lateral_offset_m=rival_lat_offset,
+                        dt=timestep,
+                        yaw_rate_rad_s=ego_yaw_rate,
+                        mu_est=mu_hat_live,
+                        half_width_m=phase2_half_width_m,
+                        rivals=rivals_rel_state,
+                    )
+                elif ctrl_mode == "mpcc" and mpcc_ctrl is not None:
                     rl_steer, rl_speed, _ = mpcc_ctrl.compute_control(
                         pose_x=loc_x,
                         pose_y=loc_y,
@@ -1210,7 +1284,7 @@ def run_f1tenth_race(
                     w_corr = float(
                         np.clip((eff_front_dist - min_front_override) / min_front_ramp_span, 0.0, 1.0)
                     )
-                    default_w_rl = 0.96 if ctrl_mode in ("map", "lqr", "mpcc") else 0.88
+                    default_w_rl = 0.96 if ctrl_mode in ("map", "lqr", "mpcc", "sqp_mpcc") else 0.88
                     w_rl_base = float(ctrl_params.get("w_rl", default_w_rl))
                     w_rl = float(np.clip(w_rl_base, 0.0, 1.0)) * w_wall * w_corr
                     raw_steer = float(np.clip(w_rl * rl_steer + (1.0 - w_rl) * ctrl.steering_rad, s_min, s_max))
@@ -1521,6 +1595,8 @@ def run_f1tenth_race(
         "race_profile": profile_mode,
         "frenet_overtake": bool(frenet_overtake),
         "rival_speed_scale": float(rival_speed_scale),
+        "brain_type": "F1TenthBrain",
+        "ekf_faults_rejected": int(brain.ekf.total_faults_rejected),
     }
     if slam_opt_info is not None:
         report["slam_info"] = slam_opt_info
@@ -1561,7 +1637,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument(
         "--controller",
-        choices=("lqr", "map", "mpcc", "pure_pursuit"),
+        choices=("lqr", "map", "mpcc", "sqp_mpcc", "pure_pursuit"),
         default=None,
         help="Phase-2 yarış çizgisi takip kontrolcüsü (standard varsayılan: lqr, championship varsayılan: map)",
     )

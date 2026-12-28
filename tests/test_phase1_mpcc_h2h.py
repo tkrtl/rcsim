@@ -234,6 +234,52 @@ def test_f1tenth_runner_cli_accepts_mpcc_and_rival_speed_scale(monkeypatch):
     assert captured["rival_speed_scale"] == pytest.approx(0.85)
 
 
+def test_mpcc_amz_blended_model_beta_cost_tire_constraints_and_variable_widths():
+    pts, spds = _make_circular_raceline(radius_m=8.0, n_pts=240, speed_mps=9.5)
+    mpcc = RacelineMPCCController(horizon=10, dt_mpc=0.06, mu_nom=1.0489, horizon_dt_growth=1.08)
+    assert mpcc.horizon_sec > 0.80  # geometrically stretched lookahead vs flat 0.60 s
+
+    # Low speed uses kinematic blend (blend_lambda == 0.0)
+    s_lo, v_lo, d_lo = mpcc.compute_control(
+        8.0, 0.0, 0.5 * math.pi, 1.0, pts, spds, 0.3302, -0.4189, 0.4189, yaw_rate_rad_s=0.12
+    )
+    assert math.isfinite(s_lo) and v_lo >= 0.4
+    assert d_lo["blend_lambda"] == pytest.approx(0.0)
+    assert "beta_dyn_max" in d_lo and "alpha_f_max" in d_lo
+
+    # High speed uses full dynamic Pacejka blend (blend_lambda == 1.0)
+    s_hi, v_hi, d_hi = mpcc.compute_control(
+        8.0, 0.0, 0.5 * math.pi, 9.0, pts, spds, 0.3302, -0.4189, 0.4189, yaw_rate_rad_s=1.1
+    )
+    assert math.isfinite(s_hi) and v_hi >= 0.4
+    assert d_hi["blend_lambda"] == pytest.approx(1.0)
+
+    # Higher q_beta penalizes aggressive sideslip more strongly
+    mpcc_soft = RacelineMPCCController(horizon=10, dt_mpc=0.06, mu_nom=1.0489, q_beta=0.0)
+    mpcc_stiff = RacelineMPCCController(horizon=10, dt_mpc=0.06, mu_nom=1.0489, q_beta=25.0)
+    _, _, d_soft = mpcc_soft.compute_control(
+        8.4, 0.0, 0.5 * math.pi + 0.18, 9.0, pts, spds, 0.3302, -0.4189, 0.4189, yaw_rate_rad_s=1.8
+    )
+    _, _, d_stiff = mpcc_stiff.compute_control(
+        8.4, 0.0, 0.5 * math.pi + 0.18, 9.0, pts, spds, 0.3302, -0.4189, 0.4189, yaw_rate_rad_s=1.8
+    )
+    assert d_stiff["mpcc_cost"] >= d_soft["mpcc_cost"]
+
+    # Variable per-waypoint half_widths tighter corridor increases boundary penalty when off-center
+    hw_wide = np.full(len(pts), 2.0, dtype=np.float64)
+    hw_tight = np.full(len(pts), 0.72, dtype=np.float64)
+    mpcc.reset()
+    _, _, d_wide = mpcc.compute_control(
+        8.55, 0.0, 0.5 * math.pi, 7.0, pts, spds, 0.3302, -0.4189, 0.4189, half_widths=hw_wide
+    )
+    mpcc.reset()
+    _, _, d_tight = mpcc.compute_control(
+        8.55, 0.0, 0.5 * math.pi, 7.0, pts, spds, 0.3302, -0.4189, 0.4189, half_widths=hw_tight
+    )
+    assert d_tight["boundary_viol_max"] >= d_wide["boundary_viol_max"]
+    assert d_tight["mpcc_cost"] > d_wide["mpcc_cost"]
+
+
 @pytest.mark.slow
 def test_f1tenth_phase1_live_mpcc_low_grip_and_strong_rivals():
     pytest.importorskip("f1tenth_gym")

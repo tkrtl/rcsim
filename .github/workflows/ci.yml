@@ -46,7 +46,6 @@ jobs:
           sed 's/^opencv-python/opencv-python-headless/' requirements.txt > /tmp/requirements-ci.txt
           pip install -r /tmp/requirements-ci.txt
           pip install "pytest-xdist>=3.6.0" "pytest-timeout>=2.3.0"
-          pip install "pytest-xdist>=3.6.0" "pytest-timeout>=2.3.0"
 
       - name: Syntax check (py_compile)
         run: |
@@ -65,17 +64,26 @@ jobs:
             slam_mapper.py \
             telemetry_recorder.py \
             visual_eval_suite.py \
+            core/*.py \
+            arenas/f1tenth/*.py \
+            arenas/open_track/*.py \
+            arenas/donkey/*.py \
+            arenas/urban/*.py \
             control_modules/adaptive_friction.py \
             control_modules/city_router.py \
+            control_modules/four_state_dare_lqr.py \
             control_modules/frenet_overtake.py \
             control_modules/lqr_mpc.py \
             control_modules/map_controller.py \
+            control_modules/sqp_mpcc_controller.py \
             hardware/esp32_serial.py \
             perception_modules/bev_lane_tracker.py \
             scripts/championship_benchmark.py \
+            scripts/export_unity_track_telemetry.py \
             scripts/multi_map_f1tenth_bench.py \
             scripts/reference_certification.py \
             scripts/robustness_matrix.py \
+            scripts/sqp_mpcc_benchmark.py \
             scripts/sysid_calibrate.py \
             scripts/unseen_track_benchmark.py
 
@@ -87,7 +95,7 @@ jobs:
 
           for name in ("Dockerfile", "Dockerfile.autodrive"):
               text = Path(name).read_text(encoding="utf-8")
-              for mod_dir in ("control_modules/", "hardware/", "perception_modules/"):
+              for mod_dir in ("control_modules/", "core/", "arenas/", "hardware/", "perception_modules/"):
                   assert mod_dir in text, f"{name} missing COPY for {mod_dir}"
               assert "opencv-python-headless" in text, f"{name} missing opencv-python-headless"
               lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
@@ -101,6 +109,9 @@ jobs:
               assert "version" not in doc, f"{cmp_name} must omit obsolete version: key"
           print("Dockerfile & Compose static lint checks passed.")
           PY
+
+      - name: Build C++17 hot-core shared library (g++)
+        run: python cpp_core/build_native.py
 
       - name: Run parallel fast pytest suite (-n auto -m "not slow")
         run: python -m pytest -n auto -m "not slow" -q --timeout=180 --timeout-method=thread --durations=15
