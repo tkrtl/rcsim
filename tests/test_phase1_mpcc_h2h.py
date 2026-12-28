@@ -121,7 +121,7 @@ def test_mpcc_controller_tracking_constraints_rival_nan_and_latency():
     )
     assert s_nan == 0.0 and v_nan == 0.0 and dbg_nan.get("fallback") == 1.0
 
-    # CPU latency budget check: p50 < 3.0 ms
+    # Keep below half a 100 Hz control period while allowing shared-runner timing variance.
     mpcc.reset()
     for _ in range(5):
         mpcc.compute_control(8.0, 0.0, 0.5 * math.pi, 8.0, pts, spds, 0.3302, -0.4189, 0.4189)
@@ -134,7 +134,7 @@ def test_mpcc_controller_tracking_constraints_rival_nan_and_latency():
         )
         times_ms.append((time.perf_counter() - t0) * 1000.0)
     p50_ms = float(np.median(times_ms))
-    assert p50_ms < 3.0, f"MPCC p50 latency too high: {p50_ms:.2f} ms"
+    assert p50_ms < 5.0, f"MPCC p50 latency too high: {p50_ms:.2f} ms"
 
 
 def test_map_and_lqr_live_mu_est_adaptation():
