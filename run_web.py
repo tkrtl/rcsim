@@ -791,7 +791,7 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     "ok": True,
                     "cpp_core_available": cpp_ok,
                     "backend": "C++17" if cpp_ok else "Python",
-                    "version": "8.3.2",
+                    "version": "8.3.3",
                 })
                 return
 
@@ -1245,7 +1245,7 @@ def main(argv=None) -> int:
             lab_tab=args.lab_tab,
         )
         print("=" * 68)
-        print(" [WEB] 1:10 OTONOM RC v8.3.2 PIT-WALL + C++17 F1TENTH + RTX GPU")
+        print(" [WEB] 1:10 OTONOM RC v8.3.3 PIT-WALL + C++17 F1TENTH + RTX GPU")
         print("=" * 68)
         print(f" [+] Yerel Sunucu Aktif          : {url}")
         print(f" [+] Aktif YOLO11n Çıkarım Cihazı: {YOLO_ENGINE.device_label}")

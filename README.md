@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://github.com/tkrtl/rcsim/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/tkrtl/rcsim/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status"></a>
-  <img src="https://img.shields.io/badge/Release-v8.3.2-1f6feb?style=for-the-badge" alt="v8.3.2">
+  <img src="https://img.shields.io/badge/Release-v8.3.3-1f6feb?style=for-the-badge" alt="v8.3.3">
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776ab?style=for-the-badge&logo=python&logoColor=white" alt="Python">
   <img src="https://img.shields.io/badge/C%2B%2B17-Hot--Core%2072x-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++17 Hot-Core 72x">
   <img src="https://img.shields.io/badge/C%2B%2B17-Box--iLQR%200.14ms-ff6b00?style=for-the-badge" alt="C++17 Box-iLQR 0.14ms">
@@ -56,7 +56,7 @@
 </tr>
 </table>
 
-> **Release `v8.3.2`** — built on the **`v8.3.0` Software-Freeze** core (ready for physical 1:10 hardware bring-up; see [`docs/HARDWARE_HANDOFF.md`](docs/HARDWARE_HANDOFF.md)), **`v8.3.1`** live Web 3D ↔ C++17 `F1TenthBrain` bridge, and **`v8.3.2`** **Dark Motorsport Pit-Wall 3-column Web 3D cockpit + Launcher GUI hooks**. Features **4 strictly isolated competition arenas** (`f1tenth`, `open_track`, `donkey`, `urban`), a **tuned C++17 7-state Pacejka Stage-Wise Riccati Box-iLQR / SQP-MPCC** (**`0.136 ms` p50**, **`0.159 ms` p95**, **`11.38×` faster** than Python OSQP — beating OSQP on Monza `46.00 s` & Austin `51.93 s`), **C++17 AMCL + 2D PL-ICP + 100% pure-C++17 ROS 2 Humble node** (CI-verified `colcon build`), **live-proven Stackelberg/IBR Game-Theoretic H2H Planner** (`533` inside dives, `62` switchbacks, `77` outside carries, `0` col), **4-lap continuous ILC**, **2D QP CBF Safety Filter**, **GGV Minimum-Time Raceline**, **Frenet 2-model IMM Rival Predictor**, **live `μ̂` EKF adaptation**, and **7-kernel C++17 hot-core** (up to **72× faster**).
+> **Release `v8.3.3`** — built on the **`v8.3.0` Software-Freeze** core (ready for physical 1:10 hardware bring-up; see [`docs/HARDWARE_HANDOFF.md`](docs/HARDWARE_HANDOFF.md)), **`v8.3.1`** live Web 3D ↔ C++17 `F1TenthBrain` bridge, **`v8.3.2`** **Dark Motorsport Pit-Wall 3-column Web 3D cockpit + Launcher GUI hooks**, and **`v8.3.3`** **clean RealSense camera rendering, C++17 reverse recovery, spring-damped chase camera & batched C++17 rival RC cars**. Features **4 strictly isolated competition arenas** (`f1tenth`, `open_track`, `donkey`, `urban`), a **tuned C++17 7-state Pacejka Stage-Wise Riccati Box-iLQR / SQP-MPCC** (**`0.136 ms` p50**, **`0.159 ms` p95**, **`11.38×` faster** than Python OSQP — beating OSQP on Monza `46.00 s` & Austin `51.93 s`), **C++17 AMCL + 2D PL-ICP + 100% pure-C++17 ROS 2 Humble node** (CI-verified `colcon build`), **live-proven Stackelberg/IBR Game-Theoretic H2H Planner** (`533` inside dives, `62` switchbacks, `77` outside carries, `0` col), **4-lap continuous ILC**, **2D QP CBF Safety Filter**, **GGV Minimum-Time Raceline**, **Frenet 2-model IMM Rival Predictor**, **live `μ̂` EKF adaptation**, and **7-kernel C++17 hot-core** (up to **72× faster**).
 
 ---
 
@@ -255,7 +255,7 @@ flowchart LR
 | **AutoDRIVE 2026-IROS** | WebSocket / Socket.IO (`:4567`) | Direct Unity bridge, active negative-throttle braking, 0.30 s LiDAR watchdog |
 | **DonkeyCar Unity** | TCP (`:9091`) | Auto-reconnect, `SO_KEEPALIVE`, BEV lane vision + Disparity Extender |
 | **ROS 2 Universal Node** | `autodrive` / `f1tenth` | `--race-phase`, `--use-sim-time`, `BEST_EFFORT` QoS, 0.30 s deadman watchdog |
-| **Three.js 3D Web Sim** | HTTP/1.1 (`:8080/web/`) | Dark Motorsport **Pit-Wall** 3-column cockpit (docked 3-tab Engineering Panel, docked 2D radar, live C++17 `F1TenthBrain` bridge `/api/f1tenth_step`), Launcher CLI/preset hooks, 30 Hz JPEG ONNX, Ghost-Car JSONL |
+| **Three.js 3D Web Sim** | HTTP/1.1 (`:8080/web/`) | Dark Motorsport **Pit-Wall** 3-column cockpit (docked 3-tab Engineering Panel, docked 2D radar, clean RealSense camera, live C++17 ego `/api/f1tenth_step` & batched C++17 rival shields `/api/f1tenth_rivals_step`), Launcher CLI/preset hooks, 30 Hz JPEG ONNX, Ghost-Car JSONL |
 | **`bfmc_smart_city`** | `competition_env.py` | Dual-lane city, dynamic A* detour, stop/light/zebra/pedestrian/parking referee |
 | **`roboracer_f1tenth`** | `competition_env.py` | High-speed time trial &amp; H2H AI rivals with smooth tanh/friction-circle physics |
 | **`carolo_cup`** | `competition_env.py` | White-line discipline, obstacle pass, zebra &amp; stop-sign compliance |

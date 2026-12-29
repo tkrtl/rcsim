@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.3.3] - 2026-12-29
+
+### Added
+- **Batched C++17 Rival RC Pool (`run_web.py`, `web/index.html`, `tests/test_web_server_and_main.py`)**:
+  - Added a per-rival stateful `CppLidarSafetyShield` pool (`rival_shields`) and CSRF-protected **`POST /api/f1tenth_rivals_step`** endpoint solving up to 8 dynamic rival RC cars in one HTTP round-trip (`/api/f1tenth_reset` clears the pool), verified live in Chrome (`21/21` HTTP `200`, `C++17 · 2 Rakip · 170–199µs`).
+  - Added the live **`#rival-cpp-badge`** indicator in Card 6 (`6. Dinamik Rakip AI`) with automatic offline JS pure-LiDAR fallback (preserving zero-oracle rival invariants).
+  - Added `test_run_web_f1tenth_rivals_cpp_batch_and_csrf` in `tests/test_web_server_and_main.py`.
+
+### Fixed
+- **Web 3D Live Driving, Clean Camera & Visual Overhaul (`run_web.py`, `web/index.html`)**:
+  - Restored C++17 `LidarSafetyShield` **`-0.85 m/s` reverse recovery** (removed `Math.max(0.0, ...)` clamp, exposed `in_recovery`, added Box-iLQR `RECOVERY_SHIELD` handoff, sent true inter-step `dt`, exact `half_width_m = 1.0 m`, and Web 3D–matched `max_steer_rate_rad_s` / `safety_margin_m`).
+  - Added `renderCleanBumperCamera()` hiding LiDAR rays/dots, target ring, raceline, heatmap, and floating badges during RealSense bumper renders and YOLO11n inference, and raised `bumperCam` to `y = 0.18 -> 0.14`.
+  - Defaulted floating 3D object badges to hidden (`[V]` / `#chk-floating-labels` in `Analiz` tab) at half scale (`0.46×0.105`), added spring-damped chase camera, `HemisphereLight`, dusk-slate sky (`0x0d1526`), sleek LiDAR points (`size: 0.042`), and staggered `roboracer_f1tenth` apex cones (`304`/`305`).
+
+### Changed
+- **Repository-Wide `8.3.3` Version Sync**: Updated `pyproject.toml`, `package.xml`, `cpp_core/ros2_f1tenth_cpp/package.xml`, `CITATION.cff`, `NOTICE`, `run_web.py`, `launcher_gui.py`, `web/index.html`, `README.md`, and `README.tr.md` to **`8.3.3`**. (Frozen `benchmarks/tier_s_benchmark.json` remains at `8.3.0` as verified by `tests/test_v82_championship.py`.)
+
 ## [8.3.2] - 2026-12-29
 
 ### Added

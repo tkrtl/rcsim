@@ -886,7 +886,7 @@ class LauncherApp:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
     def _configure_window(self) -> None:
-        self.root.title("RC Otonom Yarış Simülatörü — Başlatıcı (v8.3.2)")
+        self.root.title("RC Otonom Yarış Simülatörü — Başlatıcı (v8.3.3)")
         self.root.geometry("1160x800")
         self.root.minsize(980, 680)
         self.root.configure(bg=BG_CANVAS)
@@ -1081,7 +1081,7 @@ class LauncherApp:
         ).pack(fill="x", pady=(8, 2))
         tk.Label(
             hdr,
-            text="v8.3.2 · C++17 + Pit-Wall Web 3B + YOLO11",
+            text="v8.3.3 · C++17 + Pit-Wall Web 3B + YOLO11",
             bg=BG_CARD,
             fg=TEXT_SECONDARY,
             font=FONT_SMALL,

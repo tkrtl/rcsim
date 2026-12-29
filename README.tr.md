@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://github.com/tkrtl/rcsim/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/tkrtl/rcsim/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Durumu"></a>
-  <img src="https://img.shields.io/badge/S%C3%BCr%C3%BCm-v8.3.2-1f6feb?style=for-the-badge" alt="v8.3.2">
+  <img src="https://img.shields.io/badge/S%C3%BCr%C3%BCm-v8.3.3-1f6feb?style=for-the-badge" alt="v8.3.3">
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776ab?style=for-the-badge&logo=python&logoColor=white" alt="Python">
   <img src="https://img.shields.io/badge/C%2B%2B17-Hot--Core%2072x-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++17 Hot-Core 72x">
   <img src="https://img.shields.io/badge/C%2B%2B17-Box--iLQR%200.14ms-ff6b00?style=for-the-badge" alt="C++17 Box-iLQR 0.14ms">
@@ -56,7 +56,7 @@
 </tr>
 </table>
 
-> **`v8.3.2` Sürümü** — fiziksel 1:10 donanım açılışına hazır **`v8.3.0` Software Freeze** çekirdeği (bkz. [`docs/HARDWARE_HANDOFF.md`](docs/HARDWARE_HANDOFF.md)), **`v8.3.1`** canlı Web 3B ↔ C++17 `F1TenthBrain` köprüsü ve **`v8.3.2`** **Dark Motorsport Pit-Wall 3 sütunlu Web 3B kokpiti + Launcher GUI entegrasyonu** üzerine kuruludur. **4 tam izole yarış arenası** (`f1tenth`, `open_track`, `donkey`, `urban`), **ince ayarlı C++17 7-durumlu Pacejka Stage-Wise Riccati Box-iLQR / SQP-MPCC** (**`0.136 ms` p50**, **`0.159 ms` p95**, Python OSQP'ye göre **`11.38×` daha hızlı** — Monza `46.00 s` ve Austin `51.93 s`'de OSQP'den hızlı), **C++17 AMCL + 2B PL-ICP + %100 saf-C++17 ROS 2 Humble düğümü** (CI'da `colcon build` doğrulamalı), **canlı kanıtlanmış Stackelberg/IBR H2H Planlayıcı** (`533` içeriden dalış, `62` switchback, `77` dışarıdan geçiş, `0` çrp.), **4-turlu ILC**, **2B QP CBF**, **GGV Minimum-Süre Çizgi**, **Frenet IMM Rakip Tahmincisi**, **canlı `μ̂` EKF adaptasyonu** ve **7 çekirdekli C++17 sıcak çekirdek** (**72×'e kadar daha hızlı**).
+> **`v8.3.3` Sürümü** — fiziksel 1:10 donanım açılışına hazır **`v8.3.0` Software Freeze** çekirdeği (bkz. [`docs/HARDWARE_HANDOFF.md`](docs/HARDWARE_HANDOFF.md)), **`v8.3.1`** canlı Web 3B ↔ C++17 `F1TenthBrain` köprüsü, **`v8.3.2`** **Dark Motorsport Pit-Wall 3 sütunlu Web 3B kokpiti + Launcher GUI entegrasyonu** ve **`v8.3.3`** **temiz RealSense kamera renderı, C++17 geri manevra kurtarma, yaylı takip kamerası & toplu C++17 rakip RC araçları** üzerine kuruludur. **4 tam izole yarış arenası** (`f1tenth`, `open_track`, `donkey`, `urban`), **ince ayarlı C++17 7-durumlu Pacejka Stage-Wise Riccati Box-iLQR / SQP-MPCC** (**`0.136 ms` p50**, **`0.159 ms` p95**, Python OSQP'ye göre **`11.38×` daha hızlı** — Monza `46.00 s` ve Austin `51.93 s`'de OSQP'den hızlı), **C++17 AMCL + 2B PL-ICP + %100 saf-C++17 ROS 2 Humble düğümü** (CI'da `colcon build` doğrulamalı), **canlı kanıtlanmış Stackelberg/IBR H2H Planlayıcı** (`533` içeriden dalış, `62` switchback, `77` dışarıdan geçiş, `0` çrp.), **4-turlu ILC**, **2B QP CBF**, **GGV Minimum-Süre Çizgi**, **Frenet IMM Rakip Tahmincisi**, **canlı `μ̂` EKF adaptasyonu** ve **7 çekirdekli C++17 sıcak çekirdek** (**72×'e kadar daha hızlı**).
 
 ---
 
@@ -255,7 +255,7 @@ flowchart LR
 | **AutoDRIVE 2026-IROS** | WebSocket / Socket.IO (`:4567`) | Doğrudan Unity köprüsü, negatif gazla aktif frenleme, 0.30 sn LiDAR watchdog |
 | **DonkeyCar Unity** | TCP (`:9091`) | Otomatik yeniden bağlanma, `SO_KEEPALIVE`, BEV şerit + Disparity Extender |
 | **ROS 2 Evrensel Düğüm** | `autodrive` / `f1tenth` | `--race-phase`, `--use-sim-time`, `BEST_EFFORT` QoS, 0.30 sn deadman watchdog |
-| **Three.js 3B Web Sim** | HTTP/1.1 (`:8080/web/`) | Dark Motorsport **Pit-Wall** 3 sütunlu kokpit (sabit 3 sekmeli Mühendislik Paneli, sabit 2B radar, canlı C++17 `F1TenthBrain` köprüsü `/api/f1tenth_step`), Launcher CLI/preset bağlantıları, 30 Hz JPEG ONNX, Ghost-Car JSONL |
+| **Three.js 3B Web Sim** | HTTP/1.1 (`:8080/web/`) | Dark Motorsport **Pit-Wall** 3 sütunlu kokpit (sabit 3 sekmeli Mühendislik Paneli, sabit 2B radar, temiz RealSense kamera, canlı C++17 ana araç `/api/f1tenth_step` & toplu C++17 rakip havuzu `/api/f1tenth_rivals_step`), Launcher CLI/preset bağlantıları, 30 Hz JPEG ONNX, Ghost-Car JSONL |
 | **`bfmc_smart_city`** | `competition_env.py` | İki şeritli şehir, dinamik A* detour, DUR/ışık/yaya/park canlı hakem |
 | **`roboracer_f1tenth`** | `competition_env.py` | Yüksek hızlı zamana karşı ve H2H AI rakipler, tanh/sürtünme elipsi fiziği |
 | **`carolo_cup`** | `competition_env.py` | Beyaz şerit disiplini, engel geçişi, yaya geçidi ve DUR tabelası denetimi |
