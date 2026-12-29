@@ -255,7 +255,7 @@ flowchart LR
 | **AutoDRIVE 2026-IROS** | WebSocket / Socket.IO (`:4567`) | Doğrudan Unity köprüsü, negatif gazla aktif frenleme, 0.30 sn LiDAR watchdog |
 | **DonkeyCar Unity** | TCP (`:9091`) | Otomatik yeniden bağlanma, `SO_KEEPALIVE`, BEV şerit + Disparity Extender |
 | **ROS 2 Evrensel Düğüm** | `autodrive` / `f1tenth` | `--race-phase`, `--use-sim-time`, `BEST_EFFORT` QoS, 0.30 sn deadman watchdog |
-| **Three.js 3B Web Sim** | HTTP/1.1 (`:8080/web/`) | 30 Hz ikili JPEG ONNX, 3B hız ısı haritası, Ghost-Car JSONL, AI rakipler |
+| **Three.js 3B Web Sim** | HTTP/1.1 (`:8080/web/`) | Canlı C++17 `F1TenthBrain` köprüsü (`/api/f1tenth_step`: Box-iLQR + CBF + Shield), 30 Hz JPEG ONNX, Ghost-Car JSONL |
 | **`bfmc_smart_city`** | `competition_env.py` | İki şeritli şehir, dinamik A* detour, DUR/ışık/yaya/park canlı hakem |
 | **`roboracer_f1tenth`** | `competition_env.py` | Yüksek hızlı zamana karşı ve H2H AI rakipler, tanh/sürtünme elipsi fiziği |
 | **`carolo_cup`** | `competition_env.py` | Beyaz şerit disiplini, engel geçişi, yaya geçidi ve DUR tabelası denetimi |

@@ -16,6 +16,7 @@ Integrates:
 """
 
 import math
+import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -143,6 +144,9 @@ class F1TenthBrain:
         self._last_steer_rad: float = 0.0
         self._last_speed_mps: float = 0.0
         self._clock: float = 0.0
+        self.last_solve_us: float = 0.0
+        self.last_cbf_intervened: bool = False
+        self.last_mu_hat: float = float(self.params.mu_nom)
 
     def reset(self, x: float = 0.0, y: float = 0.0, psi: float = 0.0) -> None:
         self.ekf.reset(x=x, y=y, psi=psi)
@@ -156,6 +160,9 @@ class F1TenthBrain:
         self._last_steer_rad = 0.0
         self._last_speed_mps = 0.0
         self._clock = 0.0
+        self.last_solve_us = 0.0
+        self.last_cbf_intervened = False
+        self.last_mu_hat = float(self.params.mu_nom)
         if self.mpcc_ctrl is not None:
             self.mpcc_ctrl.reset()
         if self.sqp_mpcc_ctrl is not None:
@@ -345,6 +352,7 @@ class F1TenthBrain:
         mu_hat = float(self.friction_est.mu_hat)
         self.ekf.set_mu_est(mu_hat)
         active_shield: Any = self.cpp_shield if self.cpp_shield is not None else self.safety_shield
+        t0 = time.perf_counter()
         out = active_shield.compute_reactive_control(
             ranges=scan_r,
             angle_min=a_min,
@@ -354,6 +362,9 @@ class F1TenthBrain:
             rivals_rel_xy=rivals if rivals else None,
             mu_override=mu_hat,
         )
+        self.last_solve_us = (time.perf_counter() - t0) * 1e6
+        self.last_cbf_intervened = False
+        self.last_mu_hat = mu_hat
         self._last_steer_rad = float(out.steering_rad)
         return out
 
@@ -437,6 +448,7 @@ class F1TenthBrain:
         )
         if self.sqp_mpcc_cpp_ctrl is not None:
             ekf_st = self.ekf.state()
+            t0 = time.perf_counter()
             steer_cmd, speed_cmd, _dbg = self.sqp_mpcc_cpp_ctrl.compute_control(
                 pose_x=px,
                 pose_y=py,
@@ -457,11 +469,13 @@ class F1TenthBrain:
                 vy_mps=ekf_st.vy,
                 last_steer_rad=self._last_steer_rad,
             )
+            self.last_solve_us = float(_dbg.get("solve_us", (time.perf_counter() - t0) * 1e6))
             label = "F1TENTH C++17 SQP-MPCC"
         elif self.sqp_mpcc_ctrl is not None:
             hw_arr = None
             if self.left_half_widths is not None and self.right_half_widths is not None:
                 hw_arr = np.minimum(self.left_half_widths, self.right_half_widths)
+            t0 = time.perf_counter()
             steer_cmd, speed_cmd, _dbg = self.sqp_mpcc_ctrl.compute_control(
                 pose_x=px,
                 pose_y=py,
@@ -479,6 +493,7 @@ class F1TenthBrain:
                 rivals=list(rivals_rel_state) if rivals_rel_state else None,
                 half_widths=hw_arr,
             )
+            self.last_solve_us = (time.perf_counter() - t0) * 1e6
             label = "F1TENTH SQP-MPCC"
         elif self.mpcc_ctrl is not None:
             hw_arr = None
@@ -546,6 +561,8 @@ class F1TenthBrain:
         speed_cmd = float(np.clip(speed_cmd, 0.0, self.v_max_mps))
 
         # Safety shield: CBF QP filter + curved-corridor TTC emergency brake check
+        self.last_cbf_intervened = False
+        self.last_mu_hat = mu_eff
         prep = self.safety_shield.preprocess_scan(scan_r, a_min, a_max)
         if prep is not None:
             proc, angles, _ = prep
@@ -581,6 +598,7 @@ class F1TenthBrain:
                     d_front_obs=cor["d_front_center"],
                     rival_state=riv_cbf,
                 )
+                self.last_cbf_intervened = bool(cbf_out.get("intervened", False))
                 steer_cmd = float(cbf_out["steer_rad"])
                 if cbf_out["num_constraints"] > 0 and float(cbf_out["accel_mps2"]) < accel_nom - 0.05:
                     v_cbf_cmd = max(0.0, float(current_speed_mps) + float(cbf_out["accel_mps2"]) * 0.08)

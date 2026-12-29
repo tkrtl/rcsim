@@ -161,6 +161,7 @@
                     <div class="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-1 flex justify-between gap-2">
                         <span class="truncate">Engel & Görev Levhası Ekle</span>
                         <span id="active-mission-badge" class="text-emerald-400 whitespace-nowrap">GÖREV: YARIŞ</span>
+                        <span id="f1tenth-cpp-badge" class="hidden normal-case px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-mono text-[10px] whitespace-nowrap">C++17 F1TENTH</span>
                     </div>
                     <div class="grid grid-cols-5 2xl:grid-cols-7 gap-1">
                         <button data-tool="0" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-500/30 whitespace-nowrap">1: RC Araç</button>
@@ -382,6 +383,20 @@
                             </label>
                             <div class="text-[10px] text-slate-400">
                                 Aktifken CENTERLINE, OPT_SPEEDS, OPT_OFFSETS ve OBSTACLES tamamen devre dışı bırakılır; araç yalnızca canlı 270° LiDAR ve GPU ONNX (/api/gpu_yolo_infer: pure_onnx: true, gt_boxes: []) ile yarışır.
+                            </div>
+                        </div>
+
+                        <!-- 7B. F1TENTH C++17 BEYİN KÖPRÜSÜ -->
+                        <div class="bg-slate-950/80 p-2.5 rounded-xl border border-cyan-500/40 space-y-2">
+                            <div class="font-bold text-cyan-300 flex justify-between items-center">
+                                <span>7B. F1TENTH C++17 BEYİN KÖPRÜSÜ</span>
+                                <input id="chk-f1tenth-cpp-brain" type="checkbox" checked class="accent-cyan-400">
+                            </div>
+                            <label for="chk-f1tenth-cpp-brain" class="text-[11px] text-slate-300 flex items-center gap-1.5 cursor-pointer">
+                                <span>⚡ Gerçek C++17 F1TenthBrain (Box-iLQR + EKF + CBF)</span>
+                            </label>
+                            <div class="text-[10px] text-slate-400">
+                                <b>RoboRacer / F1TENTH</b> profili aktifken araç canlı olarak <code>/api/f1tenth_step</code> üzerinden derlenmiş C++17 çekirdeğinden sürülür; sunucu çevrimdışıysa otomatik JS yedeğine döner.
                             </div>
                         </div>
 
@@ -609,6 +624,16 @@
         let OPT_OFFSETS = new Float32Array(N_CL);
         let OPT_SPEEDS = new Float32Array(N_CL);
 
+        const f1tenthCppState = {
+            inflight: false,
+            lastReply: null,
+            lastReplyTs: 0,
+            trackRev: 1,
+            syncedTrackRev: -1,
+            lastDispatchTs: 0,
+            failCount: 0,
+        };
+
         function recomputeTrackDynamics() {
             const n = N_CL;
             if (n < 3) return;
@@ -685,6 +710,9 @@
                     const vAllowed = Math.sqrt(OPT_SPEEDS[i] * OPT_SPEEDS[i] + 2.0 * aAccel * ds[i]);
                     if (vAllowed < OPT_SPEEDS[next]) OPT_SPEEDS[next] = vAllowed;
                 }
+            }
+            if (typeof f1tenthCppState !== 'undefined' && f1tenthCppState) {
+                f1tenthCppState.trackRev += 1;
             }
         }
         recomputeTrackDynamics();
@@ -5492,6 +5520,9 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             refereeState.pedCooldown = 0;
             refereeState.signTrackers.clear();
             renderRefereeHUD();
+            if (typeof resetF1TenthCppBridge === 'function') {
+                resetF1TenthCppBridge();
+            }
         }
 
         function syncTrackProfileThreeVisuals() {
@@ -5585,6 +5616,12 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
 
             if (resetScore) resetRefereeState();
             else renderRefereeHUD();
+            if (typeof f1tenthCppState !== 'undefined' && f1tenthCppState) {
+                f1tenthCppState.trackRev += 1;
+                if (activeCompetitionProfileId === 'roboracer_f1tenth' && typeof resetF1TenthCppBridge === 'function') {
+                    resetF1TenthCppBridge();
+                }
+            }
         }
 
         function recordRefereePenalty(points, eventLabel, flagInc = 0) {
@@ -6512,6 +6549,92 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
         let telemetryTimer = 0;
         let totalSimTimeSec = 0.0;
 
+        function isF1TenthCppBrainEnabled() {
+            const el = document.getElementById('chk-f1tenth-cpp-brain');
+            return el ? !!el.checked : true;
+        }
+
+        function resetF1TenthCppBridge() {
+            f1tenthCppState.lastReply = null;
+            f1tenthCppState.lastReplyTs = 0;
+            f1tenthCppState.syncedTrackRev = -1;
+            f1tenthCppState.lastDispatchTs = 0;
+            if (typeof fetch !== 'function') return;
+            const body = (typeof car !== 'undefined' && car)
+                ? { pose: [Number(car.x) || 0, Number(car.y) || 0, Number(car.heading) || 0] }
+                : {};
+            fetch('/api/f1tenth_reset', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            }).catch(() => {});
+        }
+
+        async function dispatchF1TenthCppStep(carObj, lidarData, dtSec, pureSensorFlag) {
+            if (!isAutonomous || activeCompetitionProfileId !== 'roboracer_f1tenth' || !isF1TenthCppBrainEnabled()) {
+                return;
+            }
+            const nowMs = performance.now();
+            if (f1tenthCppState.inflight || (nowMs - f1tenthCppState.lastDispatchTs) < 25) {
+                return;
+            }
+            if (!lidarData || !lidarData.ranges || lidarData.ranges.length < 16) {
+                return;
+            }
+            f1tenthCppState.inflight = true;
+            f1tenthCppState.lastDispatchTs = nowMs;
+            try {
+                const nRays = lidarData.ranges.length;
+                const rangesArr = new Array(nRays);
+                for (let i = 0; i < nRays; i++) {
+                    rangesArr[i] = Math.round((Number(lidarData.ranges[i]) || 0) * 1000) / 1000;
+                }
+                const payload = {
+                    ranges: rangesArr,
+                    angle_min: Number(lidarData.relAngles[0]),
+                    angle_max: Number(lidarData.relAngles[nRays - 1]),
+                    speed: Number(carObj.speed) || 0,
+                    yaw_rate: ((Number(carObj.speed) || 0) / Math.max(0.1, Number(carObj.L) || 0.32)) * Math.tan(Number(carObj.steer) || 0),
+                    dt: Math.max(0.005, Math.min(0.15, Number(dtSec) || 0.02)),
+                    max_speed: Number(TUNING.maxSpeedLimit) || 9.5,
+                    tire_grip: Number(TUNING.tireGrip) || 1.0,
+                    pure_sensor: !!pureSensorFlag,
+                };
+                if (!pureSensorFlag) {
+                    payload.pose = [Number(carObj.x) || 0, Number(carObj.y) || 0, Number(carObj.heading) || 0];
+                    payload.track_rev = f1tenthCppState.trackRev;
+                    if (f1tenthCppState.syncedTrackRev !== f1tenthCppState.trackRev && Array.isArray(RACING_LINE) && RACING_LINE.length >= 8) {
+                        payload.raceline = RACING_LINE.map(p => [Math.round(p[0] * 1000) / 1000, Math.round(p[1] * 1000) / 1000]);
+                        payload.speeds = Array.from(OPT_SPEEDS, v => Math.round(Number(v) * 1000) / 1000);
+                        payload.half_width_m = (Number(ROAD_WIDTH_M) || 2.5) * 0.5;
+                    }
+                }
+                const reqRev = payload.track_rev;
+                const resp = await fetch('/api/f1tenth_step', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                if (!resp.ok) {
+                    f1tenthCppState.failCount += 1;
+                    return;
+                }
+                const data = await resp.json();
+                if (data && data.ok) {
+                    f1tenthCppState.lastReply = data;
+                    f1tenthCppState.lastReplyTs = performance.now();
+                    if (!pureSensorFlag && reqRev !== undefined) {
+                        f1tenthCppState.syncedTrackRev = reqRev;
+                    }
+                    f1tenthCppState.failCount = 0;
+                }
+            } catch (_err) {
+                f1tenthCppState.failCount += 1;
+            } finally {
+                f1tenthCppState.inflight = false;
+            }
+        }
+
         function animate() {
             requestAnimationFrame(animate);
 
@@ -6677,6 +6800,43 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             let telemetry = pureSensor
                 ? computePureSensorControl(car, lidarData, freshGpuDets, dt)
                 : computeTrackAwareControl(car, lidarData, OBSTACLES, detections, dt);
+
+            // 5B. RoboRacer / F1TENTH profilinde gerçek C++17 F1TenthBrain (Box-iLQR + EKF + CBF + H2H) köprüsü
+            const cppBadgeEl = document.getElementById('f1tenth-cpp-badge');
+            const useF1TenthCpp = (
+                activeCompetitionProfileId === 'roboracer_f1tenth'
+                && isAutonomous
+                && typeof isF1TenthCppBrainEnabled === 'function'
+                && isF1TenthCppBrainEnabled()
+            );
+            if (useF1TenthCpp) {
+                dispatchF1TenthCppStep(car, lidarData, dt, pureSensor);
+                const rep = f1tenthCppState.lastReply;
+                if (rep && (nowMs - f1tenthCppState.lastReplyTs) < 350) {
+                    const stCpp = Math.max(-car.maxSteer, Math.min(car.maxSteer, Number(rep.steer_rad) || 0));
+                    const spdCpp = Math.max(0.0, Math.min(TUNING.maxSpeedLimit, Number(rep.target_speed_mps) || 0));
+                    telemetry.targetSteer = stCpp;
+                    telemetry.targetSpeed = spdCpp;
+                    telemetry.throttleCmd = Number(rep.throttle_norm) || 0;
+                    telemetry.brakeCmd = Number(rep.brake_norm) || 0;
+                    telemetry.emergencyBrake = !!rep.emergency_brake;
+                    telemetry.corridorStatus = rep.status_text || telemetry.corridorStatus;
+                    if (cppBadgeEl) {
+                        cppBadgeEl.classList.remove('hidden');
+                        const solveUs = Math.round(Number(rep.solve_us) || 0);
+                        const muTxt = Number(rep.mu_hat || 1.0).toFixed(2);
+                        const modeTxt = rep.pure_sensor ? 'SHIELD (SAF)' : 'Box-iLQR';
+                        const cbfTxt = rep.cbf_intervened ? 'CBF!' : 'CBF OK';
+                        const h2hTxt = (rep.h2h_maneuver && rep.h2h_maneuver !== 'HOLD_LINE') ? ` · ${rep.h2h_maneuver}` : '';
+                        cppBadgeEl.innerText = `${rep.backend} ${modeTxt} · ${solveUs}µs · μ̂=${muTxt} · ${cbfTxt}${h2hTxt}`;
+                    }
+                } else if (cppBadgeEl) {
+                    cppBadgeEl.classList.remove('hidden');
+                    cppBadgeEl.innerText = 'C++17 F1TENTH · bağlanıyor…';
+                }
+            } else if (cppBadgeEl) {
+                cppBadgeEl.classList.add('hidden');
+            }
             if (isAutonomous) {
                 car.targetSteer = telemetry.targetSteer;
                 car.brakeCmd = telemetry.brakeCmd || 0.0;

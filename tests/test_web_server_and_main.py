@@ -3,12 +3,8 @@ import http.client
 import json
 import os
 import threading
-import time
-import urllib.error
-import urllib.request
 import zipfile
 from io import BytesIO
-from pathlib import Path
 
 import cv2
 import numpy as np
@@ -370,3 +366,106 @@ def test_sim_hud_vectorized_compose_and_responsive_scaling():
     assert out_wide.dtype == np.uint8
     assert (270, 270.0) in hud_std._lidar_trig_cache
     assert len(hud_std._sparkline_history) == 1
+
+
+def test_run_web_f1tenth_cpp_bridge_pure_sensor_and_racing(web_server):
+    import math
+    from core.cpp_bridge import is_cpp_core_available
+
+    port, _ = web_server
+    cpp_expected = is_cpp_core_available()
+
+    def _req(method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            hdrs = dict(headers or {})
+            raw = None
+            if body is not None:
+                raw = json.dumps(body).encode("utf-8")
+                hdrs.setdefault("Content-Type", "application/json")
+                hdrs["Content-Length"] = str(len(raw))
+            conn.request(method, path, body=raw, headers=hdrs)
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+        finally:
+            conn.close()
+
+    # 1. Status endpoint
+    st, info = _req("GET", "/api/f1tenth_status")
+    assert st == 200
+    assert info["ok"] is True
+    assert info["cpp_core_available"] is cpp_expected
+
+    # 2. Cross-origin CSRF guard returns 403
+    st_csrf, _ = _req(
+        "POST",
+        "/api/f1tenth_reset",
+        body={},
+        headers={"Origin": "https://evil.example.com"},
+    )
+    assert st_csrf == 403
+
+    # 3. Reset
+    st_r, res_r = _req("POST", "/api/f1tenth_reset", body={"pose": [8.0, 0.0, 0.5 * math.pi]})
+    assert st_r == 200
+    assert res_r["ok"] is True
+
+    # 4. Pure-sensor step (strictly no pose / raceline)
+    angles = np.linspace(-math.radians(135.0), math.radians(135.0), 270)
+    ranges = [float(min(12.0, 1.3 / max(0.08, abs(math.sin(a))))) for a in angles]
+    st_p, res_p = _req(
+        "POST",
+        "/api/f1tenth_step",
+        body={
+            "ranges": ranges,
+            "angle_min": float(angles[0]),
+            "angle_max": float(angles[-1]),
+            "speed": 4.0,
+            "yaw_rate": 0.0,
+            "dt": 0.02,
+            "pure_sensor": True,
+        },
+    )
+    assert st_p == 200
+    assert res_p["ok"] is True
+    assert res_p["pure_sensor"] is True
+    assert res_p["phase"] == "PURE_SENSOR_SHIELD"
+    assert math.isfinite(res_p["steer_rad"])
+    assert math.isfinite(res_p["target_speed_mps"])
+    assert res_p["solve_us"] > 0.0
+    if cpp_expected:
+        assert res_p["backend"] == "C++17"
+        assert res_p["controller"] == "cpp_safety_shield"
+
+    # 5. Track-aware F1TENTH Box-iLQR SQP-MPCC step
+    th = np.linspace(0.0, 2.0 * math.pi, 120, endpoint=False)
+    raceline = [[float(8.0 * math.cos(t)), float(8.0 * math.sin(t))] for t in th]
+    speeds = [7.5] * 120
+    st_m, res_m = _req(
+        "POST",
+        "/api/f1tenth_step",
+        body={
+            "ranges": ranges,
+            "angle_min": float(angles[0]),
+            "angle_max": float(angles[-1]),
+            "speed": 6.0,
+            "yaw_rate": 0.5,
+            "dt": 0.02,
+            "pure_sensor": False,
+            "pose": [8.0, 0.0, 0.5 * math.pi],
+            "track_rev": 2,
+            "raceline": raceline,
+            "speeds": speeds,
+            "half_width_m": 1.25,
+        },
+    )
+    assert st_m == 200
+    assert res_m["ok"] is True
+    assert res_m["pure_sensor"] is False
+    assert res_m["phase"] == "RACING"
+    assert math.isfinite(res_m["steer_rad"])
+    assert math.isfinite(res_m["target_speed_mps"])
+    assert res_m["solve_us"] > 0.0
+    if cpp_expected:
+        assert res_m["backend"] == "C++17"
+        assert res_m["controller"] == "sqp_mpcc_cpp"

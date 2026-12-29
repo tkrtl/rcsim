@@ -255,7 +255,7 @@ flowchart LR
 | **AutoDRIVE 2026-IROS** | WebSocket / Socket.IO (`:4567`) | Direct Unity bridge, active negative-throttle braking, 0.30 s LiDAR watchdog |
 | **DonkeyCar Unity** | TCP (`:9091`) | Auto-reconnect, `SO_KEEPALIVE`, BEV lane vision + Disparity Extender |
 | **ROS 2 Universal Node** | `autodrive` / `f1tenth` | `--race-phase`, `--use-sim-time`, `BEST_EFFORT` QoS, 0.30 s deadman watchdog |
-| **Three.js 3D Web Sim** | HTTP/1.1 (`:8080/web/`) | 30 Hz binary JPEG ONNX, 3D speed heatmap, Ghost-Car JSONL, AI rivals |
+| **Three.js 3D Web Sim** | HTTP/1.1 (`:8080/web/`) | Live C++17 `F1TenthBrain` bridge (`/api/f1tenth_step`: Box-iLQR + CBF + Shield), 30 Hz JPEG ONNX, Ghost-Car JSONL |
 | **`bfmc_smart_city`** | `competition_env.py` | Dual-lane city, dynamic A* detour, stop/light/zebra/pedestrian/parking referee |
 | **`roboracer_f1tenth`** | `competition_env.py` | High-speed time trial &amp; H2H AI rivals with smooth tanh/friction-circle physics |
 | **`carolo_cup`** | `competition_env.py` | White-line discipline, obstacle pass, zebra &amp; stop-sign compliance |

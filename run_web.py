@@ -14,6 +14,7 @@ import binascii
 import http.server
 import json
 import logging
+import math
 import posixpath
 import signal
 import socketserver
@@ -48,6 +49,248 @@ FRAME_COUNTER = 0
 DATASET_COUNT_LOCK = threading.Lock()
 DATASET_COUNT = None
 DATASET_COUNT_DIR = None
+F1TENTH_BRIDGE_LOCK = threading.Lock()
+F1TENTH_BRIDGE = None
+
+
+class WebF1TenthBridge:
+    """Thread-safe bridge connecting Three.js Web 3D to the real C++17 F1TenthBrain stack."""
+
+    def __init__(self) -> None:
+        from arenas.f1tenth.f1tenth_brain import F1TenthBrain
+        from control_modules.h2h_game_planner import GameTheoreticH2HPlanner
+        from core.cpp_bridge import is_cpp_core_available
+        from perception_tracker import LidarRivalTracker
+
+        self._lock = threading.Lock()
+        self._cpp_available = is_cpp_core_available()
+        self.brain = F1TenthBrain(
+            v_max_mps=9.5,
+            max_steer_rad=math.radians(32.0),
+            max_lidar_range_m=15.0,
+            wheelbase_m=0.32,
+            use_cpp="auto",
+            use_cbf=True,
+        )
+        self.rival_tracker = LidarRivalTracker(max_fov_deg=135.0, max_range_m=12.0)
+        self.h2h_planner = GameTheoreticH2HPlanner()
+        self.track_rev: int = -1
+        self.raceline_loaded: bool = False
+        self.last_h2h_maneuver: str = "HOLD_LINE"
+
+    def _activate_raceline_if_valid(
+        self,
+        raceline_raw,
+        speeds_raw,
+        half_width_m: float = 1.25,
+        track_rev: int = 0,
+    ) -> bool:
+        if not isinstance(raceline_raw, list) or not isinstance(speeds_raw, list):
+            return False
+        if len(raceline_raw) < 8 or len(speeds_raw) != len(raceline_raw):
+            return False
+        pts = np.asarray(raceline_raw, dtype=np.float64)
+        spds = np.asarray(speeds_raw, dtype=np.float64)
+        if pts.ndim != 2 or pts.shape[1] < 2:
+            return False
+        if not (bool(np.all(np.isfinite(pts[:, :2]))) and bool(np.all(np.isfinite(spds)))):
+            return False
+        ctrl_name = "sqp_mpcc_cpp" if self.brain.cpp_backend_active else "sqp_mpcc"
+        self.brain.activate_raceline(
+            raceline=pts[:, :2],
+            speeds=spds,
+            controller=ctrl_name,
+            half_width_m=max(0.5, float(half_width_m)),
+            ctrl_kwargs={"horizon": 12, "dt_mpc": 0.05},
+        )
+        self.track_rev = int(track_rev)
+        self.raceline_loaded = True
+        return True
+
+    def reset(self, payload: dict) -> dict:
+        with self._lock:
+            pose = payload.get("pose")
+            if isinstance(pose, list) and len(pose) >= 3:
+                self.brain.reset(float(pose[0]), float(pose[1]), float(pose[2]))
+            else:
+                self.brain.reset()
+            self.rival_tracker.reset()
+            self.h2h_planner.reset()
+            self.track_rev = -1
+            self.raceline_loaded = False
+            self.last_h2h_maneuver = "HOLD_LINE"
+            if "raceline" in payload and "speeds" in payload:
+                self._activate_raceline_if_valid(
+                    payload.get("raceline"),
+                    payload.get("speeds"),
+                    half_width_m=float(payload.get("half_width_m", 1.25)),
+                    track_rev=int(payload.get("track_rev", 0)),
+                )
+            return {
+                "ok": True,
+                "backend": "C++17" if self.brain.cpp_backend_active else "Python",
+                "controller": self.brain.active_controller_name,
+                "raceline_loaded": self.raceline_loaded,
+                "cpp_core_available": self._cpp_available,
+            }
+
+    def step(self, payload: dict) -> dict:
+        ranges_raw = payload.get("ranges")
+        if not isinstance(ranges_raw, list) or len(ranges_raw) < 16:
+            return {"ok": False, "error": "Invalid ranges array"}
+        ranges = np.asarray(ranges_raw, dtype=np.float32)
+        if not bool(np.any(np.isfinite(ranges))):
+            return {"ok": False, "error": "Ranges contain no finite values"}
+
+        angle_min = float(payload.get("angle_min", -2.3561945))
+        angle_max = float(payload.get("angle_max", 2.3561945))
+        speed = float(payload.get("speed", 0.0))
+        yaw_rate = float(payload.get("yaw_rate", 0.0))
+        dt = max(0.005, min(0.15, float(payload.get("dt", 0.025))))
+        pure_sensor = bool(payload.get("pure_sensor", True))
+
+        if "max_speed" in payload and payload["max_speed"] is not None:
+            ms = max(1.5, min(14.0, float(payload["max_speed"])))
+            self.brain.v_max_mps = ms
+            if self.brain.cpp_shield is not None:
+                self.brain.cpp_shield.v_max_mps = ms
+            self.brain.safety_shield.v_max_mps = ms
+
+        mu_override = None
+        if "tire_grip" in payload and payload["tire_grip"] is not None:
+            tg = float(payload["tire_grip"])
+            if math.isfinite(tg) and tg < 0.98:
+                mu_override = max(0.35, tg * float(self.brain.params.mu_nom))
+
+        with self._lock:
+            angles = np.linspace(angle_min, angle_max, len(ranges), dtype=np.float32)
+            opp_rel = self.rival_tracker.update(
+                ranges,
+                angles,
+                current_speed_mps=speed,
+                yaw_rate_rad_s=yaw_rate,
+                dt=dt,
+            )
+            rivals_rel_state = [
+                (float(t.x[0]), float(t.x[1]), float(t.x[2]) - speed, float(t.x[3]))
+                for t in getattr(self.rival_tracker, "_tracks", [])
+                if t.hits >= self.rival_tracker.min_hits and float(t.x[0]) > -0.25
+            ]
+            if opp_rel is not None and not rivals_rel_state:
+                rivals_rel_state = [(float(opp_rel[0]), float(opp_rel[1]), 0.0, 0.0)]
+
+            if pure_sensor:
+                out = self.brain.compute_lidar_camera_control(
+                    ranges=ranges,
+                    angle_min=angle_min,
+                    angle_max=angle_max,
+                    current_speed_mps=speed,
+                    dt=dt,
+                    yaw_rate_rad_s=yaw_rate,
+                    opponents_rel_xy=[(r[0], r[1]) for r in rivals_rel_state] if rivals_rel_state else None,
+                )
+                phase = "PURE_SENSOR_SHIELD"
+                controller = "cpp_safety_shield" if self.brain.cpp_backend_active else "safety_shield"
+                self.last_h2h_maneuver = "HOLD_LINE"
+            else:
+                req_rev = int(payload.get("track_rev", 0))
+                if (
+                    "raceline" in payload
+                    and "speeds" in payload
+                    and (not self.raceline_loaded or req_rev != self.track_rev)
+                ):
+                    self._activate_raceline_if_valid(
+                        payload.get("raceline"),
+                        payload.get("speeds"),
+                        half_width_m=float(payload.get("half_width_m", 1.25)),
+                        track_rev=req_rev,
+                    )
+
+                if rivals_rel_state:
+                    _goff, _gvsc, h2h_man, _gdbg = self.h2h_planner.plan(
+                        ego_ey=0.0,
+                        ego_speed_mps=speed,
+                        rivals_rel=rivals_rel_state,
+                        half_width_m=float(self.brain.half_width_m),
+                        dt=dt,
+                    )
+                    self.last_h2h_maneuver = h2h_man
+                else:
+                    self.last_h2h_maneuver = "HOLD_LINE"
+
+                pose = payload.get("pose")
+                has_pose = (
+                    isinstance(pose, list)
+                    and len(pose) >= 3
+                    and all(math.isfinite(float(pose[i])) for i in range(3))
+                )
+                if has_pose and self.brain.raceline is not None and self.brain.speeds is not None:
+                    out = self.brain.step_autonomous_race(
+                        ranges=ranges,
+                        angle_min=angle_min,
+                        angle_max=angle_max,
+                        current_speed_mps=speed,
+                        pose_xytheta=(float(pose[0]), float(pose[1]), float(pose[2])),
+                        dt=dt,
+                        yaw_rate_rad_s=yaw_rate,
+                        rivals_rel_state=rivals_rel_state if rivals_rel_state else None,
+                        mu_est=mu_override,
+                    )
+                    phase = self.brain.race_phase
+                    controller = self.brain.active_controller_name
+                    if out.emergency_brake and abs(speed) < 0.35:
+                        out = self.brain.compute_lidar_camera_control(
+                            ranges=ranges,
+                            angle_min=angle_min,
+                            angle_max=angle_max,
+                            current_speed_mps=speed,
+                            dt=dt,
+                            yaw_rate_rad_s=yaw_rate,
+                            opponents_rel_xy=[(r[0], r[1]) for r in rivals_rel_state] if rivals_rel_state else None,
+                        )
+                        phase = "RECOVERY_SHIELD"
+                        controller = "cpp_safety_shield" if self.brain.cpp_backend_active else "safety_shield"
+                else:
+                    out = self.brain.compute_lidar_camera_control(
+                        ranges=ranges,
+                        angle_min=angle_min,
+                        angle_max=angle_max,
+                        current_speed_mps=speed,
+                        dt=dt,
+                        yaw_rate_rad_s=yaw_rate,
+                        opponents_rel_xy=[(r[0], r[1]) for r in rivals_rel_state] if rivals_rel_state else None,
+                    )
+                    phase = "EXPLORATION"
+                    controller = "cpp_safety_shield" if self.brain.cpp_backend_active else "safety_shield"
+
+            return {
+                "ok": True,
+                "steer_rad": float(out.steering_rad),
+                "target_speed_mps": float(out.target_speed_mps),
+                "throttle_norm": float(out.throttle_norm),
+                "brake_norm": float(out.brake_norm),
+                "emergency_brake": bool(out.emergency_brake),
+                "ttc_sec": float(out.ttc_sec),
+                "min_front_dist_m": float(out.min_front_dist_m),
+                "status_text": str(out.status_text),
+                "backend": "C++17" if self.brain.cpp_backend_active else "Python",
+                "controller": controller,
+                "phase": phase,
+                "pure_sensor": pure_sensor,
+                "solve_us": round(float(self.brain.last_solve_us), 2),
+                "mu_hat": round(float(self.brain.last_mu_hat), 4),
+                "cbf_intervened": bool(self.brain.last_cbf_intervened),
+                "h2h_maneuver": self.last_h2h_maneuver,
+                "rivals_detected": len(rivals_rel_state),
+            }
+
+
+def get_f1tenth_bridge() -> WebF1TenthBridge:
+    global F1TENTH_BRIDGE
+    with F1TENTH_BRIDGE_LOCK:
+        if F1TENTH_BRIDGE is None:
+            F1TENTH_BRIDGE = WebF1TenthBridge()
+        return F1TENTH_BRIDGE
 
 CANONICAL_14_CLASSES = (
     "path: ./dataset\n"
@@ -435,6 +678,21 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json(get_competition_profiles_payload())
                 return
 
+            if req_path == "/api/f1tenth_status":
+                try:
+                    from core.cpp_bridge import is_cpp_core_available
+
+                    cpp_ok = is_cpp_core_available()
+                except Exception:
+                    cpp_ok = False
+                self._send_json({
+                    "ok": True,
+                    "cpp_core_available": cpp_ok,
+                    "backend": "C++17" if cpp_ok else "Python",
+                    "version": "8.3.0",
+                })
+                return
+
             if req_path == "/api/dataset_stats":
                 ensure_dataset_structure()
                 count = _get_dataset_count()
@@ -672,6 +930,50 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
                 count = _increment_dataset_count()
                 self._send_json({"ok": True, "count": count, "total_frames": count, "saved": stamp})
+                return
+
+            if req_path == "/api/f1tenth_reset":
+                if not self._is_local_csrf_valid():
+                    self._send_json({"ok": False, "error": "Forbidden cross-origin request"}, status=403)
+                    return
+                raw, err_status, err_msg = self._read_request_body()
+                if err_status is not None:
+                    self._send_json({"ok": False, "error": err_msg}, status=err_status)
+                    return
+                payload = {}
+                if raw:
+                    try:
+                        parsed = json.loads(raw.decode("utf-8"))
+                        if isinstance(parsed, dict):
+                            payload = parsed
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        self._send_json({"ok": False, "error": "Invalid JSON payload"}, status=400)
+                        return
+                res = get_f1tenth_bridge().reset(payload)
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+
+            if req_path == "/api/f1tenth_step":
+                if not self._is_local_csrf_valid():
+                    self._send_json({"ok": False, "error": "Forbidden cross-origin request"}, status=403)
+                    return
+                raw, err_status, err_msg = self._read_request_body()
+                if err_status is not None or raw is None:
+                    self._send_json(
+                        {"ok": False, "error": err_msg or "Invalid request body"},
+                        status=err_status or 400,
+                    )
+                    return
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    self._send_json({"ok": False, "error": "Invalid JSON payload"}, status=400)
+                    return
+                if not isinstance(payload, dict):
+                    self._send_json({"ok": False, "error": "JSON payload must be an object"}, status=400)
+                    return
+                res = get_f1tenth_bridge().step(payload)
+                self._send_json(res, status=200 if res.get("ok") else 400)
                 return
 
             if req_path == "/api/clear_dataset":

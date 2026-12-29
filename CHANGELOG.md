@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.3.1] - 2026-12-29
+
+### Added
+- **Live Web 3D ↔ C++17 F1TENTH Bridge (`run_web.py`, `web/index.html`, `arenas/f1tenth/f1tenth_brain.py`)**:
+  - Connected the Three.js Web 3D showcase (`RoboRacer / F1TENTH` profile) directly to the compiled C++17 **`F1TenthBrain(use_cpp="auto")`** stack (`rcsim_core.dll` EKF + 7-state Riccati Box-iLQR SQP-MPCC + 2D QP CBF + SafetyShield + `LidarRivalTracker` + `GameTheoreticH2HPlanner`) via `GET /api/f1tenth_status`, `POST /api/f1tenth_reset`, and `POST /api/f1tenth_step` (with local CSRF/origin protection and automatic offline JS fallback).
+  - Exposed live `last_solve_us`, `last_cbf_intervened`, and `last_mu_hat` diagnostics on `F1TenthBrain` and added the `#f1tenth-cpp-badge` pill + `#chk-f1tenth-cpp-brain` toggle (`normal-case` units `µs`).
+  - Verified live in Chrome (`0` JS console errors): **`C++17 SHIELD (SAF) · 49µs · μ̂=1.05 · CBF OK`** in pure-sensor mode and **`C++17 Box-iLQR · 34–38µs · μ̂=1.05 · CBF OK`** in track-aware mode (`SKOR 100`, `CEZALAR 0`, `DUVAR 0`), plus automatic `RECOVERY_SHIELD` handoff when stopped beside tight chicane cones.
+  - Added `test_run_web_f1tenth_cpp_bridge_pure_sensor_and_racing` in `tests/test_web_server_and_main.py`.
+
 ## [8.3.0] - 2026-12-29 *(Software Freeze)*
 
 ### Added
