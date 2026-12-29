@@ -364,13 +364,16 @@
                         <div class="pit-card p-2.5 space-y-1.5">
                             <div class="flex items-center justify-between gap-2">
                                 <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-200">6. Dinamik Rakip AI</span>
-                                <input id="chk-ai-rivals" type="checkbox" checked class="accent-cyan-400 w-3.5 h-3.5 cursor-pointer">
+                                <div class="flex items-center gap-1.5">
+                                    <span id="rival-cpp-badge" class="hidden font-mono text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 whitespace-nowrap">C++17</span>
+                                    <input id="chk-ai-rivals" type="checkbox" checked class="accent-cyan-400 w-3.5 h-3.5 cursor-pointer">
+                                </div>
                             </div>
                             <label for="chk-ai-rivals" class="text-[11px] text-slate-300 flex items-center gap-1.5 cursor-pointer">
-                                <span>Rakipleri Saf LiDAR AI ile Sür</span>
+                                <span>Rakipleri C++17 / Saf LiDAR AI ile Sür</span>
                             </label>
                             <div class="text-[10px] text-slate-400 leading-relaxed">
-                                Aktifken rakip araçlar 16 sektör LiDAR ve kavisli TTC ile otonom yarışır; kapalıyken klasik waypoint takibi yapılır.
+                                Aktifken rakip araçlar toplu <code>/api/f1tenth_rivals_step</code> C++17 SafetyShield ile yarışır; bağlantı yoksa JS Saf LiDAR yedeğine döner.
                             </div>
                         </div>
                     </div>
@@ -714,6 +717,14 @@
             lastDispatchTs: 0,
             lastStepSentTs: 0,
             failCount: 0,
+            rivalReplies: {},
+            rivalReplyTs: 0,
+            rivalsInflight: false,
+            lastRivalsDispatchTs: 0,
+            lastRivalsStepTs: 0,
+            rivalSolveUs: 0,
+            rivalCount: 0,
+            rivalBackend: '',
         };
 
         function recomputeTrackDynamics() {
@@ -1085,6 +1096,19 @@
             const chkAi = document.getElementById('chk-ai-rivals');
             const useAiRivals = chkAi ? chkAi.checked : true;
             const pureSensorRival = isPureSensorMode();
+            const useCppRivals = (
+                useAiRivals
+                && typeof isF1TenthCppBrainEnabled === 'function'
+                && isF1TenthCppBrainEnabled()
+                && typeof performance !== 'undefined'
+            );
+            const nowRivalsMs = useCppRivals ? performance.now() : 0;
+            const hasFreshRivalReplies = (
+                useCppRivals
+                && f1tenthCppState.rivalReplyTs > 0
+                && (nowRivalsMs - f1tenthCppState.rivalReplyTs) < 450
+            );
+            const rivalCppBatch = [];
 
             let egoWrapper = (typeof car !== 'undefined' && car) ? {
                 id: 999,
@@ -1128,6 +1152,38 @@
                         let ctrl = pureSensorRival
                             ? computePureSensorRivalControl(obs, dt, otherObstaclesPlusEgo, rivalLidar)
                             : computeRivalAIControl(obs, rivalLidar, otherObstaclesPlusEgo, dt);
+
+                        if (useCppRivals && rivalLidar && rivalLidar.ranges && rivalLidar.ranges.length >= 16) {
+                            const nR = rivalLidar.ranges.length;
+                            const rArr = new Array(nR);
+                            for (let ri = 0; ri < nR; ri++) {
+                                rArr[ri] = Math.round((Number(rivalLidar.ranges[ri]) || 0) * 1000) / 1000;
+                            }
+                            const rid = String(obs.id);
+                            rivalCppBatch.push({
+                                id: rid,
+                                ranges: rArr,
+                                angle_min: Number(rivalLidar.relAngles[0]),
+                                angle_max: Number(rivalLidar.relAngles[nR - 1]),
+                                speed: Number(obs.aiCar.speed) || 0,
+                                max_speed: Number(obs.aiCar.customMaxSpeed) || 3.2,
+                                tire_grip: Number(TUNING.tireGrip) || 1.0,
+                            });
+                            const rc = hasFreshRivalReplies ? f1tenthCppState.rivalReplies[rid] : null;
+                            if (rc) {
+                                ctrl.targetSteer = Math.max(-obs.aiCar.maxSteer, Math.min(obs.aiCar.maxSteer, Number(rc.steer_rad) || 0));
+                                ctrl.targetSpeed = Math.max(-2.0, Math.min(obs.aiCar.customMaxSpeed, Number(rc.target_speed_mps) || 0));
+                                if (rc.in_recovery) {
+                                    ctrl.emergencyBrake = false;
+                                    ctrl.brakeCmd = 0.0;
+                                    ctrl.throttleCmd = 0.0;
+                                } else {
+                                    ctrl.emergencyBrake = !!rc.emergency_brake;
+                                    ctrl.brakeCmd = Number(rc.brake_norm) || 0.0;
+                                    ctrl.throttleCmd = Number(rc.throttle_norm) || 0.0;
+                                }
+                            }
+                        }
 
                         obs.aiCar.targetSteer = ctrl.targetSteer;
                         obs.aiCar.brakeCmd = ctrl.brakeCmd || 0.0;
@@ -1191,6 +1247,19 @@
                         obs.cls = 15;
                         obs.signSubType = 'light_yellow';
                     }
+                }
+            }
+
+            if (rivalCppBatch.length > 0 && typeof dispatchF1TenthCppRivalsStep === 'function') {
+                dispatchF1TenthCppRivalsStep(rivalCppBatch, dt);
+            }
+            const rivalBadgeEl = document.getElementById('rival-cpp-badge');
+            if (rivalBadgeEl) {
+                if (useCppRivals && hasFreshRivalReplies && f1tenthCppState.rivalCount > 0) {
+                    rivalBadgeEl.classList.remove('hidden');
+                    rivalBadgeEl.innerText = `${f1tenthCppState.rivalBackend || 'C++17'} · ${f1tenthCppState.rivalCount} Rakip · ${Math.round(f1tenthCppState.rivalSolveUs || 0)}µs`;
+                } else {
+                    rivalBadgeEl.classList.add('hidden');
                 }
             }
         }
@@ -6807,6 +6876,11 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             f1tenthCppState.syncedTrackRev = -1;
             f1tenthCppState.lastDispatchTs = 0;
             f1tenthCppState.lastStepSentTs = 0;
+            f1tenthCppState.rivalReplies = {};
+            f1tenthCppState.rivalReplyTs = 0;
+            f1tenthCppState.lastRivalsDispatchTs = 0;
+            f1tenthCppState.lastRivalsStepTs = 0;
+            f1tenthCppState.rivalCount = 0;
             if (typeof fetch !== 'function') return;
             const body = (typeof car !== 'undefined' && car)
                 ? { pose: [Number(car.x) || 0, Number(car.y) || 0, Number(car.heading) || 0] }
@@ -6816,6 +6890,47 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(body),
             }).catch(() => {});
+        }
+
+        async function dispatchF1TenthCppRivalsStep(batchItems, dtSec) {
+            if (typeof fetch !== 'function' || !Array.isArray(batchItems) || batchItems.length === 0) {
+                return;
+            }
+            if (typeof isF1TenthCppBrainEnabled !== 'function' || !isF1TenthCppBrainEnabled()) {
+                return;
+            }
+            const nowMs = performance.now();
+            if (f1tenthCppState.rivalsInflight || (nowMs - f1tenthCppState.lastRivalsDispatchTs) < 20) {
+                return;
+            }
+            const stepDt = f1tenthCppState.lastRivalsStepTs > 0
+                ? Math.max(0.01, Math.min(0.08, (nowMs - f1tenthCppState.lastRivalsStepTs) / 1000.0))
+                : Math.max(0.01, Math.min(0.08, Number(dtSec) || 0.02));
+            for (const item of batchItems) {
+                item.dt = stepDt;
+            }
+            f1tenthCppState.rivalsInflight = true;
+            f1tenthCppState.lastRivalsDispatchTs = nowMs;
+            f1tenthCppState.lastRivalsStepTs = nowMs;
+            try {
+                const resp = await fetch('/api/f1tenth_rivals_step', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ rivals: batchItems }),
+                });
+                if (!resp.ok) return;
+                const data = await resp.json();
+                if (data && data.ok && data.commands) {
+                    f1tenthCppState.rivalReplies = data.commands;
+                    f1tenthCppState.rivalReplyTs = performance.now();
+                    f1tenthCppState.rivalSolveUs = Number(data.solve_us) || 0;
+                    f1tenthCppState.rivalCount = Number(data.count) || 0;
+                    f1tenthCppState.rivalBackend = String(data.backend || 'C++17');
+                }
+            } catch (_err) {
+            } finally {
+                f1tenthCppState.rivalsInflight = false;
+            }
         }
 
         async function dispatchF1TenthCppStep(carObj, lidarData, dtSec, pureSensorFlag) {

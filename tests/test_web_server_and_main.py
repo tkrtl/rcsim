@@ -469,3 +469,79 @@ def test_run_web_f1tenth_cpp_bridge_pure_sensor_and_racing(web_server):
     if cpp_expected:
         assert res_m["backend"] == "C++17"
         assert res_m["controller"] == "sqp_mpcc_cpp"
+
+
+def test_run_web_f1tenth_rivals_cpp_batch_and_csrf(web_server):
+    import math
+
+    port, _ = web_server
+    cpp_expected = run_web.get_f1tenth_bridge().brain.cpp_backend_active
+
+    def _post(path, body, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            raw = json.dumps(body).encode("utf-8")
+            hdrs = {"Content-Type": "application/json", "Content-Length": str(len(raw))}
+            if headers:
+                hdrs.update(headers)
+            conn.request("POST", path, body=raw, headers=hdrs)
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+        finally:
+            conn.close()
+
+    # 1. Cross-origin blocked
+    st_csrf, _ = _post(
+        "/api/f1tenth_rivals_step",
+        {"rivals": []},
+        headers={"Origin": "https://evil.example.com"},
+    )
+    assert st_csrf == 403
+
+    # 2. Valid 2-rival batch
+    angles = np.linspace(-math.radians(135.0), math.radians(135.0), 270)
+    ranges = [float(min(12.0, 1.1 / max(0.08, abs(math.sin(a))))) for a in angles]
+    st, data = _post(
+        "/api/f1tenth_rivals_step",
+        {
+            "rivals": [
+                {
+                    "id": "301",
+                    "ranges": ranges,
+                    "angle_min": float(angles[0]),
+                    "angle_max": float(angles[-1]),
+                    "speed": 3.2,
+                    "dt": 0.025,
+                    "max_speed": 4.0,
+                    "tire_grip": 1.0,
+                },
+                {
+                    "id": "302",
+                    "ranges": ranges,
+                    "angle_min": float(angles[0]),
+                    "angle_max": float(angles[-1]),
+                    "speed": 2.8,
+                    "dt": 0.025,
+                    "max_speed": 3.6,
+                    "tire_grip": 0.75,
+                },
+            ]
+        },
+    )
+    assert st == 200
+    assert data["ok"] is True
+    assert data["count"] == 2
+    assert data["solve_us"] > 0.0
+    if cpp_expected:
+        assert data["backend"] == "C++17"
+    for rid in ("301", "302"):
+        cmd = data["commands"][rid]
+        assert math.isfinite(cmd["steer_rad"])
+        assert math.isfinite(cmd["target_speed_mps"])
+        assert isinstance(cmd["in_recovery"], bool)
+
+    # 3. Reset clears per-rival shield pool
+    st_r, res_r = _post("/api/f1tenth_reset", {})
+    assert st_r == 200
+    assert res_r["ok"] is True
+    assert len(run_web.get_f1tenth_bridge().rival_shields) == 0

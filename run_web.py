@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from typing import Any
 import webbrowser
 import zipfile
 
@@ -92,11 +93,13 @@ class WebF1TenthBridge:
             "car_width_m": 0.28,
             "car_length_m": 0.46,
         }
+        self._web_shield_base_kw = dict(shield_kw)
         self.brain.safety_shield = LidarSafetyShield(**shield_kw)
         if self.brain.cpp_backend_active:
             from core.cpp_bridge import CppLidarSafetyShield
 
             self.brain.cpp_shield = CppLidarSafetyShield(**shield_kw)
+        self.rival_shields: dict[str, Any] = {}
         self.rival_tracker = LidarRivalTracker(max_fov_deg=135.0, max_range_m=12.0)
         self.h2h_planner = GameTheoreticH2HPlanner()
         self.track_rev: int = -1
@@ -141,6 +144,7 @@ class WebF1TenthBridge:
                 self.brain.reset()
             self.rival_tracker.reset()
             self.h2h_planner.reset()
+            self.rival_shields.clear()
             self.track_rev = -1
             self.raceline_loaded = False
             self.last_h2h_maneuver = "HOLD_LINE"
@@ -309,6 +313,78 @@ class WebF1TenthBridge:
                 "h2h_maneuver": self.last_h2h_maneuver,
                 "rivals_detected": len(rivals_rel_state),
             }
+
+    def _get_or_create_rival_shield(self, rival_id: str, v_max_mps: float):
+        v_cap = max(1.5, min(9.5, float(v_max_mps)))
+        entry = self.rival_shields.get(rival_id)
+        if entry is not None and abs(entry[1] - v_cap) < 0.15:
+            return entry[0]
+        kw = dict(self._web_shield_base_kw)
+        kw["v_max_mps"] = v_cap
+        if self.brain.cpp_backend_active:
+            from core.cpp_bridge import CppLidarSafetyShield
+
+            shield = CppLidarSafetyShield(**kw)
+        else:
+            from core.safety_shield import LidarSafetyShield
+
+            shield = LidarSafetyShield(**kw)
+        self.rival_shields[rival_id] = (shield, v_cap)
+        return shield
+
+    def step_rivals(self, payload: dict) -> dict:
+        rivals_raw = payload.get("rivals")
+        if not isinstance(rivals_raw, list):
+            return {"ok": False, "error": "Invalid rivals list"}
+        commands: dict[str, dict[str, Any]] = {}
+        t0 = time.perf_counter()
+        with self._lock:
+            for item in rivals_raw[:8]:
+                if not isinstance(item, dict):
+                    continue
+                rid = str(item.get("id", "")).strip()
+                ranges_raw = item.get("ranges")
+                if not rid or not isinstance(ranges_raw, list) or len(ranges_raw) < 16:
+                    continue
+                ranges = np.asarray(ranges_raw, dtype=np.float32)
+                if not bool(np.any(np.isfinite(ranges))):
+                    continue
+                angle_min = float(item.get("angle_min", -2.3561945))
+                angle_max = float(item.get("angle_max", 2.3561945))
+                speed = float(item.get("speed", 0.0))
+                dt = max(0.005, min(0.15, float(item.get("dt", 0.025))))
+                v_max = float(item.get("max_speed", 4.0))
+                mu_override = None
+                if "tire_grip" in item and item["tire_grip"] is not None:
+                    tg = float(item["tire_grip"])
+                    if math.isfinite(tg) and tg < 0.98:
+                        mu_override = max(0.35, tg * float(self.brain.params.mu_nom))
+                shield = self._get_or_create_rival_shield(rid, v_max)
+                out = shield.compute_reactive_control(
+                    ranges=ranges,
+                    angle_min=angle_min,
+                    angle_max=angle_max,
+                    current_speed_mps=speed,
+                    dt=dt,
+                    mu_override=mu_override,
+                )
+                commands[rid] = {
+                    "steer_rad": float(out.steering_rad),
+                    "target_speed_mps": float(out.target_speed_mps),
+                    "throttle_norm": float(out.throttle_norm),
+                    "brake_norm": float(out.brake_norm),
+                    "emergency_brake": bool(out.emergency_brake),
+                    "in_recovery": bool(out.in_recovery),
+                    "min_front_dist_m": float(out.min_front_dist_m),
+                }
+        solve_us = (time.perf_counter() - t0) * 1e6
+        return {
+            "ok": True,
+            "backend": "C++17" if self.brain.cpp_backend_active else "Python",
+            "count": len(commands),
+            "solve_us": round(solve_us, 2),
+            "commands": commands,
+        }
 
 
 def get_f1tenth_bridge() -> WebF1TenthBridge:
@@ -999,6 +1075,29 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     self._send_json({"ok": False, "error": "JSON payload must be an object"}, status=400)
                     return
                 res = get_f1tenth_bridge().step(payload)
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+
+            if req_path == "/api/f1tenth_rivals_step":
+                if not self._is_local_csrf_valid():
+                    self._send_json({"ok": False, "error": "Forbidden cross-origin request"}, status=403)
+                    return
+                raw, err_status, err_msg = self._read_request_body()
+                if err_status is not None or raw is None:
+                    self._send_json(
+                        {"ok": False, "error": err_msg or "Invalid request body"},
+                        status=err_status or 400,
+                    )
+                    return
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    self._send_json({"ok": False, "error": "Invalid JSON payload"}, status=400)
+                    return
+                if not isinstance(payload, dict):
+                    self._send_json({"ok": False, "error": "JSON payload must be an object"}, status=400)
+                    return
+                res = get_f1tenth_bridge().step_rivals(payload)
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
 
