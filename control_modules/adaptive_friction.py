@@ -184,15 +184,15 @@ class OnlineFrictionEstimator:
 
         if ratio >= 0.88:
             self._low_grip_steps = 0
-            # Only confirm nominal grip after matched reference has settled toward steady state
+            # Only confirm higher grip when actual measured lateral accel proves it
+            # (prevents slow sub-saturation corners on wet asphalt from resetting mu_hat to dry mu_nom).
             if r_ref_abs >= 0.82 * abs(r_inst) and ay_pred_lpf >= 4.5:
-                self._mu_peak_obs = max(
-                    self._mu_peak_obs,
-                    min(self.mu_nom, max(mu_ay_meas, self.mu_nom * min(1.0, ratio))),
-                )
-            if self.mu_hat < self.mu_nom:
-                self.mu_hat = (1.0 - self.alpha_up) * self.mu_hat + self.alpha_up * self.mu_nom
-                self.updates_count += 1
+                self._mu_peak_obs = max(self._mu_peak_obs, min(self.mu_nom, mu_ay_meas))
+            if self.mu_hat < self.mu_nom and mu_ay_meas >= 0.85 * self.mu_hat:
+                target_mu = min(self.mu_nom, max(self._mu_peak_obs, mu_ay_meas / 0.85))
+                if target_mu > self.mu_hat:
+                    self.mu_hat = (1.0 - self.alpha_up) * self.mu_hat + self.alpha_up * target_mu
+                    self.updates_count += 1
         elif ratio < 0.72:
             # Distinguish true deep tire saturation from corner-exit unwinding or dry-hairpin transients.
             not_unwinding = abs(r_inst) >= 0.85 * r_ref_abs

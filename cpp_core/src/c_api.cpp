@@ -1,6 +1,8 @@
+#include "rcsim/cbf_safety_filter.hpp"
 #include "rcsim/dare_lqr_4state.hpp"
 #include "rcsim/ekf_6state.hpp"
 #include "rcsim/safety_shield.hpp"
+#include "rcsim/sqp_mpcc_7state.hpp"
 #include "rcsim/types.hpp"
 
 #if defined(_WIN32)
@@ -10,7 +12,7 @@
 #endif
 
 RCSIM_API const char* rcsim_version() {
-    return "1.0.0-cpp17";
+    return "1.1.0-cpp17";
 }
 
 // --- SixStateVehicleEKF C-ABI ---
@@ -27,6 +29,16 @@ RCSIM_API void rcsim_ekf_reset(void* handle, double x, double y, double psi,
                                double vx, double vy, double yaw_rate) {
     if (handle == nullptr) return;
     static_cast<rcsim::SixStateVehicleEKF*>(handle)->reset(x, y, psi, vx, vy, yaw_rate);
+}
+
+RCSIM_API void rcsim_ekf_set_mu_est(void* handle, double mu_est) {
+    if (handle == nullptr) return;
+    static_cast<rcsim::SixStateVehicleEKF*>(handle)->set_mu_est(mu_est);
+}
+
+RCSIM_API double rcsim_ekf_get_mu_est(void* handle) {
+    if (handle == nullptr) return 1.0;
+    return static_cast<rcsim::SixStateVehicleEKF*>(handle)->mu_est();
 }
 
 RCSIM_API rcsim::VehicleStateC rcsim_ekf_predict(
@@ -130,4 +142,59 @@ RCSIM_API rcsim::ShieldOutputC rcsim_shield_compute(
         current_speed_mps, dt, rivals_xy,
         static_cast<std::size_t>(num_rivals > 0 ? num_rivals : 0),
         has_mu_override, mu_override);
+}
+
+// --- DynamicSQPMPCC7State C-ABI ---
+RCSIM_API void* rcsim_sqp_mpcc_create(const rcsim::SQPMPCCConfigC* cfg) {
+    if (cfg == nullptr) return nullptr;
+    return new rcsim::DynamicSQPMPCC7State(*cfg);
+}
+
+RCSIM_API void rcsim_sqp_mpcc_destroy(void* handle) {
+    delete static_cast<rcsim::DynamicSQPMPCC7State*>(handle);
+}
+
+RCSIM_API void rcsim_sqp_mpcc_reset(void* handle) {
+    if (handle == nullptr) return;
+    static_cast<rcsim::DynamicSQPMPCC7State*>(handle)->reset();
+}
+
+RCSIM_API rcsim::SQPMPCCResultC rcsim_sqp_mpcc_solve(
+    void* handle,
+    double s0, double ey0, double epsi0, double vx0, double vy0, double r0, double delta0,
+    double s_min, double s_max, double mu_est, double dt_step,
+    const double* ref_kappa, const double* ref_v,
+    const double* ref_wl, const double* ref_wr,
+    const double* rival_s_pred, const double* rival_d_pred, int32_t n_rivals) {
+    if (handle == nullptr) {
+        rcsim::SQPMPCCResultC fb{};
+        fb.fallback = 1;
+        return fb;
+    }
+    return static_cast<rcsim::DynamicSQPMPCC7State*>(handle)->solve(
+        s0, ey0, epsi0, vx0, vy0, r0, delta0, s_min, s_max, mu_est, dt_step,
+        ref_kappa, ref_v, ref_wl, ref_wr, rival_s_pred, rival_d_pred, n_rivals);
+}
+
+// --- CBFSafetyFilter C-ABI ---
+RCSIM_API void* rcsim_cbf_create(const rcsim::CBFConfigC* cfg) {
+    if (cfg == nullptr) return nullptr;
+    return new rcsim::CBFSafetyFilter(*cfg);
+}
+
+RCSIM_API void rcsim_cbf_destroy(void* handle) {
+    delete static_cast<rcsim::CBFSafetyFilter*>(handle);
+}
+
+RCSIM_API rcsim::CBFResultC rcsim_cbf_filter(
+    void* handle,
+    double steer_nom, double accel_nom, double speed_mps,
+    double s_min, double s_max, double dt, double mu_est,
+    double d_left_wall, double d_right_wall, double d_front_obs,
+    double rival_dx, double rival_dy, double rival_vx_rel, int32_t has_rival) {
+    if (handle == nullptr) return rcsim::CBFResultC{};
+    return static_cast<rcsim::CBFSafetyFilter*>(handle)->filter(
+        steer_nom, accel_nom, speed_mps, s_min, s_max, dt, mu_est,
+        d_left_wall, d_right_wall, d_front_obs,
+        rival_dx, rival_dy, rival_vx_rel, has_rival);
 }

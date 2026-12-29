@@ -106,6 +106,7 @@ class OpenTrackBlindBrain:
         max_lidar_range_m: Optional[float] = None,
         cfg: Optional[Dict[str, Any]] = None,
         control_delay_sec: Optional[float] = None,
+        use_cpp: Any = "auto",
     ) -> None:
         self.cfg: Dict[str, Any] = load_config() if cfg is None else cfg
         veh_cfg = self.cfg.get("vehicle", {}) or {}
@@ -172,7 +173,19 @@ class OpenTrackBlindBrain:
             tire_grip_mu=self.tire_grip_mu,
         )
         self.bev_tracker = BevWhiteLineTracker(cfg=self.cfg)
-        self.open_road_lqr = FourStateDARELQRController(wheelbase_m=self.wheelbase_m)
+        self.cpp_backend_active: bool = False
+        want_cpp = use_cpp is True
+        if use_cpp == "auto":
+            from core.cpp_bridge import is_cpp_core_available
+
+            want_cpp = is_cpp_core_available()
+        if want_cpp:
+            from core.cpp_bridge import CppFourStateDARELQR
+
+            self.open_road_lqr: Any = CppFourStateDARELQR(wheelbase_m=self.wheelbase_m)
+            self.cpp_backend_active = True
+        else:
+            self.open_road_lqr = FourStateDARELQRController(wheelbase_m=self.wheelbase_m)
         self._obs_delay_comp = ObservationDelayCompensator()
         self.slip_estimator = _LightweightSlipEstimator(wheelbase_m=self.wheelbase_m)
         self.detector = _NullDetector()

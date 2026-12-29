@@ -140,6 +140,15 @@ void SixStateVehicleEKF::reset(double x, double y, double psi,
     time_sec_ = 0.0;
     zsmu_count_ = 0;
     initialized_ = (std::abs(vx) > 1e-6) || (std::abs(yaw_rate) > 1e-6);
+    mu_est_ = params_.mu_nom;
+}
+
+void SixStateVehicleEKF::set_mu_est(double mu_est) {
+    if (!std::isfinite(mu_est)) {
+        return;
+    }
+    const double clamped = clamp_d(mu_est, 0.35, 1.40);
+    mu_est_ = 0.75 * mu_est_ + 0.25 * clamped;
 }
 
 VehicleStateC SixStateVehicleEKF::state() const {
@@ -175,8 +184,8 @@ std::array<double, 6> SixStateVehicleEKF::step_model(
         const double vx_s = std::copysign(std::max(0.5, std::abs(vx)), vx);
         const double f_zf = params_.mass_kg * params_.gravity * (params_.lr_m / L);
         const double f_zr = params_.mass_kg * params_.gravity * (params_.lf_m / L);
-        const double cf = params_.mu_nom * params_.C_Sf * f_zf;
-        const double cr = params_.mu_nom * params_.C_Sr * f_zr;
+        const double cf = mu_est_ * params_.C_Sf * f_zf;
+        const double cr = mu_est_ * params_.C_Sr * f_zr;
         const double m = std::max(0.5, params_.mass_kg);
         const double Iz = std::max(0.01, params_.Iz_kgm2);
 
@@ -392,7 +401,8 @@ int32_t SixStateVehicleEKF::update_sensors(
         double fused = 0.0;
         int n_acc = 0;
         int z_rec = 0;
-        const double inv_var = std::max(0.35, P_[5][5] + r_yaw + 0.08 * std::abs(x_[3]));
+        const double mu_drop = std::max(0.0, params_.mu_nom - mu_est_);
+        const double inv_var = std::max(0.35, P_[5][5] + r_yaw + 0.08 * std::abs(x_[3]) + 0.25 * mu_drop);
         const bool ok = yaw_fd_.filter(
             yaw_vals, n_yaw, x_[5], 1, inv_var, x_[3],
             &fused, &n_acc, &z_rec);

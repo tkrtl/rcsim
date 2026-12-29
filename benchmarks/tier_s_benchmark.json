@@ -1,0 +1,188 @@
+{
+  "version": "8.1.0",
+  "controller": "sqp_mpcc_cpp",
+  "all_races_ok": true,
+  "microbenchmarks": {
+    "iterations": 1000,
+    "ekf_predict": {
+      "python_us": 113.43,
+      "cpp17_us": 1.63,
+      "speedup_x": 69.71
+    },
+    "dare_lqr_4state": {
+      "python_us": 86.42,
+      "cpp17_us": 4.42,
+      "speedup_x": 19.54
+    },
+    "safety_shield_270rays": {
+      "python_us": 530.58,
+      "cpp17_us": 12.14,
+      "speedup_x": 43.7
+    },
+    "sqp_mpcc_7state": {
+      "python_osqp_p50_us": 1588.2,
+      "python_osqp_p95_us": 1927.84,
+      "cpp17_p50_us": 124.45,
+      "cpp17_p95_us": 240.1,
+      "cpp17_p50_ms": 0.1245,
+      "speedup_x": 12.76
+    },
+    "cbf_safety_filter": {
+      "python_us": 25.53,
+      "cpp17_us": 2.6,
+      "speedup_x": 9.81
+    }
+  },
+  "f1tenth_races": [
+    {
+      "scenario": "Spielberg_dry_2lap_ILC",
+      "map": "Spielberg",
+      "rivals": 0,
+      "track_mu_override": null,
+      "ok": true,
+      "laps_completed": 2,
+      "target_laps": 2,
+      "collisions": 0,
+      "lap_times_sec": [
+        65.81,
+        40.55
+      ],
+      "best_lap_sec": 40.55,
+      "avg_speed_mps": 6.345,
+      "max_speed_mps": 10.7,
+      "cpp_backend_active": true,
+      "min_time_raceline": {
+        "t_init_sec": 34.386,
+        "t_opt_sec": 34.386,
+        "delta_sec": 0.0
+      },
+      "ilc_laps_learned": 1,
+      "adaptive_mu_hat": 0.9908
+    },
+    {
+      "scenario": "Monza_dry_2lap",
+      "map": "Monza",
+      "rivals": 0,
+      "track_mu_override": null,
+      "ok": true,
+      "laps_completed": 2,
+      "target_laps": 2,
+      "collisions": 0,
+      "lap_times_sec": [
+        85.53,
+        48.31
+      ],
+      "best_lap_sec": 48.31,
+      "avg_speed_mps": 6.591,
+      "max_speed_mps": 11.434,
+      "cpp_backend_active": true,
+      "min_time_raceline": {
+        "t_init_sec": 42.9763,
+        "t_opt_sec": 42.9727,
+        "delta_sec": -0.0036
+      },
+      "ilc_laps_learned": 1,
+      "adaptive_mu_hat": 0.9419
+    },
+    {
+      "scenario": "Austin_dry_2lap",
+      "map": "Austin",
+      "rivals": 0,
+      "track_mu_override": null,
+      "ok": true,
+      "laps_completed": 2,
+      "target_laps": 2,
+      "collisions": 0,
+      "lap_times_sec": [
+        94.23,
+        56.71
+      ],
+      "best_lap_sec": 56.71,
+      "avg_speed_mps": 5.433,
+      "max_speed_mps": 11.5,
+      "cpp_backend_active": true,
+      "min_time_raceline": {
+        "t_init_sec": 47.4376,
+        "t_opt_sec": 47.4376,
+        "delta_sec": 0.0
+      },
+      "ilc_laps_learned": 1,
+      "adaptive_mu_hat": 0.8777
+    },
+    {
+      "scenario": "Budapest_dry_2lap",
+      "map": "Budapest",
+      "rivals": 0,
+      "track_mu_override": null,
+      "ok": true,
+      "laps_completed": 2,
+      "target_laps": 2,
+      "collisions": 0,
+      "lap_times_sec": [
+        77.97,
+        50.73
+      ],
+      "best_lap_sec": 50.73,
+      "avg_speed_mps": 6.078,
+      "max_speed_mps": 10.667,
+      "cpp_backend_active": true,
+      "min_time_raceline": {
+        "t_init_sec": 42.606,
+        "t_opt_sec": 42.3623,
+        "delta_sec": -0.2437
+      },
+      "ilc_laps_learned": 1,
+      "adaptive_mu_hat": 0.7106
+    },
+    {
+      "scenario": "Spielberg_wet_mu065",
+      "map": "Spielberg",
+      "rivals": 0,
+      "track_mu_override": 0.65,
+      "ok": true,
+      "laps_completed": 2,
+      "target_laps": 2,
+      "collisions": 0,
+      "lap_times_sec": [
+        66.04,
+        50.13
+      ],
+      "best_lap_sec": 50.13,
+      "avg_speed_mps": 5.83,
+      "max_speed_mps": 9.059,
+      "cpp_backend_active": true,
+      "min_time_raceline": {
+        "t_init_sec": 34.3935,
+        "t_opt_sec": 34.3935,
+        "delta_sec": 0.0
+      },
+      "ilc_laps_learned": 1,
+      "adaptive_mu_hat": 0.6509
+    },
+    {
+      "scenario": "Spielberg_H2H_2rivals",
+      "map": "Spielberg",
+      "rivals": 2,
+      "track_mu_override": null,
+      "ok": true,
+      "laps_completed": 2,
+      "target_laps": 2,
+      "collisions": 0,
+      "lap_times_sec": [
+        67.21,
+        46.72
+      ],
+      "best_lap_sec": 46.72,
+      "avg_speed_mps": 5.931,
+      "max_speed_mps": 10.355,
+      "cpp_backend_active": true,
+      "min_time_raceline": {
+        "t_init_sec": 34.3814,
+        "t_opt_sec": 34.3814,
+        "delta_sec": 0.0
+      },
+      "ilc_laps_learned": 1,
+      "adaptive_mu_hat": 0.9985
+    }
+  ]
+}

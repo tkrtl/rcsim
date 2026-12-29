@@ -74,6 +74,9 @@ jobs:
             control_modules/lqr_mpc.py \
             control_modules/map_controller.py \
             control_modules/sqp_mpcc_controller.py \
+            control_modules/min_time_raceline.py \
+            control_modules/frenet_rival_predictor.py \
+            control_modules/cbf_safety_filter.py \
             hardware/esp32_serial.py \
             perception_modules/bev_lane_tracker.py \
             scripts/championship_benchmark.py \
@@ -82,6 +85,7 @@ jobs:
             scripts/reference_certification.py \
             scripts/robustness_matrix.py \
             scripts/sqp_mpcc_benchmark.py \
+            scripts/tier_s_benchmark.py \
             scripts/sysid_calibrate.py \
             scripts/unseen_track_benchmark.py
 

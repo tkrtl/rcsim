@@ -5,6 +5,49 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.1.0] - 2026-12-29
+
+### Added
+- **C++17 7-State Dynamic Pacejka SQP-RTI MPCC (`cpp_core/src/sqp_mpcc_7state.cpp`, `core/cpp_bridge.py`)**:
+  - Zero-steady-state-allocation 7-state `[s, e_y, e_psi, vx, vy, r, delta]` + 2-input `[d_delta, a_x]` nonlinear Pacejka controller smoothly blended across `2.0–3.5 m/s` with coupled friction-ellipse accel clamping, understeer-compensated feedforward, exact 1-pass backward braking envelope, traction-controlled ramp, `10.5 m` closed-loop arc-length preview, soft corridor barriers, slip-angle hinge barriers, and H2H rival elliptical barriers.
+  - Standalone latency (1,000 iters, [`benchmarks/tier_s_benchmark.json`](benchmarks/tier_s_benchmark.json)): **`p50 = 124.45 µs` (`0.1245 ms`)**, `p95 = 240.10 µs` (**`12.76×` faster** than Python OSQP `p50 = 1588.20 µs`, `p95 = 1927.84 µs`).
+- **2D QP Control Barrier Function (CBF) Safety Filter (`cpp_core/src/cbf_safety_filter.cpp`, `control_modules/cbf_safety_filter.py`)**:
+  - Weighted 2D QP solved via Dykstra's alternating projections (zero heap alloc) enforcing wall, longitudinal braking, and H2H rival CBF half-spaces with `< 1e-4` Python↔C++17 parity and **`9.81×` speedup** (`25.53 -> 2.60 µs`).
+- **Minimum-Time Late-Apex Raceline Optimizer & Online Sector ILC (`control_modules/min_time_raceline.py`)**:
+  - `MinimumTimeRacelineOptimizer` directly minimizes closed-loop GGV lap time `T = sum(ds/v)` over a periodic Gaussian bump basis with centerline-referenced `initial_offsets` and residual wall widths (Budapest theoretical delta **`-0.2437 s`**).
+  - `SectorILCSpeedAdapter` adapts 12 per-sector speed multipliers safely inside `[0.75, 1.12]` from lap-end tracking error, friction utilization, and wall clearance.
+- **Curved-Track Frenet IMM Rival Predictor (`control_modules/frenet_rival_predictor.py`)**:
+  - 2-model Interacting Multiple Model (Constant-Velocity vs Corner-Braking / Apex-Hugging) predictor generating multi-step Frenet rival trajectories for H2H racing.
+- **Live `μ̂` EKF Adaptation & `use_cpp="auto"` Wiring**:
+  - Added `set_mu_est()` / `mu_est` to both Python (`core/state_estimator.py`) and C++17 (`cpp_core/src/ekf_6state.cpp`) 6-state EKF, widening yaw innovation variance under reduced grip (`< 1e-4` parity).
+  - Wired `use_cpp="auto"` into `F1TenthBrain` and `OpenTrackBlindBrain`, plus `sqp_mpcc_cpp`, `--min-time-raceline`, `--ilc`, and `--cbf` in `f1tenth_gym_runner.py`.
+- **Upgraded 2-Phase Native C++17 ROS 2 Node (`cpp_core/ros2_f1tenth_cpp/`)**:
+  - Compiles `ekf_6state`, `safety_shield`, `sqp_mpcc_7state`, and `cbf_safety_filter`; loads optional `raceline_csv` ROS parameter and switches between `EXPLORATION` (SafetyShield + CBF) and `RACING` (7-state Pacejka SQP-MPCC + CBF).
+- **Tier S Benchmark & Regression Suite**:
+  - Added `scripts/tier_s_benchmark.py` (`benchmarks/tier_s_benchmark.json`) and `tests/test_tier_s_stack.py`, wired into `orchestrator.py` `CORE_MODULES` and `.github/workflows/ci.yml` `py_compile`.
+  - Added academic citations for Ames et al. 2019 (CBF), Blom & Bar-Shalom 1988 (IMM), and Christ et al. 2021 (TUM minimum-time trajectory) in `NOTICE`, `README.md`, and `README.tr.md`.
+
+### Fixed
+- **Sub-Saturation Wet-Track Friction Reset (`control_modules/adaptive_friction.py`)**: Fixed `OnlineFrictionEstimator` falsely resetting `mu_hat` back to dry `mu_nom = 1.0489` during slow linear-regime (`0.45 g < 0.65 g`) corners on wet asphalt; upward recovery now requires measured `mu_ay_meas >= 0.85 * mu_hat`. On `Spielberg_wet_mu065` (`μ = 0.6500`), pure-sensor `adaptive_mu_hat` converged to **`0.6509`** (`0.14%` error) and Lap 2 finished in **`50.13 s` (`0` col)** (vs `61.49 s` prior baseline).
+- **Spurious CBF Straightaway Throttling**: Clamped `accel_nom` to vehicle limits and gated speed capping strictly on `num_constraints > 0 and accel_mps2 < accel_nom - 0.05` in `f1tenth_gym_runner.py` and `arenas/f1tenth/f1tenth_brain.py`.
+- **Min-Time Raceline Reference Frame**: Passed `centerline` + `initial_offsets` (with residual half-widths) instead of double-shifting `opt_raceline` past wall limits.
+- **Wave 0 GitHub Actions CI Fixes (`0932de9`)**: Fixed TCP coalescing in `tests/test_unity_track_export.py`, added `_NoOpDetector` + `use_onnx=False` in `sim_to_real_harness.py` / `tests/test_phase3_city_s2r_web.py` (eliminating `gw0` worker crash), and added CI-scoped latency margin in `tests/test_phase1_mpcc_h2h.py`.
+
+### Benchmarks (`benchmarks/tier_s_benchmark.json`)
+- **C++17 vs Python 1,000-iter microbenchmarks (`rcsim_core.dll` 551.0 KiB, `-O3 -std=c++17 -Wall -Wextra -Werror`):**
+  - `ekf_predict`: `113.43 -> 1.63 µs` (**`69.71×`**)
+  - `dare_lqr_4state`: `86.42 -> 4.42 µs` (**`19.54×`**)
+  - `safety_shield_270rays`: `530.58 -> 12.14 µs` (**`43.70×`**)
+  - `sqp_mpcc_7state` (vs Python OSQP): `1588.20 -> 124.45 µs` (`p95 = 240.10 µs`, **`12.76×`**)
+  - `cbf_safety_filter`: `25.53 -> 2.60 µs` (**`9.81×`**)
+- **Live Official F1TENTH Gym Championship Races (`6/6` `ok=True`, `0` collisions, `sqp_mpcc_cpp` + `min_time_raceline` + `ILC` + `CBF` + `IMM`):**
+  - `Spielberg_dry_2lap_ILC`: `40.55 s` (`avg 6.345 m/s`, `max 10.700 m/s`, `μ̂ = 0.9908`)
+  - `Monza_dry_2lap`: `48.31 s` (`avg 6.591 m/s`, `max 11.434 m/s`, `μ̂ = 0.9419`, `mt_delta = -0.0036 s`)
+  - `Austin_dry_2lap`: `56.71 s` (`avg 5.433 m/s`, `max 11.500 m/s`, `μ̂ = 0.8777`)
+  - `Budapest_dry_2lap`: `50.73 s` (`avg 6.078 m/s`, `max 10.667 m/s`, `μ̂ = 0.7106`, `mt_delta = -0.2437 s`)
+  - `Spielberg_wet_mu065`: `50.13 s` (`avg 5.830 m/s`, `max 9.059 m/s`, `μ̂ = 0.6509`)
+  - `Spielberg_H2H_2rivals`: `46.72 s` (`avg 5.931 m/s`, `max 10.355 m/s`, `μ̂ = 0.9985`)
+
 ## [8.0.0] - 2026-12-29
 
 ### Added

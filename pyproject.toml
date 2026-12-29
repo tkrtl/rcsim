@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rc-autonomous-sim"
-version = "8.0.0"
+version = "8.1.0"
 description = "1:10 Autonomous RC Simulator, Sensor Fusion, BEV Lane Tracker, and Competition Evaluation Suite"
 readme = "README.md"
 license = { text = "GPL-3.0-only" }

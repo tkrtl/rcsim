@@ -22,11 +22,20 @@ import numpy as np
 
 from arenas.f1tenth.vision_slot import F1TenthVisionRivalSlot, NullVisionRivalSlot
 from control_modules.adaptive_friction import OnlineFrictionEstimator
+from control_modules.cbf_safety_filter import CBFSafetyFilter
 from control_modules.frenet_overtake import FrenetOvertakePlanner
+from control_modules.frenet_rival_predictor import FrenetRivalPredictor
 from control_modules.lqr_mpc import RacelineLQRController
 from control_modules.map_controller import DynamicTireLookupTable, ForzaETHMAPController
 from control_modules.mpcc_controller import RacelineMPCCController
 from control_modules.sqp_mpcc_controller import SQPMPCCController
+from core.cpp_bridge import (
+    CppCBFSafetyFilter,
+    CppDynamicSQPMPCC,
+    CppLidarSafetyShield,
+    CppSixStateEKF,
+    is_cpp_core_available,
+)
 from core.safety_shield import LidarSafetyShield
 from core.state_estimator import SixStateVehicleEKF
 from core.types import ControlOutput
@@ -47,6 +56,8 @@ class F1TenthBrain:
         cfg: Optional[Dict[str, Any]] = None,
         vision_slot: Optional[F1TenthVisionRivalSlot] = None,
         async_inference: bool = False,  # accepted for API drop-in compatibility
+        use_cpp: Any = "auto",
+        use_cbf: bool = True,
     ) -> None:
         del async_inference
         overrides: Dict[str, Any] = {}
@@ -70,22 +81,40 @@ class F1TenthBrain:
         reactive_v_max = float(self.params.v_max_mps if v_max_mps is None else v_max_mps)
         self.max_lidar_range_m = float(max_lidar_range_m)
 
-        self.ekf = SixStateVehicleEKF(self.params)
-        self.safety_shield = LidarSafetyShield(
-            params=self.params,
-            v_min_mps=float(ctrl_cfg.get("v_min_mps", 1.2)),
-            v_max_mps=reactive_v_max,
-            max_steer_rad=self.max_steer_rad,
-            max_lidar_range_m=self.max_lidar_range_m,
-            safety_margin_m=float(ctrl_cfg.get("safety_margin_m", 0.08)),
-            disparity_thresh_m=float(ctrl_cfg.get("disparity_thresh_m", 0.30)),
-            ttc_brake_sec=float(ctrl_cfg.get("ttc_brake_sec", 0.28)),
-            k_steer=float(ctrl_cfg.get("k_steer", 2.4)),
-            d_lookahead_m=float(ctrl_cfg.get("lookahead_m", 4.5)),
-            car_width_m=float(veh_cfg["width_m"]) if "width_m" in veh_cfg else None,
-            car_length_m=float(veh_cfg["length_m"]) if "length_m" in veh_cfg else None,
-            tire_grip_mu=float(real_cfg["tire_grip_mu"]) if "tire_grip_mu" in real_cfg else None,
+        self.cpp_backend_active: bool = (use_cpp is True) or (
+            use_cpp == "auto" and is_cpp_core_available()
         )
+        self.use_cbf: bool = bool(use_cbf)
+        self.ekf: Any = CppSixStateEKF(self.params) if self.cpp_backend_active else SixStateVehicleEKF(self.params)
+        shield_kw = {
+            "params": self.params,
+            "v_min_mps": float(ctrl_cfg.get("v_min_mps", 1.2)),
+            "v_max_mps": reactive_v_max,
+            "max_steer_rad": self.max_steer_rad,
+            "max_lidar_range_m": self.max_lidar_range_m,
+            "safety_margin_m": float(ctrl_cfg.get("safety_margin_m", 0.08)),
+            "disparity_thresh_m": float(ctrl_cfg.get("disparity_thresh_m", 0.30)),
+            "ttc_brake_sec": float(ctrl_cfg.get("ttc_brake_sec", 0.28)),
+            "k_steer": float(ctrl_cfg.get("k_steer", 2.4)),
+            "d_lookahead_m": float(ctrl_cfg.get("lookahead_m", 4.5)),
+            "car_width_m": float(veh_cfg["width_m"]) if "width_m" in veh_cfg else None,
+            "car_length_m": float(veh_cfg["length_m"]) if "length_m" in veh_cfg else None,
+            "tire_grip_mu": float(real_cfg["tire_grip_mu"]) if "tire_grip_mu" in real_cfg else None,
+        }
+        self.safety_shield = LidarSafetyShield(**shield_kw)
+        self.cpp_shield: Optional[CppLidarSafetyShield] = (
+            CppLidarSafetyShield(**shield_kw) if self.cpp_backend_active else None
+        )
+        cbf_kw = {
+            "wheelbase_m": self.wheelbase_m,
+            "car_width_m": self.params.car_width_m,
+            "car_length_m": self.params.car_length_m,
+            "safety_margin_m": float(ctrl_cfg.get("safety_margin_m", 0.08)),
+            "a_max": self.params.a_max_mps2,
+            "a_brake": self.params.a_brake_mps2,
+        }
+        self.cbf_filter: Any = CppCBFSafetyFilter(**cbf_kw) if self.cpp_backend_active else CBFSafetyFilter(**cbf_kw)
+        self.rival_predictor = FrenetRivalPredictor(mu_rival=0.92 * self.params.mu_nom, gravity=self.params.gravity)
         self.friction_est = OnlineFrictionEstimator(
             mu_nom=self.params.mu_nom,
             C_Sf=self.params.C_Sf,
@@ -107,6 +136,7 @@ class F1TenthBrain:
         self.right_half_widths: Optional[np.ndarray] = None
         self.mpcc_ctrl: Optional[RacelineMPCCController] = None
         self.sqp_mpcc_ctrl: Optional[SQPMPCCController] = None
+        self.sqp_mpcc_cpp_ctrl: Optional[CppDynamicSQPMPCC] = None
         self.map_ctrl: Optional[ForzaETHMAPController] = None
         self.lqr_ctrl: Optional[RacelineLQRController] = None
         self.frenet_planner: Optional[FrenetOvertakePlanner] = None
@@ -117,7 +147,10 @@ class F1TenthBrain:
     def reset(self, x: float = 0.0, y: float = 0.0, psi: float = 0.0) -> None:
         self.ekf.reset(x=x, y=y, psi=psi)
         self.safety_shield.reset()
+        if self.cpp_shield is not None:
+            self.cpp_shield.reset()
         self.friction_est.reset()
+        self.rival_predictor.reset()
         self.race_phase = "EXPLORATION"
         self.active_controller_name = "ftg"
         self._last_steer_rad = 0.0
@@ -127,6 +160,8 @@ class F1TenthBrain:
             self.mpcc_ctrl.reset()
         if self.sqp_mpcc_ctrl is not None:
             self.sqp_mpcc_ctrl.reset()
+        if self.sqp_mpcc_cpp_ctrl is not None:
+            self.sqp_mpcc_cpp_ctrl.reset()
         if self.map_ctrl is not None:
             self.map_ctrl.reset()
         if self.lqr_ctrl is not None:
@@ -163,10 +198,13 @@ class F1TenthBrain:
         mode = str(controller).strip().lower()
         self.mpcc_ctrl = None
         self.sqp_mpcc_ctrl = None
+        self.sqp_mpcc_cpp_ctrl = None
         self.map_ctrl = None
         self.lqr_ctrl = None
 
-        if mode == "sqp_mpcc":
+        if mode == "sqp_mpcc_cpp":
+            self.sqp_mpcc_cpp_ctrl = CppDynamicSQPMPCC(params=self.params, **kw)
+        elif mode == "sqp_mpcc":
             base_kw = {
                 "lf": self.params.lf_m,
                 "lr": self.params.lr_m,
@@ -305,7 +343,9 @@ class F1TenthBrain:
         )
         rivals = self._collect_rivals_xy(opponent_rel_xy, opponents_rel_xy, frame_bgr=camera_frame_bgr)
         mu_hat = float(self.friction_est.mu_hat)
-        out = self.safety_shield.compute_reactive_control(
+        self.ekf.set_mu_est(mu_hat)
+        active_shield: Any = self.cpp_shield if self.cpp_shield is not None else self.safety_shield
+        out = active_shield.compute_reactive_control(
             ranges=scan_r,
             angle_min=a_min,
             angle_max=a_max,
@@ -389,7 +429,36 @@ class F1TenthBrain:
 
         px, py, pth = float(pose_xytheta[0]), float(pose_xytheta[1]), float(pose_xytheta[2])
         mu_eff = float(self.friction_est.mu_hat if mu_est is None else mu_est)
-        if self.sqp_mpcc_ctrl is not None:
+        self.ekf.set_mu_est(mu_eff)
+        rivals_adj = (
+            self.rival_predictor.predict_ego_relative(rivals_rel_state, float(current_speed_mps), half_width_m=self.half_width_m)
+            if rivals_rel_state
+            else None
+        )
+        if self.sqp_mpcc_cpp_ctrl is not None:
+            ekf_st = self.ekf.state()
+            steer_cmd, speed_cmd, _dbg = self.sqp_mpcc_cpp_ctrl.compute_control(
+                pose_x=px,
+                pose_y=py,
+                pose_theta=pth,
+                speed_mps=float(current_speed_mps),
+                raceline=self.raceline,
+                speeds=self.speeds,
+                wheelbase=self.wheelbase_m,
+                s_min=-self.max_steer_rad,
+                s_max=self.max_steer_rad,
+                dt=dt_safe,
+                yaw_rate_rad_s=yaw_rate_rad_s,
+                mu_est=mu_eff,
+                half_width_m=self.half_width_m,
+                rivals=rivals_adj,
+                left_half_widths=self.left_half_widths,
+                right_half_widths=self.right_half_widths,
+                vy_mps=ekf_st.vy,
+                last_steer_rad=self._last_steer_rad,
+            )
+            label = "F1TENTH C++17 SQP-MPCC"
+        elif self.sqp_mpcc_ctrl is not None:
             hw_arr = None
             if self.left_half_widths is not None and self.right_half_widths is not None:
                 hw_arr = np.minimum(self.left_half_widths, self.right_half_widths)
@@ -476,11 +545,46 @@ class F1TenthBrain:
         steer_cmd = float(np.clip(steer_cmd, -self.max_steer_rad, self.max_steer_rad))
         speed_cmd = float(np.clip(speed_cmd, 0.0, self.v_max_mps))
 
-        # Safety shield: curved-corridor TTC emergency brake check (never slows racing unless imminent hit)
+        # Safety shield: CBF QP filter + curved-corridor TTC emergency brake check
         prep = self.safety_shield.preprocess_scan(scan_r, a_min, a_max)
         if prep is not None:
             proc, angles, _ = prep
             r_min = float(np.min(proc))
+            if self.use_cbf:
+                cor = self.safety_shield.estimate_corridor_clearance(proc, angles)
+                riv_cbf = None
+                if rivals_rel_state:
+                    nearest = min(
+                        (r for r in rivals_rel_state if float(r[0]) > 0.05),
+                        key=lambda r: math.hypot(float(r[0]), float(r[1])),
+                        default=None,
+                    )
+                    if nearest is not None:
+                        riv_cbf = (float(nearest[0]), float(nearest[1]), float(nearest[2]))
+                accel_nom = float(
+                    np.clip(
+                        (speed_cmd - float(current_speed_mps)) / max(0.05, dt_safe),
+                        -self.params.a_brake_mps2,
+                        self.params.a_max_mps2,
+                    )
+                )
+                cbf_out = self.cbf_filter.filter(
+                    steer_nom=steer_cmd,
+                    accel_nom=accel_nom,
+                    speed_mps=float(current_speed_mps),
+                    s_min=-self.max_steer_rad,
+                    s_max=self.max_steer_rad,
+                    dt=dt_safe,
+                    mu_est=mu_eff,
+                    d_left_wall=cor["d_left"],
+                    d_right_wall=cor["d_right"],
+                    d_front_obs=cor["d_front_center"],
+                    rival_state=riv_cbf,
+                )
+                steer_cmd = float(cbf_out["steer_rad"])
+                if cbf_out["num_constraints"] > 0 and float(cbf_out["accel_mps2"]) < accel_nom - 0.05:
+                    v_cbf_cmd = max(0.0, float(current_speed_mps) + float(cbf_out["accel_mps2"]) * 0.08)
+                    speed_cmd = min(speed_cmd, v_cbf_cmd)
             _d_cor, d_min_cor, _d_open = self.safety_shield.estimate_curved_corridor_clearance(
                 proc, angles, steer_cmd, r_min
             )

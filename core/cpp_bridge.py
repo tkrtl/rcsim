@@ -135,6 +135,76 @@ class _ShieldOutputC(ctypes.Structure):
     ]
 
 
+class _SQPMPCCConfigC(ctypes.Structure):
+    _fields_ = [
+        ("lf_m", ctypes.c_double),
+        ("lr_m", ctypes.c_double),
+        ("mass_kg", ctypes.c_double),
+        ("Iz_kgm2", ctypes.c_double),
+        ("C_Sf", ctypes.c_double),
+        ("C_Sr", ctypes.c_double),
+        ("pacejka_c", ctypes.c_double),
+        ("mu_nom", ctypes.c_double),
+        ("gravity", ctypes.c_double),
+        ("sv_max", ctypes.c_double),
+        ("a_max", ctypes.c_double),
+        ("a_brake", ctypes.c_double),
+        ("dt_mpc", ctypes.c_double),
+        ("q_ey", ctypes.c_double),
+        ("q_epsi", ctypes.c_double),
+        ("q_v", ctypes.c_double),
+        ("q_beta", ctypes.c_double),
+        ("r_ddelta", ctypes.c_double),
+        ("r_ax", ctypes.c_double),
+        ("w_bound", ctypes.c_double),
+        ("w_rival", ctypes.c_double),
+        ("margin_m", ctypes.c_double),
+        ("horizon", ctypes.c_int32),
+        ("sqp_iters", ctypes.c_int32),
+    ]
+
+
+class _SQPMPCCResultC(ctypes.Structure):
+    _fields_ = [
+        ("steer_rad", ctypes.c_double),
+        ("target_speed_mps", ctypes.c_double),
+        ("accel_mps2", ctypes.c_double),
+        ("solve_us", ctypes.c_double),
+        ("max_ey_viol", ctypes.c_double),
+        ("min_rival_dist", ctypes.c_double),
+        ("blend_lambda", ctypes.c_double),
+        ("mu_eff", ctypes.c_double),
+        ("sqp_iters", ctypes.c_int32),
+        ("fallback", ctypes.c_int32),
+    ]
+
+
+class _CBFConfigC(ctypes.Structure):
+    _fields_ = [
+        ("wheelbase_m", ctypes.c_double),
+        ("car_width_m", ctypes.c_double),
+        ("car_length_m", ctypes.c_double),
+        ("safety_margin_m", ctypes.c_double),
+        ("alpha_cbf", ctypes.c_double),
+        ("w_steer", ctypes.c_double),
+        ("w_accel", ctypes.c_double),
+        ("a_max", ctypes.c_double),
+        ("a_brake", ctypes.c_double),
+        ("d_stop_buffer_m", ctypes.c_double),
+    ]
+
+
+class _CBFResultC(ctypes.Structure):
+    _fields_ = [
+        ("steer_rad", ctypes.c_double),
+        ("accel_mps2", ctypes.c_double),
+        ("target_speed_mps", ctypes.c_double),
+        ("min_barrier_val", ctypes.c_double),
+        ("intervened", ctypes.c_int32),
+        ("num_constraints", ctypes.c_int32),
+    ]
+
+
 _LIB_CACHE: Optional[ctypes.CDLL] = None
 
 
@@ -165,6 +235,10 @@ def _load_lib() -> ctypes.CDLL:
         ctypes.c_double,
     ]
     lib.rcsim_ekf_reset.restype = None
+    lib.rcsim_ekf_set_mu_est.argtypes = [ctypes.c_void_p, ctypes.c_double]
+    lib.rcsim_ekf_set_mu_est.restype = None
+    lib.rcsim_ekf_get_mu_est.argtypes = [ctypes.c_void_p]
+    lib.rcsim_ekf_get_mu_est.restype = ctypes.c_double
     lib.rcsim_ekf_predict.argtypes = [
         ctypes.c_void_p,
         ctypes.c_double,
@@ -247,6 +321,58 @@ def _load_lib() -> ctypes.CDLL:
     ]
     lib.rcsim_shield_compute.restype = _ShieldOutputC
 
+    lib.rcsim_sqp_mpcc_create.argtypes = [ctypes.POINTER(_SQPMPCCConfigC)]
+    lib.rcsim_sqp_mpcc_create.restype = ctypes.c_void_p
+    lib.rcsim_sqp_mpcc_destroy.argtypes = [ctypes.c_void_p]
+    lib.rcsim_sqp_mpcc_destroy.restype = None
+    lib.rcsim_sqp_mpcc_reset.argtypes = [ctypes.c_void_p]
+    lib.rcsim_sqp_mpcc_reset.restype = None
+    lib.rcsim_sqp_mpcc_solve.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int32,
+    ]
+    lib.rcsim_sqp_mpcc_solve.restype = _SQPMPCCResultC
+
+    lib.rcsim_cbf_create.argtypes = [ctypes.POINTER(_CBFConfigC)]
+    lib.rcsim_cbf_create.restype = ctypes.c_void_p
+    lib.rcsim_cbf_destroy.argtypes = [ctypes.c_void_p]
+    lib.rcsim_cbf_destroy.restype = None
+    lib.rcsim_cbf_filter.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_int32,
+    ]
+    lib.rcsim_cbf_filter.restype = _CBFResultC
+
     _LIB_CACHE = lib
     return lib
 
@@ -325,6 +451,13 @@ class CppSixStateEKF:
     @property
     def zsmu_count(self) -> int:
         return int(self._lib.rcsim_ekf_zsmu_count(self._handle))
+
+    @property
+    def mu_est(self) -> float:
+        return float(self._lib.rcsim_ekf_get_mu_est(self._handle))
+
+    def set_mu_est(self, mu_est: float) -> None:
+        self._lib.rcsim_ekf_set_mu_est(self._handle, float(mu_est))
 
     def predict(self, dt: float, steer_rad: float, accel_mps2: float = 0.0) -> VehicleState:
         return _from_state_c(self._lib.rcsim_ekf_predict(self._handle, dt, steer_rad, accel_mps2))
@@ -581,3 +714,333 @@ class CppLidarSafetyShield:
             in_recovery=bool(out.in_recovery),
             status_text=status,
         )
+
+
+def _wrap_angle(angle: float) -> float:
+    return (angle + math.pi) % (2.0 * math.pi) - math.pi
+
+
+class CppDynamicSQPMPCC:
+    """C++17 7-state Dynamic Pacejka Nonlinear SQP-RTI MPCC wrapper."""
+
+    def __init__(
+        self,
+        params: Optional[VehicleParams] = None,
+        horizon: int = 12,
+        dt_mpc: float = 0.05,
+        sqp_iters: int = 3,
+        q_ey: float = 22.0,
+        q_epsi: float = 14.0,
+        q_v: float = 1.2,
+        q_beta: float = 6.0,
+        r_ddelta: float = 0.35,
+        r_ax: float = 0.06,
+        w_bound: float = 260.0,
+        w_rival: float = 180.0,
+        margin_m: float = 0.32,
+        **kwargs: Any,
+    ) -> None:
+        self._lib = _load_lib()
+        p = params if params is not None else VehicleParams()
+        self.params = p
+        self.horizon = max(4, min(16, int(horizon)))
+        self.dt_mpc = max(0.02, float(dt_mpc))
+        self.fallback_count: int = 0
+        self._cache_key: Optional[Tuple[int, int, float]] = None
+        self._cache_geom: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = None
+
+        cfg_c = _SQPMPCCConfigC(
+            lf_m=float(kwargs.get("lf", p.lf_m)),
+            lr_m=float(kwargs.get("lr", p.lr_m)),
+            mass_kg=float(kwargs.get("mass", p.mass_kg)),
+            Iz_kgm2=float(kwargs.get("Iz", p.Iz_kgm2)),
+            C_Sf=float(kwargs.get("C_Sf", p.C_Sf)),
+            C_Sr=float(kwargs.get("C_Sr", p.C_Sr)),
+            pacejka_c=float(kwargs.get("pacejka_c", p.pacejka_c)),
+            mu_nom=float(kwargs.get("mu_nom", p.mu_nom)),
+            gravity=float(kwargs.get("gravity", p.gravity)),
+            sv_max=float(kwargs.get("sv_max", p.max_steer_rate_rad_s)),
+            a_max=float(kwargs.get("a_max", p.a_max_mps2)),
+            a_brake=float(kwargs.get("a_brake", p.a_brake_mps2)),
+            dt_mpc=self.dt_mpc,
+            q_ey=float(q_ey),
+            q_epsi=float(q_epsi),
+            q_v=float(q_v),
+            q_beta=float(q_beta),
+            r_ddelta=float(r_ddelta),
+            r_ax=float(r_ax),
+            w_bound=float(w_bound),
+            w_rival=float(w_rival),
+            margin_m=float(margin_m),
+            horizon=self.horizon,
+            sqp_iters=max(1, int(sqp_iters)),
+        )
+        self._handle = self._lib.rcsim_sqp_mpcc_create(ctypes.byref(cfg_c))
+
+    def __del__(self) -> None:
+        handle = getattr(self, "_handle", None)
+        lib = getattr(self, "_lib", None)
+        if handle and lib is not None:
+            lib.rcsim_sqp_mpcc_destroy(handle)
+            self._handle = None
+
+    def reset(self) -> None:
+        self._lib.rcsim_sqp_mpcc_reset(self._handle)
+
+    def _get_geom(self, pts: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        key = (id(pts), len(pts), float(pts[0, 0]) + float(pts[-1, 1]))
+        if self._cache_key == key and self._cache_geom is not None:
+            return self._cache_geom
+        nxt = np.roll(pts, -1, axis=0)
+        prv = np.roll(pts, 1, axis=0)
+        seg = nxt - pts
+        ds = np.maximum(1e-4, np.hypot(seg[:, 0], seg[:, 1]))
+        cum_s = np.concatenate(([0.0], np.cumsum(ds[:-1])))
+        tang = nxt - prv
+        hdg = np.arctan2(tang[:, 1], tang[:, 0])
+        v1 = pts - prv
+        v2 = nxt - pts
+        l1 = np.maximum(1e-4, np.hypot(v1[:, 0], v1[:, 1]))
+        l2 = np.maximum(1e-4, np.hypot(v2[:, 0], v2[:, 1]))
+        cross = v1[:, 0] * v2[:, 1] - v1[:, 1] * v2[:, 0]
+        d12 = np.maximum(1e-4, np.hypot(nxt[:, 0] - prv[:, 0], nxt[:, 1] - prv[:, 1]))
+        kappa = np.clip((2.0 * cross) / np.maximum(1e-6, l1 * l2 * d12), -2.5, 2.5)
+        kappa = 0.25 * np.roll(kappa, 1) + 0.50 * kappa + 0.25 * np.roll(kappa, -1)
+        self._cache_key = key
+        self._cache_geom = (cum_s, hdg, kappa, ds)
+        return self._cache_geom
+
+    def compute_control(
+        self,
+        pose_x: float,
+        pose_y: float,
+        pose_theta: float,
+        speed_mps: float,
+        raceline: np.ndarray,
+        speeds: np.ndarray,
+        wheelbase: float = 0.3302,
+        s_min: float = -0.4189,
+        s_max: float = 0.4189,
+        lateral_offset_m: float = 0.0,
+        dt: float = 0.02,
+        yaw_rate_rad_s: Optional[float] = None,
+        mu_est: Optional[float] = None,
+        half_width_m: float = 1.15,
+        rivals: Optional[Sequence[Tuple[float, float, float, float]]] = None,
+        half_widths: Optional[np.ndarray] = None,
+        left_half_widths: Optional[np.ndarray] = None,
+        right_half_widths: Optional[np.ndarray] = None,
+        vy_mps: float = 0.0,
+        last_steer_rad: float = 0.0,
+        rivals_frenet_pred: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    ) -> Tuple[float, float, Dict[str, Any]]:
+        if not (
+            math.isfinite(float(pose_x))
+            and math.isfinite(float(pose_y))
+            and math.isfinite(float(pose_theta))
+            and math.isfinite(float(speed_mps))
+        ):
+            self.fallback_count += 1
+            return 0.0, 0.0, {"solver": "cpp_sqp_mpcc_7state", "fallback": 1.0}
+
+        pts = np.asarray(raceline, dtype=np.float64)[:, :2]
+        spds = np.asarray(speeds, dtype=np.float64)
+        cum_s, hdg, kappa, _ds = self._get_geom(pts)
+        dx = pts[:, 0] - float(pose_x)
+        dy = pts[:, 1] - float(pose_y)
+        best = int(np.argmin(dx * dx + dy * dy))
+
+        lat_off = float(lateral_offset_m)
+        ref_h = float(hdg[best])
+        nx, ny = -math.sin(ref_h), math.cos(ref_h)
+        ey0 = (float(pose_x) - float(pts[best, 0])) * nx + (float(pose_y) - float(pts[best, 1])) * ny
+        ey0_eff = ey0 - lat_off
+        epsi0 = _wrap_angle(float(pose_theta) - ref_h)
+        s0 = float(cum_s[best])
+        vx0 = max(0.3, float(speed_mps))
+        r0 = float(yaw_rate_rad_s) if (yaw_rate_rad_s is not None and math.isfinite(float(yaw_rate_rad_s))) else (
+            vx0 * math.tan(float(last_steer_rad)) / max(0.15, float(wheelbase))
+        )
+        mu_eff = float(self.params.mu_nom if mu_est is None else mu_est)
+
+        h1 = self.horizon + 1
+        total_len = float(cum_s[-1]) + max(0.05, float(_ds[-1]))
+        s_wrap = np.append(cum_s, total_len)
+        s_query = (s0 + np.arange(h1, dtype=np.float64) * max(1.5, vx0) * self.dt_mpc) % total_len
+
+        rk = np.interp(s_query, s_wrap, np.append(kappa, kappa[0]))
+        rv = np.interp(s_query, s_wrap, np.append(spds, spds[0]))
+        if left_half_widths is not None and right_half_widths is not None:
+            wl_in = np.asarray(left_half_widths, dtype=np.float64)
+            wr_in = np.asarray(right_half_widths, dtype=np.float64)
+            rwl = np.interp(s_query, s_wrap, np.append(wl_in, wl_in[0]))
+            rwr = np.interp(s_query, s_wrap, np.append(wr_in, wr_in[0]))
+        elif half_widths is not None:
+            hw_in = np.asarray(half_widths, dtype=np.float64)
+            hw_q = np.interp(s_query, s_wrap, np.append(hw_in, hw_in[0]))
+            rwl = hw_q.copy()
+            rwr = hw_q.copy()
+        else:
+            rwl = np.full(h1, float(half_width_m), dtype=np.float64)
+            rwr = np.full(h1, float(half_width_m), dtype=np.float64)
+
+        if abs(lat_off) > 1e-6:
+            rwl = np.maximum(0.20, rwl - lat_off)
+            rwr = np.maximum(0.20, rwr + lat_off)
+
+        riv_s_ptr = None
+        riv_d_ptr = None
+        n_riv = 0
+        if rivals_frenet_pred is not None:
+            sp_arr = np.ascontiguousarray(rivals_frenet_pred[0], dtype=np.float64)
+            dp_arr = np.ascontiguousarray(rivals_frenet_pred[1], dtype=np.float64)
+            if sp_arr.ndim == 2 and sp_arr.shape[1] >= h1:
+                n_riv = int(sp_arr.shape[0])
+                riv_s_ptr = sp_arr[:, :h1].copy().ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+                dp_shifted = dp_arr[:, :h1].copy() - lat_off
+                riv_d_ptr = dp_shifted.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        elif rivals:
+            n_riv = len(rivals)
+            sp_arr = np.empty((n_riv, h1), dtype=np.float64)
+            dp_arr = np.empty((n_riv, h1), dtype=np.float64)
+            for ri, (rx, ry, rvx, rvy) in enumerate(rivals):
+                # Ego-relative -> Frenet approximation
+                rs0 = s0 + float(rx) * math.cos(epsi0) - float(ry) * math.sin(epsi0)
+                rd0 = ey0_eff + float(rx) * math.sin(epsi0) + float(ry) * math.cos(epsi0)
+                vs_r = vx0 + float(rvx)
+                vd_r = float(rvy)
+                for k in range(h1):
+                    t_k = k * self.dt_mpc
+                    sp_arr[ri, k] = rs0 + vs_r * t_k
+                    dp_arr[ri, k] = rd0 + vd_r * t_k * 0.85
+            riv_s_ptr = sp_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            riv_d_ptr = dp_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+
+        out = self._lib.rcsim_sqp_mpcc_solve(
+            self._handle,
+            s0,
+            ey0_eff,
+            epsi0,
+            vx0,
+            float(vy_mps),
+            r0,
+            float(last_steer_rad),
+            float(s_min),
+            float(s_max),
+            mu_eff,
+            float(dt),
+            rk.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            rv.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            rwl.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            rwr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            riv_s_ptr,
+            riv_d_ptr,
+            n_riv,
+        )
+        if out.fallback:
+            self.fallback_count += 1
+        v_cmd = float(out.target_speed_mps)
+        if not out.fallback:
+            grip_scale_in = math.sqrt(max(0.30, min(1.0, mu_eff / max(0.25, float(self.params.mu_nom)))))
+            a_brake_eff = min(float(self.params.a_brake_mps2), 0.78 * max(0.25, mu_eff) * float(self.params.gravity))
+            spd_wrap = np.append(spds, spds[0])
+            for extra_d in (1.5, 3.0, 4.5, 6.5, 8.5, 10.5):
+                v_ahead = float(np.interp((s0 + extra_d) % total_len, s_wrap, spd_wrap)) * grip_scale_in
+                v_lim = math.sqrt(max(0.0, v_ahead * v_ahead + 2.0 * a_brake_eff * extra_d))
+                if v_lim < v_cmd:
+                    v_cmd = v_lim
+        return (
+            float(out.steer_rad),
+            v_cmd,
+            {
+                "solver": "cpp_sqp_mpcc_7state",
+                "solve_us": round(float(out.solve_us), 2),
+                "sqp_iters": int(out.sqp_iters),
+                "max_ey_viol": round(float(out.max_ey_viol), 4),
+                "min_rival_dist": round(float(out.min_rival_dist), 3),
+                "blend_lambda": round(float(out.blend_lambda), 3),
+                "mu_eff": round(float(out.mu_eff), 4),
+                "fallback": float(out.fallback),
+            },
+        )
+
+
+class CppCBFSafetyFilter:
+    """C++17-backed 2D QP Control Barrier Function safety filter."""
+
+    def __init__(
+        self,
+        wheelbase_m: float = 0.3302,
+        car_width_m: float = 0.31,
+        car_length_m: float = 0.58,
+        safety_margin_m: float = 0.08,
+        alpha_cbf: float = 2.6,
+        w_steer: float = 12.0,
+        w_accel: float = 1.0,
+        a_max: float = 9.0,
+        a_brake: float = 9.5,
+        d_stop_buffer_m: float = 0.25,
+    ) -> None:
+        self._lib = _load_lib()
+        cfg_c = _CBFConfigC(
+            wheelbase_m=float(wheelbase_m),
+            car_width_m=float(car_width_m),
+            car_length_m=float(car_length_m),
+            safety_margin_m=float(safety_margin_m),
+            alpha_cbf=float(alpha_cbf),
+            w_steer=float(w_steer),
+            w_accel=float(w_accel),
+            a_max=float(a_max),
+            a_brake=float(a_brake),
+            d_stop_buffer_m=float(d_stop_buffer_m),
+        )
+        self._handle = self._lib.rcsim_cbf_create(ctypes.byref(cfg_c))
+
+    def __del__(self) -> None:
+        handle = getattr(self, "_handle", None)
+        lib = getattr(self, "_lib", None)
+        if handle and lib is not None:
+            lib.rcsim_cbf_destroy(handle)
+            self._handle = None
+
+    def filter(
+        self,
+        steer_nom: float,
+        accel_nom: float,
+        speed_mps: float,
+        s_min: float = -0.4189,
+        s_max: float = 0.4189,
+        dt: float = 0.02,
+        mu_est: float = 0.85,
+        d_left_wall: float = 4.0,
+        d_right_wall: float = 4.0,
+        d_front_obs: float = 10.0,
+        rival_state: Optional[Tuple[float, float, float]] = None,
+    ) -> Dict[str, Any]:
+        has_riv = 1 if rival_state is not None else 0
+        rdx, rdy, rvx = (float(rival_state[0]), float(rival_state[1]), float(rival_state[2])) if rival_state is not None else (0.0, 0.0, 0.0)
+        out = self._lib.rcsim_cbf_filter(
+            self._handle,
+            float(steer_nom),
+            float(accel_nom),
+            float(speed_mps),
+            float(s_min),
+            float(s_max),
+            float(dt),
+            float(mu_est),
+            float(d_left_wall),
+            float(d_right_wall),
+            float(d_front_obs),
+            rdx,
+            rdy,
+            rvx,
+            has_riv,
+        )
+        return {
+            "steer_rad": float(out.steer_rad),
+            "accel_mps2": float(out.accel_mps2),
+            "target_speed_mps": float(out.target_speed_mps),
+            "min_barrier_val": float(out.min_barrier_val),
+            "intervened": bool(out.intervened),
+            "num_constraints": int(out.num_constraints),
+        }

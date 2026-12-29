@@ -21,14 +21,19 @@ import numpy as np
 
 from config import configure_windows_console_utf8, has_gui_display, load_config
 from control_modules import (
+    CBFSafetyFilter,
     DynamicTireLookupTable,
     ForzaETHMAPController,
     FrenetOvertakePlanner,
+    FrenetRivalPredictor,
+    MinimumTimeRacelineOptimizer,
     OnlineFrictionEstimator,
     RacelineLQRController,
     RacelineMPCCController,
     SQPMPCCController,
+    SectorILCSpeedAdapter,
 )
+from core.cpp_bridge import CppCBFSafetyFilter, CppDynamicSQPMPCC, is_cpp_core_available
 from arenas.f1tenth import F1TenthBrain
 from perception_tracker import LidarRivalTracker
 from slam_graph import PoseGraphSLAM, align_trajectory_se2_ate
@@ -568,12 +573,15 @@ def run_f1tenth_race(
     odom_v_noise_std: float = 0.0,
     odom_yaw_noise_std: float = 0.0,
     odom_yaw_bias_rps: float = 0.0,
+    min_time_raceline: bool = False,
+    use_ilc: bool = False,
+    use_cbf: bool = False,
 ) -> Dict[str, Any]:
     """Resmi F1TENTH Gym ortamında yarış koşturur ve özet metrik sözlüğü döndürür."""
     ctrl_mode = str(controller).strip().lower()
-    if ctrl_mode not in ("lqr", "map", "mpcc", "sqp_mpcc", "pure_pursuit"):
+    if ctrl_mode not in ("lqr", "map", "mpcc", "sqp_mpcc", "sqp_mpcc_cpp", "pure_pursuit"):
         raise ValueError(
-            f"Unsupported controller '{controller}'; expected 'lqr', 'map', 'mpcc', 'sqp_mpcc', or 'pure_pursuit'"
+            f"Unsupported controller '{controller}'; expected 'lqr', 'map', 'mpcc', 'sqp_mpcc', 'sqp_mpcc_cpp', or 'pure_pursuit'"
         )
     profile_mode = str(race_profile).strip().lower()
     if profile_mode not in ("standard", "championship"):
@@ -727,7 +735,32 @@ def run_f1tenth_race(
     map_ctrl: Optional[ForzaETHMAPController] = None
     mpcc_ctrl: Optional[RacelineMPCCController] = None
     sqp_mpcc_ctrl: Optional[SQPMPCCController] = None
+    sqp_mpcc_cpp_ctrl: Optional[CppDynamicSQPMPCC] = None
     frenet_planner: Optional[FrenetOvertakePlanner] = None
+    rival_predictor: Optional[FrenetRivalPredictor] = (
+        FrenetRivalPredictor(mu_rival=0.92 * mu_env, horizon=int(ctrl_params.get("horizon", 12)), dt_mpc=float(ctrl_params.get("dt_mpc", 0.05)))
+        if (slam_racing and num_agents > 1)
+        else None
+    )
+    ilc_adapter: Optional[SectorILCSpeedAdapter] = (
+        SectorILCSpeedAdapter(num_sectors=int(ctrl_params.get("ilc_sectors", 12)))
+        if (slam_racing and use_ilc)
+        else None
+    )
+    cbf_ctrl: Any = None
+    if slam_racing and use_cbf:
+        cbf_kw = {
+            "wheelbase_m": wheelbase,
+            "car_width_m": float(params.get("width", 0.31)),
+            "car_length_m": float(params.get("length", 0.58)),
+            "safety_margin_m": 0.08,
+            "a_max": a_max_env,
+            "a_brake": max(a_max_env, 9.5),
+        }
+        cbf_ctrl = CppCBFSafetyFilter(**cbf_kw) if is_cpp_core_available() else CBFSafetyFilter(**cbf_kw)
+    opt_left_hw: Optional[np.ndarray] = None
+    opt_right_hw: Optional[np.ndarray] = None
+    min_time_info: Optional[Dict[str, Any]] = None
     if slam_racing:
         if icp_slam_active:
             grid_mapper = _create_slam_mapper(unwrapped, 0.0, 0.0)
@@ -752,6 +785,51 @@ def run_f1tenth_race(
             }
             lqr_kwargs = {k: v for k, v in ctrl_params.items() if k in lqr_allowed_keys}
             lqr_ctrl = RacelineLQRController(**lqr_kwargs)
+        elif ctrl_mode == "sqp_mpcc_cpp":
+            if is_cpp_core_available():
+                cpp_sqp_keys = {
+                    "horizon",
+                    "dt_mpc",
+                    "q_ey",
+                    "q_epsi",
+                    "q_v",
+                    "q_beta",
+                    "r_ddelta",
+                    "r_ax",
+                    "w_bound",
+                    "w_rival",
+                    "margin_m",
+                    "sqp_iters",
+                }
+                cpp_sqp_kwargs = {k: v for k, v in ctrl_params.items() if k in cpp_sqp_keys}
+                sqp_mpcc_cpp_ctrl = CppDynamicSQPMPCC(
+                    params=brain.params,
+                    mu_nom=mu_env,
+                    sv_max=sv_max_env,
+                    a_max=a_max_env,
+                    a_brake=max(a_max_env, 9.5),
+                    lf=float(params.get("lf", 0.15875)),
+                    lr=float(params.get("lr", 0.17145)),
+                    mass=float(params.get("m", 3.74)),
+                    Iz=float(params.get("I", 0.04712)),
+                    C_Sf=float(params.get("C_Sf", 4.718)),
+                    C_Sr=float(params.get("C_Sr", 5.4562)),
+                    **cpp_sqp_kwargs,
+                )
+            else:
+                sqp_mpcc_ctrl = SQPMPCCController(
+                    mu_nom=mu_env,
+                    sv_max=sv_max_env,
+                    a_max=a_max_env,
+                    a_brake=max(a_max_env, 9.5),
+                    lf=float(params.get("lf", 0.15875)),
+                    lr=float(params.get("lr", 0.17145)),
+                    mass=float(params.get("m", 3.74)),
+                    Iz=float(params.get("I", 0.04712)),
+                    C_Sf=float(params.get("C_Sf", 4.718)),
+                    C_Sr=float(params.get("C_Sr", 5.4562)),
+                    tire_model="linear",
+                )
         elif ctrl_mode == "sqp_mpcc":
             sqp_allowed_keys = {
                 "horizon",
@@ -1162,7 +1240,39 @@ def run_f1tenth_race(
                             break
 
                 mu_hat_live = friction_est.mu_hat if friction_est is not None else None
-                if ctrl_mode == "sqp_mpcc" and sqp_mpcc_ctrl is not None:
+                if mu_hat_live is not None and hasattr(brain.ekf, "set_mu_est"):
+                    brain.ekf.set_mu_est(mu_hat_live)
+                rivals_for_ctrl = rivals_rel_state
+                if rival_predictor is not None and rivals_rel_state:
+                    rivals_for_ctrl = rival_predictor.predict_ego_relative(
+                        rivals_rel_state,
+                        ego_speed_mps=ego_speed,
+                        half_width_m=phase2_half_width_m,
+                    )
+                if ctrl_mode == "sqp_mpcc_cpp" and sqp_mpcc_cpp_ctrl is not None:
+                    ekf_st = brain.ekf.state()
+                    rl_steer, rl_speed, _ = sqp_mpcc_cpp_ctrl.compute_control(
+                        pose_x=loc_x,
+                        pose_y=loc_y,
+                        pose_theta=loc_theta,
+                        speed_mps=ego_speed,
+                        raceline=opt_raceline,
+                        speeds=opt_speeds,
+                        wheelbase=wheelbase,
+                        s_min=s_min,
+                        s_max=s_max,
+                        lateral_offset_m=rival_lat_offset,
+                        dt=timestep,
+                        yaw_rate_rad_s=ego_yaw_rate,
+                        mu_est=mu_hat_live,
+                        half_width_m=phase2_half_width_m,
+                        rivals=rivals_for_ctrl,
+                        left_half_widths=opt_left_hw,
+                        right_half_widths=opt_right_hw,
+                        vy_mps=float(getattr(ekf_st, "vy", 0.0)),
+                        last_steer_rad=prev_steer_cmd,
+                    )
+                elif ctrl_mode == "sqp_mpcc" and sqp_mpcc_ctrl is not None:
                     rl_steer, rl_speed, _ = sqp_mpcc_ctrl.compute_control(
                         pose_x=loc_x,
                         pose_y=loc_y,
@@ -1178,7 +1288,7 @@ def run_f1tenth_race(
                         yaw_rate_rad_s=ego_yaw_rate,
                         mu_est=mu_hat_live,
                         half_width_m=phase2_half_width_m,
-                        rivals=rivals_rel_state,
+                        rivals=rivals_for_ctrl,
                     )
                 elif ctrl_mode == "mpcc" and mpcc_ctrl is not None:
                     rl_steer, rl_speed, _ = mpcc_ctrl.compute_control(
@@ -1284,7 +1394,7 @@ def run_f1tenth_race(
                     w_corr = float(
                         np.clip((eff_front_dist - min_front_override) / min_front_ramp_span, 0.0, 1.0)
                     )
-                    default_w_rl = 0.96 if ctrl_mode in ("map", "lqr", "mpcc", "sqp_mpcc") else 0.88
+                    default_w_rl = 0.96 if ctrl_mode in ("map", "lqr", "mpcc", "sqp_mpcc", "sqp_mpcc_cpp") else 0.88
                     w_rl_base = float(ctrl_params.get("w_rl", default_w_rl))
                     w_rl = float(np.clip(w_rl_base, 0.0, 1.0)) * w_wall * w_corr
                     raw_steer = float(np.clip(w_rl * rl_steer + (1.0 - w_rl) * ctrl.steering_rad, s_min, s_max))
@@ -1341,7 +1451,7 @@ def run_f1tenth_race(
                     a_brake_eff = a_brake_safe * (grip_scale * grip_scale) if grip_scale < 0.96 else a_brake_safe
                     v_safe = math.sqrt(2.0 * max(1.0, a_brake_eff) * max(0.15, d_corr - d_stop_margin))
                     blended_spd = min(rl_speed, v_safe, rival_pass_cap, float(max_speed), float(v_max_env))
-                    if grip_scale < 1.0:
+                    if grip_scale < 1.0 and ctrl_mode != "sqp_mpcc_cpp":
                         blended_spd *= grip_scale
                     if frenet_planner is not None and rivals_rel_state:
                         blended_spd *= overtake_speed_scale
@@ -1352,10 +1462,56 @@ def run_f1tenth_race(
                     ):
                         blended_spd = min(blended_spd, float(ctrl.target_speed_mps))
                     speed_cmd = float(np.clip(blended_spd, max(-1.5, v_min), min(max_speed, v_max_env)))
+                    if ilc_adapter is not None and opt_raceline is not None and len(opt_raceline) > 0:
+                        d2_ilc = (opt_raceline[:, 0] - loc_x) ** 2 + (opt_raceline[:, 1] - loc_y) ** 2
+                        idx_ilc = int(np.argmin(d2_ilc))
+                        s_frac = float(idx_ilc) / float(len(opt_raceline))
+                        lat_err_ilc = math.sqrt(float(d2_ilc[idx_ilc]))
+                        mu_eff_ilc = float(mu_hat_live if mu_hat_live is not None else mu_env)
+                        util_ilc = abs(ego_speed * ego_yaw_rate) / max(1.0, mu_eff_ilc * 9.81)
+                        ilc_adapter.record_sample(s_frac, lat_err_ilc, util_ilc, min_any)
+                        speed_cmd = float(
+                            np.clip(speed_cmd * ilc_adapter.speed_multiplier(s_frac), max(-1.5, v_min), min(max_speed, v_max_env))
+                        )
+                    if cbf_ctrl is not None:
+                        left_m = (scan_angles >= 0.45) & (scan_angles <= 1.75)
+                        right_m = (scan_angles <= -0.45) & (scan_angles >= -1.75)
+                        d_left_w = float(np.percentile(ego_scan[left_m], 15)) if np.any(left_m) else 4.0
+                        d_right_w = float(np.percentile(ego_scan[right_m], 15)) if np.any(right_m) else 4.0
+                        riv_cbf = None
+                        if rivals_rel_state:
+                            ahead_r = [r for r in rivals_rel_state if r[0] > 0.05]
+                            if ahead_r:
+                                nr = min(ahead_r, key=lambda r: math.hypot(r[0], r[1]))
+                                riv_cbf = (float(nr[0]), float(nr[1]), float(nr[2]))
+                        accel_nom = float(
+                            np.clip((speed_cmd - ego_speed) / max(0.05, timestep * 5.0), -a_max_env, a_max_env)
+                        )
+                        cbf_res = cbf_ctrl.filter(
+                            steer_nom=steer_cmd,
+                            accel_nom=accel_nom,
+                            speed_mps=ego_speed,
+                            s_min=s_min,
+                            s_max=s_max,
+                            dt=timestep,
+                            mu_est=float(mu_hat_live if mu_hat_live is not None else mu_env),
+                            d_left_wall=d_left_w,
+                            d_right_wall=d_right_w,
+                            d_front_obs=float(d_corr),
+                            rival_state=riv_cbf,
+                        )
+                        steer_cmd = float(np.clip(cbf_res["steer_rad"], s_min, s_max))
+                        if cbf_res["num_constraints"] > 0 and float(cbf_res["accel_mps2"]) < accel_nom - 0.05:
+                            v_cbf_cmd = max(0.0, ego_speed + float(cbf_res["accel_mps2"]) * 0.08)
+                            speed_cmd = float(
+                                np.clip(min(speed_cmd, v_cbf_cmd), max(-1.5, v_min), min(max_speed, v_max_env))
+                            )
                     status_str = f"SLAM-P2 AMCL+{ctrl_mode.upper()} (v={speed_cmd:.2f})"
 
             if friction_est is not None:
                 friction_est.update(ego_speed, ego_yaw_rate, steer_cmd, dt=timestep)
+                if hasattr(brain.ekf, "set_mu_est"):
+                    brain.ekf.set_mu_est(friction_est.mu_hat)
             prev_steer_cmd = steer_cmd
 
             if delay_len > 0:
@@ -1449,6 +1605,8 @@ def run_f1tenth_race(
                 ego_laps = cur_laps
                 if verbose:
                     print(f"[F1TENTH] {map_name} | Tur {ego_laps}/{target_laps} tamamlandı ({lap_dur:.2f}s)")
+                if phase2_active and ilc_adapter is not None:
+                    ilc_adapter.end_lap(collisions=ego_collisions)
 
                 if slam_racing and ego_laps >= 1 and not phase2_active and ego_laps < int(target_laps):
                     pg_stats: Optional[Dict[str, Any]] = None
@@ -1520,6 +1678,42 @@ def run_f1tenth_race(
                         opt_res = optimize_raceline_and_speed(centerline, **opt_kwargs)
                         opt_raceline = opt_res["raceline"]
                         opt_speeds = opt_res["speeds"]
+                        cl_tan = np.roll(centerline, -1, axis=0) - np.roll(centerline, 1, axis=0)
+                        cl_normals = np.stack([-cl_tan[:, 1], cl_tan[:, 0]], axis=1) / np.maximum(
+                            np.linalg.norm(cl_tan, axis=1, keepdims=True), 1e-9
+                        )
+                        init_off = np.sum((opt_raceline - centerline) * cl_normals, axis=1)
+                        if left_hw is not None and right_hw is not None:
+                            opt_left_hw = np.maximum(0.25, np.asarray(left_hw, dtype=np.float64) - init_off)
+                            opt_right_hw = np.maximum(0.25, np.asarray(right_hw, dtype=np.float64) + init_off)
+                        else:
+                            opt_left_hw = None
+                            opt_right_hw = None
+                        if min_time_raceline:
+                            mt_opt = MinimumTimeRacelineOptimizer(
+                                mu=float(opt_kwargs["mu_lat"]),
+                                friction_margin=0.98,
+                                a_max_mps2=float(opt_kwargs["a_accel"]),
+                                a_brake_mps2=float(opt_kwargs["a_brake"]),
+                                v_max_mps=min(float(max_speed), v_max_env),
+                                margin_m=float(opt_kwargs["margin_m"]),
+                            )
+                            mt_res = mt_opt.optimize(
+                                centerline,
+                                half_widths_left=left_hw,
+                                half_widths_right=right_hw,
+                                default_half_width_m=half_width_m,
+                                initial_offsets=init_off,
+                            )
+                            opt_raceline = mt_res["raceline"]
+                            opt_speeds = mt_res["speeds"]
+                            opt_left_hw = mt_res["residual_left_hw"]
+                            opt_right_hw = mt_res["residual_right_hw"]
+                            min_time_info = {
+                                "t_init_sec": mt_res["t_init_sec"],
+                                "t_opt_sec": mt_res["t_opt_sec"],
+                                "delta_sec": mt_res["delta_sec"],
+                            }
                         localizer = ParticleFilterLocalizer(grid_mapper, num_particles=pf_particles, seed=int(seed))
                         localizer.initialize_around(
                             init_pf_x,
@@ -1545,6 +1739,8 @@ def run_f1tenth_race(
                             slam_opt_info["peak_curv_opt"] = round(float(opt_res["peak_curv_opt"]), 5)
                         if "theoretical_lap_sec" in opt_res:
                             slam_opt_info["theoretical_lap_sec"] = round(float(opt_res["theoretical_lap_sec"]), 3)
+                        if min_time_info is not None:
+                            slam_opt_info["min_time_raceline"] = min_time_info
                         if verbose:
                             print(
                                 f"[F1TENTH-SLAM] Phase 2 aktif | pts={len(opt_raceline)} | "
@@ -1596,10 +1792,15 @@ def run_f1tenth_race(
         "frenet_overtake": bool(frenet_overtake),
         "rival_speed_scale": float(rival_speed_scale),
         "brain_type": "F1TenthBrain",
+        "cpp_backend_active": bool(getattr(brain, "cpp_backend_active", False)),
+        "use_cbf": bool(use_cbf),
+        "min_time_raceline": bool(min_time_raceline),
         "ekf_faults_rejected": int(brain.ekf.total_faults_rejected),
     }
     if slam_opt_info is not None:
         report["slam_info"] = slam_opt_info
+    if ilc_adapter is not None:
+        report["ilc"] = ilc_adapter.snapshot()
     if friction_est is not None:
         report["adaptive_grip"] = friction_est.snapshot()
     if recorder is not None:
@@ -1637,10 +1838,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument(
         "--controller",
-        choices=("lqr", "map", "mpcc", "sqp_mpcc", "pure_pursuit"),
+        choices=("lqr", "map", "mpcc", "sqp_mpcc", "sqp_mpcc_cpp", "pure_pursuit"),
         default=None,
         help="Phase-2 yarış çizgisi takip kontrolcüsü (standard varsayılan: lqr, championship varsayılan: map)",
     )
+    parser.add_argument("--min-time-raceline", action="store_true", help="Phase-2 GGV minimum-süre geç-apex çizgi optimizasyonunu etkinleştir")
+    parser.add_argument("--ilc", action="store_true", help="Tur bazlı sektör Iterative Learning Control (ILC) hız adaptasyonunu etkinleştir")
+    parser.add_argument("--cbf", action="store_true", help="2B QP Control Barrier Function (CBF) güvenlik filtresini etkinleştir")
     parser.add_argument(
         "--rival-speed-scale",
         type=float,
@@ -1691,6 +1895,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         odom_v_noise_std=args.odom_v_noise,
         odom_yaw_noise_std=args.odom_yaw_noise,
         odom_yaw_bias_rps=args.odom_yaw_bias,
+        min_time_raceline=args.min_time_raceline,
+        use_ilc=args.ilc,
+        use_cbf=args.cbf,
     )
     if args.json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))

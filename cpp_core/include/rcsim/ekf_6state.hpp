@@ -41,6 +41,8 @@ public:
     VehicleStateC state() const;
     int32_t total_faults_rejected() const;
     int32_t zsmu_count() const { return zsmu_count_; }
+    void set_mu_est(double mu_est);
+    double mu_est() const { return mu_est_; }
 
     VehicleStateC predict(double dt, double steer_rad, double accel_mps2 = 0.0);
 
@@ -80,6 +82,7 @@ private:
     double time_sec_ = 0.0;
     int32_t zsmu_count_ = 0;
     bool initialized_ = false;
+    double mu_est_ = 1.0;
 };
 
 }  // namespace rcsim

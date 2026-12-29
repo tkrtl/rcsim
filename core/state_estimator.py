@@ -58,6 +58,14 @@ class SixStateVehicleEKF:
         self._time_sec: float = 0.0
         self.zsmu_count: int = 0
         self._initialized: bool = False
+        self.mu_est: float = float(self.params.mu_nom)
+
+    def set_mu_est(self, mu_est: float) -> None:
+        """EMA-smooth live tire friction estimate into the EKF dynamic model."""
+        if not math.isfinite(float(mu_est)):
+            return
+        clamped = max(0.35, min(1.40, float(mu_est)))
+        self.mu_est = 0.75 * self.mu_est + 0.25 * clamped
 
     @property
     def total_faults_rejected(self) -> int:
@@ -83,6 +91,7 @@ class SixStateVehicleEKF:
         self._time_sec = 0.0
         self.zsmu_count = 0
         self._initialized = (abs(float(vx)) > 1e-6) or (abs(float(yaw_rate)) > 1e-6)
+        self.mu_est = float(self.params.mu_nom)
 
     def state(self) -> VehicleState:
         return VehicleState(
@@ -117,8 +126,8 @@ class SixStateVehicleEKF:
             vx_s = math.copysign(max(0.5, abs(vx)), vx)
             f_zf = p.mass_kg * p.gravity * (p.lr_m / L)
             f_zr = p.mass_kg * p.gravity * (p.lf_m / L)
-            cf = p.mu_nom * p.C_Sf * f_zf
-            cr = p.mu_nom * p.C_Sr * f_zr
+            cf = self.mu_est * p.C_Sf * f_zf
+            cr = self.mu_est * p.C_Sr * f_zr
             m = max(0.5, p.mass_kg)
             Iz = max(0.01, p.Iz_kgm2)
 
@@ -265,10 +274,14 @@ class SixStateVehicleEKF:
             zsmu_needed = zsmu_needed or bool(speed_info["zsmu_recommended"])
 
         if yaw_rate_measurements:
+            mu_drop = max(0.0, float(self.params.mu_nom) - self.mu_est)
             yaw_info = self.yaw_fault_detector.filter_measurements(
                 yaw_rate_measurements,
                 predicted=float(self.x_vec[5]),
-                innovation_var=max(0.35, float(self.P[5, 5]) + r_yaw + 0.08 * abs(float(self.x_vec[3]))),
+                innovation_var=max(
+                    0.35,
+                    float(self.P[5, 5]) + r_yaw + 0.08 * abs(float(self.x_vec[3])) + 0.25 * mu_drop,
+                ),
                 speed_mps=float(self.x_vec[3]),
             )
             if yaw_info["accepted"]:

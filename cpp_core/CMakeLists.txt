@@ -9,6 +9,8 @@ add_library(rcsim_core SHARED
     src/ekf_6state.cpp
     src/dare_lqr_4state.cpp
     src/safety_shield.cpp
+    src/sqp_mpcc_7state.cpp
+    src/cbf_safety_filter.cpp
     src/c_api.cpp
 )
 

@@ -14,6 +14,8 @@ add_executable(f1tenth_race_node
     src/f1tenth_race_node.cpp
     ../src/ekf_6state.cpp
     ../src/safety_shield.cpp
+    ../src/sqp_mpcc_7state.cpp
+    ../src/cbf_safety_filter.cpp
 )
 target_include_directories(f1tenth_race_node PRIVATE ../include)
 target_compile_options(f1tenth_race_node PRIVATE -O3 -Wall -Wextra)
