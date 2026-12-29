@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://github.com/tkrtl/rcsim/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/tkrtl/rcsim/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status"></a>
-  <img src="https://img.shields.io/badge/Release-v8.3.3-1f6feb?style=for-the-badge" alt="v8.3.3">
+  <img src="https://img.shields.io/badge/Release-v8.3.4-1f6feb?style=for-the-badge" alt="v8.3.4">
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776ab?style=for-the-badge&logo=python&logoColor=white" alt="Python">
   <img src="https://img.shields.io/badge/C%2B%2B17-Hot--Core%2072x-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++17 Hot-Core 72x">
   <img src="https://img.shields.io/badge/C%2B%2B17-Box--iLQR%200.14ms-ff6b00?style=for-the-badge" alt="C++17 Box-iLQR 0.14ms">
@@ -56,7 +56,7 @@
 </tr>
 </table>
 
-> **Release `v8.3.3`** — built on the **`v8.3.0` Software-Freeze** core (ready for physical 1:10 hardware bring-up; see [`docs/HARDWARE_HANDOFF.md`](docs/HARDWARE_HANDOFF.md)), **`v8.3.1`** live Web 3D ↔ C++17 `F1TenthBrain` bridge, **`v8.3.2`** **Dark Motorsport Pit-Wall 3-column Web 3D cockpit + Launcher GUI hooks**, and **`v8.3.3`** **clean RealSense camera rendering, C++17 reverse recovery, spring-damped chase camera & batched C++17 rival RC cars**. Features **4 strictly isolated competition arenas** (`f1tenth`, `open_track`, `donkey`, `urban`), a **tuned C++17 7-state Pacejka Stage-Wise Riccati Box-iLQR / SQP-MPCC** (**`0.136 ms` p50**, **`0.159 ms` p95**, **`11.38×` faster** than Python OSQP — beating OSQP on Monza `46.00 s` & Austin `51.93 s`), **C++17 AMCL + 2D PL-ICP + 100% pure-C++17 ROS 2 Humble node** (CI-verified `colcon build`), **live-proven Stackelberg/IBR Game-Theoretic H2H Planner** (`533` inside dives, `62` switchbacks, `77` outside carries, `0` col), **4-lap continuous ILC**, **2D QP CBF Safety Filter**, **GGV Minimum-Time Raceline**, **Frenet 2-model IMM Rival Predictor**, **live `μ̂` EKF adaptation**, and **7-kernel C++17 hot-core** (up to **72× faster**).
+> **Release `v8.3.4`** — built on the **`v8.3.0` Software-Freeze** core (ready for physical 1:10 hardware bring-up; see [`docs/HARDWARE_HANDOFF.md`](docs/HARDWARE_HANDOFF.md)), **`v8.3.1`** live Web 3D ↔ C++17 `F1TenthBrain` bridge, **`v8.3.2`** **Dark Motorsport Pit-Wall 3-column Web 3D cockpit + Launcher GUI hooks**, **`v8.3.3`** **clean RealSense camera rendering, spring-damped chase camera & batched C++17 rival RC cars**, and **`v8.3.4`** **asymmetric corridor half-widths, stall-proof reverse recovery, apex-aligned chicane cones & refreshed RTX 4060 GPU showcase media**. Features **4 strictly isolated competition arenas** (`f1tenth`, `open_track`, `donkey`, `urban`), a **tuned C++17 7-state Pacejka Stage-Wise Riccati Box-iLQR / SQP-MPCC** (**`0.136 ms` p50**, **`0.159 ms` p95**, **`11.38×` faster** than Python OSQP — beating OSQP on Monza `46.00 s` & Austin `51.93 s`), **C++17 AMCL + 2D PL-ICP + 100% pure-C++17 ROS 2 Humble node** (CI-verified `colcon build`), **live-proven Stackelberg/IBR Game-Theoretic H2H Planner** (`533` inside dives, `62` switchbacks, `77` outside carries, `0` col), **4-lap continuous ILC**, **2D QP CBF Safety Filter**, **GGV Minimum-Time Raceline**, **Frenet 2-model IMM Rival Predictor**, **live `μ̂` EKF adaptation**, and **7-kernel C++17 hot-core** (up to **72× faster**).
 
 ---
 
@@ -65,7 +65,7 @@
 <table>
 <tr>
   <td width="50%" align="center">
-    <img src="docs/media/demo_web3d.gif" alt="v8.3.3 Pit-Wall Web 3D Simulator with live C++17 Box-iLQR INSIDE_DIVE overtake at 8.0 m/s" width="100%">
+    <img src="docs/media/demo_web3d.gif" alt="v8.3.4 Pit-Wall Web 3D Simulator with live C++17 Box-iLQR INSIDE_DIVE overtake at 8.0 m/s" width="100%">
     <br/><sub><b>Pit-Wall Web 3D (<code>roboracer_f1tenth</code>)</b> — Wide 2-column cockpit (RealSense 640×640 + CUDA YOLO11n at 50 FPS, 2D radar, live <b>C++17 Box-iLQR</b> <code>35–41 µs</code>) with clean <b><code>INSIDE_DIVE</code></b> overtake &amp; <b><code>8.0 m/s</code></b> cornering</sub>
   </td>
   <td width="50%" align="center">
@@ -79,8 +79,8 @@
     <br/><sub><b>AutoDRIVE 2026-IROS (Port 4567)</b> — Live WebSocket bridge at <b>92+ FPS</b> &amp; <b>5.8 ms</b> YOLO11 inference with OpenCV HUD</sub>
   </td>
   <td width="50%" align="center">
-    <img src="docs/media/screenshot_launcher.png" alt="v8.3.3 Dark Motorsport Launcher GUI" width="100%">
-    <br/><sub><b>Dark Motorsport Launcher (<code>v8.3.3</code>)</b> — One-click Pit-Wall Web 3D presets, C++17 core status, ROS 2, telemetry logging &amp; tests</sub>
+    <img src="docs/media/screenshot_launcher.png" alt="v8.3.4 Dark Motorsport Launcher GUI" width="100%">
+    <br/><sub><b>Dark Motorsport Launcher (<code>v8.3.4</code>)</b> — One-click Pit-Wall Web 3D presets, C++17 core status, ROS 2, telemetry logging &amp; tests</sub>
   </td>
 </tr>
 <tr>

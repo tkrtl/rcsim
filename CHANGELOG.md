@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.3.4] - 2026-12-29
+
+### Fixed
+- **Web 3D + C++17 Asymmetric Corridor & Stall-Proof Reverse Recovery (`run_web.py`, `web/index.html`, `tests/test_web_server_and_main.py`)**:
+  - Updated `dispatchF1TenthCppStep` and `WebF1TenthBridge._activate_raceline_if_valid()` to pass asymmetric `left_half_widths = halfW - OPT_OFFSETS` and `right_half_widths = halfW + OPT_OFFSETS` (`margin_m = 0.36`) instead of a symmetric `half_width_m = 1.0`, eliminating inner-wall overestimation in tight East S-curves.
+  - Added pure-LiDAR raw frontal proximity (`|angle| <= 0.70 rad`) stall detection and automatic reverse recovery (`RECOVERY_SHIELD`, `target_speed_mps = -0.85`, `in_recovery = True`) so the ego car cannot deadlock against cones or walls.
+  - Moved `roboracer_f1tenth` S-chicane cones `304` and `305` from dead-center onto the apex edges (`(28.98, 18.38)` and `(25.07, 17.24)`) and added regression tests in `tests/test_web_server_and_main.py`.
+
+### Changed
+- **Refreshed RTX 4060 GPU Showcase Media & `8.3.4` Version Sync**:
+  - Re-captured `docs/media/demo_web3d.gif` on hardware GPU (**RTX 4060 D3D11**, wide 2-column Pit-Wall cockpit, `640px`, `10 fps`, `1.0×` real-time, `2.40 MB`) showcasing a clean **`INSIDE_DIVE`** rival overtake and **`8.0 m/s`** cornering with `0` collisions, alongside refreshed `hero_banner.png`, `social_preview.png`, `screenshot_launcher.png`, `screenshot_sim_hud.png`, `chart_cpu_latency.png`, `chart_lap_times.png`, and `raceline_heatmap.png`.
+  - Synced `pyproject.toml`, `package.xml`, `cpp_core/ros2_f1tenth_cpp/package.xml`, `CITATION.cff`, `NOTICE`, `run_web.py`, `launcher_gui.py`, `web/index.html`, `README.md`, and `README.tr.md` to **`8.3.4`**. (Frozen `benchmarks/tier_s_benchmark.json` remains at `8.3.0` as verified by `tests/test_v82_championship.py`.)
+
 ## [8.3.3] - 2026-12-29
 
 ### Added

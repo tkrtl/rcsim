@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://github.com/tkrtl/rcsim/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/tkrtl/rcsim/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Durumu"></a>
-  <img src="https://img.shields.io/badge/S%C3%BCr%C3%BCm-v8.3.3-1f6feb?style=for-the-badge" alt="v8.3.3">
+  <img src="https://img.shields.io/badge/S%C3%BCr%C3%BCm-v8.3.4-1f6feb?style=for-the-badge" alt="v8.3.4">
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776ab?style=for-the-badge&logo=python&logoColor=white" alt="Python">
   <img src="https://img.shields.io/badge/C%2B%2B17-Hot--Core%2072x-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++17 Hot-Core 72x">
   <img src="https://img.shields.io/badge/C%2B%2B17-Box--iLQR%200.14ms-ff6b00?style=for-the-badge" alt="C++17 Box-iLQR 0.14ms">
@@ -56,7 +56,7 @@
 </tr>
 </table>
 
-> **`v8.3.3` Sürümü** — fiziksel 1:10 donanım açılışına hazır **`v8.3.0` Software Freeze** çekirdeği (bkz. [`docs/HARDWARE_HANDOFF.md`](docs/HARDWARE_HANDOFF.md)), **`v8.3.1`** canlı Web 3B ↔ C++17 `F1TenthBrain` köprüsü, **`v8.3.2`** **Dark Motorsport Pit-Wall 3 sütunlu Web 3B kokpiti + Launcher GUI entegrasyonu** ve **`v8.3.3`** **temiz RealSense kamera renderı, C++17 geri manevra kurtarma, yaylı takip kamerası & toplu C++17 rakip RC araçları** üzerine kuruludur. **4 tam izole yarış arenası** (`f1tenth`, `open_track`, `donkey`, `urban`), **ince ayarlı C++17 7-durumlu Pacejka Stage-Wise Riccati Box-iLQR / SQP-MPCC** (**`0.136 ms` p50**, **`0.159 ms` p95**, Python OSQP'ye göre **`11.38×` daha hızlı** — Monza `46.00 s` ve Austin `51.93 s`'de OSQP'den hızlı), **C++17 AMCL + 2B PL-ICP + %100 saf-C++17 ROS 2 Humble düğümü** (CI'da `colcon build` doğrulamalı), **canlı kanıtlanmış Stackelberg/IBR H2H Planlayıcı** (`533` içeriden dalış, `62` switchback, `77` dışarıdan geçiş, `0` çrp.), **4-turlu ILC**, **2B QP CBF**, **GGV Minimum-Süre Çizgi**, **Frenet IMM Rakip Tahmincisi**, **canlı `μ̂` EKF adaptasyonu** ve **7 çekirdekli C++17 sıcak çekirdek** (**72×'e kadar daha hızlı**).
+> **`v8.3.4` Sürümü** — fiziksel 1:10 donanım açılışına hazır **`v8.3.0` Software Freeze** çekirdeği (bkz. [`docs/HARDWARE_HANDOFF.md`](docs/HARDWARE_HANDOFF.md)), **`v8.3.1`** canlı Web 3B ↔ C++17 `F1TenthBrain` köprüsü, **`v8.3.2`** **Dark Motorsport Pit-Wall 3 sütunlu Web 3B kokpiti + Launcher GUI entegrasyonu**, **`v8.3.3`** **temiz RealSense kamera renderı, yaylı takip kamerası & toplu C++17 rakip RC araçları** ve **`v8.3.4`** **asimetrik koridor yarı genişlikleri, sıkışma korumalı geri kurtarma, apeks hizalı koniler & yenilenen RTX 4060 GPU vitrin medyası** üzerine kuruludur. **4 tam izole yarış arenası** (`f1tenth`, `open_track`, `donkey`, `urban`), **ince ayarlı C++17 7-durumlu Pacejka Stage-Wise Riccati Box-iLQR / SQP-MPCC** (**`0.136 ms` p50**, **`0.159 ms` p95**, Python OSQP'ye göre **`11.38×` daha hızlı** — Monza `46.00 s` ve Austin `51.93 s`'de OSQP'den hızlı), **C++17 AMCL + 2B PL-ICP + %100 saf-C++17 ROS 2 Humble düğümü** (CI'da `colcon build` doğrulamalı), **canlı kanıtlanmış Stackelberg/IBR H2H Planlayıcı** (`533` içeriden dalış, `62` switchback, `77` dışarıdan geçiş, `0` çrp.), **4-turlu ILC**, **2B QP CBF**, **GGV Minimum-Süre Çizgi**, **Frenet IMM Rakip Tahmincisi**, **canlı `μ̂` EKF adaptasyonu** ve **7 çekirdekli C++17 sıcak çekirdek** (**72×'e kadar daha hızlı**).
 
 ---
 
@@ -65,7 +65,7 @@
 <table>
 <tr>
   <td width="50%" align="center">
-    <img src="docs/media/demo_web3d.gif" alt="v8.3.3 Pit-Wall Web 3B Simülatörü canlı C++17 Box-iLQR INSIDE_DIVE geçişi ve 8.0 m/s sürüş" width="100%">
+    <img src="docs/media/demo_web3d.gif" alt="v8.3.4 Pit-Wall Web 3B Simülatörü canlı C++17 Box-iLQR INSIDE_DIVE geçişi ve 8.0 m/s sürüş" width="100%">
     <br/><sub><b>Pit-Wall Web 3B (<code>roboracer_f1tenth</code>)</b> — Geniş 2 sütunlu kokpit (RealSense 640×640 + CUDA YOLO11n 50 FPS, 2B radar, canlı <b>C++17 Box-iLQR</b> <code>35–41 µs</code>), temiz <b><code>INSIDE_DIVE</code></b> geçişi ve <b><code>8.0 m/s</code></b> viraj sürüşü</sub>
   </td>
   <td width="50%" align="center">
@@ -79,8 +79,8 @@
     <br/><sub><b>AutoDRIVE 2026-IROS (Port 4567)</b> — <b>92+ FPS</b> ve <b>5.8 ms</b> YOLO11 ile canlı WebSocket köprüsü ve OpenCV HUD</sub>
   </td>
   <td width="50%" align="center">
-    <img src="docs/media/screenshot_launcher.png" alt="v8.3.3 Dark Motorsport Başlatıcı Arayüzü" width="100%">
-    <br/><sub><b>Dark Motorsport Başlatıcı (<code>v8.3.3</code>)</b> — Tek tık Pit-Wall Web 3B presetleri, C++17 çekirdek durumu, ROS 2, telemetri kaydı ve testler</sub>
+    <img src="docs/media/screenshot_launcher.png" alt="v8.3.4 Dark Motorsport Başlatıcı Arayüzü" width="100%">
+    <br/><sub><b>Dark Motorsport Başlatıcı (<code>v8.3.4</code>)</b> — Tek tık Pit-Wall Web 3B presetleri, C++17 çekirdek durumu, ROS 2, telemetri kaydı ve testler</sub>
   </td>
 </tr>
 <tr>
