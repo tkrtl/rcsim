@@ -437,10 +437,12 @@ def test_run_web_f1tenth_cpp_bridge_pure_sensor_and_racing(web_server):
         assert res_p["backend"] == "C++17"
         assert res_p["controller"] == "cpp_safety_shield"
 
-    # 5. Track-aware F1TENTH Box-iLQR SQP-MPCC step
+    # 5. Track-aware F1TENTH Box-iLQR SQP-MPCC step (with asymmetric half-widths)
     th = np.linspace(0.0, 2.0 * math.pi, 120, endpoint=False)
     raceline = [[float(8.0 * math.cos(t)), float(8.0 * math.sin(t))] for t in th]
     speeds = [7.5] * 120
+    left_hw = [0.85] * 120
+    right_hw = [1.15] * 120
     st_m, res_m = _req(
         "POST",
         "/api/f1tenth_step",
@@ -456,7 +458,9 @@ def test_run_web_f1tenth_cpp_bridge_pure_sensor_and_racing(web_server):
             "track_rev": 2,
             "raceline": raceline,
             "speeds": speeds,
-            "half_width_m": 1.25,
+            "half_width_m": 1.0,
+            "left_half_widths": left_hw,
+            "right_half_widths": right_hw,
         },
     )
     assert st_m == 200
@@ -469,6 +473,38 @@ def test_run_web_f1tenth_cpp_bridge_pure_sensor_and_racing(web_server):
     if cpp_expected:
         assert res_m["backend"] == "C++17"
         assert res_m["controller"] == "sqp_mpcc_cpp"
+    bridge = run_web.get_f1tenth_bridge()
+    assert bridge.brain.left_half_widths is not None
+    assert bridge.brain.right_half_widths is not None
+    assert np.allclose(bridge.brain.left_half_widths, 0.85)
+    assert np.allclose(bridge.brain.right_half_widths, 1.15)
+
+    # 6. Stall recovery: pinned near 0.18 m raw frontal wall triggers reverse RECOVERY_SHIELD
+    blocked_ranges = [0.18 if abs(a) <= 0.35 else r for a, r in zip(angles, ranges)]
+    res_rec = None
+    for _ in range(8):
+        st_rec, res_rec = _req(
+            "POST",
+            "/api/f1tenth_step",
+            body={
+                "ranges": blocked_ranges,
+                "angle_min": float(angles[0]),
+                "angle_max": float(angles[-1]),
+                "speed": 0.04,
+                "yaw_rate": 0.0,
+                "dt": 0.05,
+                "pure_sensor": False,
+                "pose": [8.0, 0.0, 0.5 * math.pi],
+                "track_rev": 2,
+            },
+        )
+        assert st_rec == 200
+        assert res_rec["ok"] is True
+    assert res_rec is not None
+    assert res_rec["phase"] == "RECOVERY_SHIELD"
+    assert res_rec["in_recovery"] is True
+    assert res_rec["target_speed_mps"] < 0.0
+    assert res_rec["emergency_brake"] is False
 
 
 def test_run_web_f1tenth_rivals_cpp_batch_and_csrf(web_server):

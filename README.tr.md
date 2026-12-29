@@ -65,8 +65,8 @@
 <table>
 <tr>
   <td width="50%" align="center">
-    <img src="docs/media/demo_web3d.gif" alt="v8.3.3 Pit-Wall Web 3B Simülatörü canlı C++17 Box-iLQR ve 2 C++17 rakip yarışı" width="100%">
-    <br/><sub><b>Pit-Wall Web 3B (<code>roboracer_f1tenth</code>)</b> — Temiz RealSense kamera, sabit 2B radar, canlı <b>C++17 Box-iLQR</b> (<code>35 µs</code>) ve <b>2 C++17 rakip</b> (<code>173 µs</code>)</sub>
+    <img src="docs/media/demo_web3d.gif" alt="v8.3.3 Pit-Wall Web 3B Simülatörü canlı C++17 Box-iLQR INSIDE_DIVE geçişi ve 8.0 m/s sürüş" width="100%">
+    <br/><sub><b>Pit-Wall Web 3B (<code>roboracer_f1tenth</code>)</b> — Geniş 2 sütunlu kokpit (RealSense 640×640 + CUDA YOLO11n 50 FPS, 2B radar, canlı <b>C++17 Box-iLQR</b> <code>35–41 µs</code>), temiz <b><code>INSIDE_DIVE</code></b> geçişi ve <b><code>8.0 m/s</code></b> viraj sürüşü</sub>
   </td>
   <td width="50%" align="center">
     <img src="docs/media/demo_donkeycar.gif" alt="DonkeyCar Unity canlı otonom sürüş demosu" width="100%">

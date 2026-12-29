@@ -3298,8 +3298,8 @@ let COMPETITION_PROFILES = {
             { id: 301, cls: 0, x: 24.0, y: 2.8, radius: 0.24, isDyn: true, wpIdx: 15, speed: 4.0, heading: 0.0 },
             { id: 302, cls: 0, x: 16.0, y: 25.0, radius: 0.24, isDyn: true, wpIdx: 92, speed: 3.6, heading: Math.PI },
             { id: 303, cls: 2, x: 18.0, y: 2.3, radius: 0.14, isDyn: false },
-            { id: 304, cls: 2, x: 28.8, y: 18.0, radius: 0.14, isDyn: false },
-            { id: 305, cls: 2, x: 25.0, y: 17.7, radius: 0.14, isDyn: false },
+            { id: 304, cls: 2, x: 28.98, y: 18.38, radius: 0.14, isDyn: false },
+            { id: 305, cls: 2, x: 25.07, y: 17.24, radius: 0.14, isDyn: false },
             { id: 306, cls: 2, x: 35.0, y: 14.8, radius: 0.14, isDyn: false }
         ]
     }
@@ -6971,9 +6971,12 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                     payload.pose = [Number(carObj.x) || 0, Number(carObj.y) || 0, Number(carObj.heading) || 0];
                     payload.track_rev = f1tenthCppState.trackRev;
                     if (f1tenthCppState.syncedTrackRev !== f1tenthCppState.trackRev && Array.isArray(RACING_LINE) && RACING_LINE.length >= 8) {
+                        const halfW = (Number(ROAD_WIDTH_M) || 2.0) * 0.5;
                         payload.raceline = RACING_LINE.map(p => [Math.round(p[0] * 1000) / 1000, Math.round(p[1] * 1000) / 1000]);
                         payload.speeds = Array.from(OPT_SPEEDS, v => Math.round(Number(v) * 1000) / 1000);
-                        payload.half_width_m = (Number(ROAD_WIDTH_M) || 2.0) * 0.5;
+                        payload.half_width_m = halfW;
+                        payload.left_half_widths = Array.from(OPT_OFFSETS, o => Math.round(Math.max(0.35, halfW - Number(o)) * 1000) / 1000);
+                        payload.right_half_widths = Array.from(OPT_OFFSETS, o => Math.round(Math.max(0.35, halfW + Number(o)) * 1000) / 1000);
                     }
                 }
                 const reqRev = payload.track_rev;

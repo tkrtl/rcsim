@@ -105,6 +105,8 @@ class WebF1TenthBridge:
         self.track_rev: int = -1
         self.raceline_loaded: bool = False
         self.last_h2h_maneuver: str = "HOLD_LINE"
+        self._stall_sec: float = 0.0
+        self._recovery_hold_sec: float = 0.0
 
     def _activate_raceline_if_valid(
         self,
@@ -112,6 +114,8 @@ class WebF1TenthBridge:
         speeds_raw,
         half_width_m: float = 1.25,
         track_rev: int = 0,
+        left_half_widths_raw=None,
+        right_half_widths_raw=None,
     ) -> bool:
         if not isinstance(raceline_raw, list) or not isinstance(speeds_raw, list):
             return False
@@ -123,13 +127,28 @@ class WebF1TenthBridge:
             return False
         if not (bool(np.all(np.isfinite(pts[:, :2]))) and bool(np.all(np.isfinite(spds)))):
             return False
+        lhw = None
+        rhw = None
+        if (
+            isinstance(left_half_widths_raw, list)
+            and isinstance(right_half_widths_raw, list)
+            and len(left_half_widths_raw) == len(raceline_raw)
+            and len(right_half_widths_raw) == len(raceline_raw)
+        ):
+            lhw_arr = np.asarray(left_half_widths_raw, dtype=np.float64)
+            rhw_arr = np.asarray(right_half_widths_raw, dtype=np.float64)
+            if bool(np.all(np.isfinite(lhw_arr))) and bool(np.all(np.isfinite(rhw_arr))):
+                lhw = np.maximum(0.30, lhw_arr)
+                rhw = np.maximum(0.30, rhw_arr)
         ctrl_name = "sqp_mpcc_cpp" if self.brain.cpp_backend_active else "sqp_mpcc"
         self.brain.activate_raceline(
             raceline=pts[:, :2],
             speeds=spds,
             controller=ctrl_name,
             half_width_m=max(0.5, float(half_width_m)),
-            ctrl_kwargs={"horizon": 12, "dt_mpc": 0.05},
+            left_half_widths=lhw,
+            right_half_widths=rhw,
+            ctrl_kwargs={"horizon": 12, "dt_mpc": 0.05, "margin_m": 0.36},
         )
         self.track_rev = int(track_rev)
         self.raceline_loaded = True
@@ -148,12 +167,16 @@ class WebF1TenthBridge:
             self.track_rev = -1
             self.raceline_loaded = False
             self.last_h2h_maneuver = "HOLD_LINE"
+            self._stall_sec = 0.0
+            self._recovery_hold_sec = 0.0
             if "raceline" in payload and "speeds" in payload:
                 self._activate_raceline_if_valid(
                     payload.get("raceline"),
                     payload.get("speeds"),
                     half_width_m=float(payload.get("half_width_m", 1.25)),
                     track_rev=int(payload.get("track_rev", 0)),
+                    left_half_widths_raw=payload.get("left_half_widths"),
+                    right_half_widths_raw=payload.get("right_half_widths"),
                 )
             return {
                 "ok": True,
@@ -233,6 +256,8 @@ class WebF1TenthBridge:
                         payload.get("speeds"),
                         half_width_m=float(payload.get("half_width_m", 1.25)),
                         track_rev=req_rev,
+                        left_half_widths_raw=payload.get("left_half_widths"),
+                        right_half_widths_raw=payload.get("right_half_widths"),
                     )
 
                 if rivals_rel_state:
@@ -246,6 +271,9 @@ class WebF1TenthBridge:
                     self.last_h2h_maneuver = h2h_man
                 else:
                     self.last_h2h_maneuver = "HOLD_LINE"
+
+                finite_front = ranges[(np.abs(angles) <= 0.70) & np.isfinite(ranges)]
+                raw_front_min = float(np.min(finite_front)) if finite_front.size > 0 else 12.0
 
                 pose = payload.get("pose")
                 has_pose = (
@@ -267,7 +295,18 @@ class WebF1TenthBridge:
                     )
                     phase = self.brain.race_phase
                     controller = self.brain.active_controller_name
-                    if out.emergency_brake or (out.min_front_dist_m < 0.75 and abs(speed) < 0.55):
+                    if abs(speed) < 0.35 and (raw_front_min < 0.75 or out.min_front_dist_m < 0.75):
+                        self._stall_sec += dt
+                    else:
+                        self._stall_sec = max(0.0, self._stall_sec - 2.0 * dt)
+                    if self._stall_sec >= 0.30:
+                        self._recovery_hold_sec = 0.75
+                        self._stall_sec = 0.0
+                    if (
+                        out.emergency_brake
+                        or (min(out.min_front_dist_m, raw_front_min) < 0.75 and abs(speed) < 0.55)
+                        or self._recovery_hold_sec > 0.0
+                    ):
                         out = self.brain.compute_lidar_camera_control(
                             ranges=ranges,
                             angle_min=angle_min,
@@ -277,6 +316,31 @@ class WebF1TenthBridge:
                             yaw_rate_rad_s=yaw_rate,
                             opponents_rel_xy=[(r[0], r[1]) for r in rivals_rel_state] if rivals_rel_state else None,
                         )
+                        self._recovery_hold_sec = max(0.0, self._recovery_hold_sec - dt)
+                        if (
+                            (self._recovery_hold_sec > 0.0 or (raw_front_min < 0.42 and abs(speed) < 0.35))
+                            and not out.in_recovery
+                            and out.target_speed_mps >= 0.0
+                        ):
+                            from core.types import ControlOutput
+
+                            left_m = ranges[(angles >= 0.6) & (angles <= 1.8) & np.isfinite(ranges)]
+                            right_m = ranges[(angles >= -1.8) & (angles <= -0.6) & np.isfinite(ranges)]
+                            d_left = float(np.median(left_m)) if left_m.size > 0 else 1.0
+                            d_right = float(np.median(right_m)) if right_m.size > 0 else 1.0
+                            rev_steer = -0.36 if d_left >= d_right else 0.36
+                            out = ControlOutput(
+                                steering_rad=rev_steer,
+                                steering_norm=round(rev_steer / max(0.05, float(self.brain.max_steer_rad)), 4),
+                                target_speed_mps=-0.85,
+                                throttle_norm=0.0,
+                                brake_norm=0.0,
+                                ttc_sec=round(float(out.ttc_sec), 2),
+                                min_front_dist_m=round(float(min(out.min_front_dist_m, raw_front_min)), 2),
+                                emergency_brake=False,
+                                in_recovery=True,
+                                status_text="F1TENTH C++17 RECOVERY (REVERSE)",
+                            )
                         phase = "RECOVERY_SHIELD"
                         controller = "cpp_safety_shield" if self.brain.cpp_backend_active else "safety_shield"
                 else:

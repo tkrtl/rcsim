@@ -65,8 +65,8 @@
 <table>
 <tr>
   <td width="50%" align="center">
-    <img src="docs/media/demo_web3d.gif" alt="v8.3.3 Pit-Wall Web 3D Simulator with live C++17 Box-iLQR and 2 C++17 rivals" width="100%">
-    <br/><sub><b>Pit-Wall Web 3D (<code>roboracer_f1tenth</code>)</b> — 3-column cockpit with clean RealSense camera, docked 2D radar, live <b>C++17 Box-iLQR</b> (<code>35 µs</code>) &amp; <b>2 C++17 rivals</b> (<code>173 µs</code>)</sub>
+    <img src="docs/media/demo_web3d.gif" alt="v8.3.3 Pit-Wall Web 3D Simulator with live C++17 Box-iLQR INSIDE_DIVE overtake at 8.0 m/s" width="100%">
+    <br/><sub><b>Pit-Wall Web 3D (<code>roboracer_f1tenth</code>)</b> — Wide 2-column cockpit (RealSense 640×640 + CUDA YOLO11n at 50 FPS, 2D radar, live <b>C++17 Box-iLQR</b> <code>35–41 µs</code>) with clean <b><code>INSIDE_DIVE</code></b> overtake &amp; <b><code>8.0 m/s</code></b> cornering</sub>
   </td>
   <td width="50%" align="center">
     <img src="docs/media/demo_donkeycar.gif" alt="DonkeyCar Unity live autonomous driving demo" width="100%">
