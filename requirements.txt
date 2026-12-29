@@ -1,4 +1,4 @@
-ultralytics>=8.3.0
+# Optional: ultralytics>=8.3.0 (only needed for .pt training/fallback; runtime uses models/*.onnx via onnxruntime)
 opencv-python>=4.8.0
 pygame-ce>=2.5.0
 numpy>=1.26.0,<2.3.0

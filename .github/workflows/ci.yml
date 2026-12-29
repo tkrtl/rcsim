@@ -38,14 +38,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-          cache: "pip"
 
       - name: Install headless runtime dependencies
         run: |
           python -m pip install --upgrade pip
-          sed 's/^opencv-python/opencv-python-headless/' requirements.txt > /tmp/requirements-ci.txt
-          pip install -r /tmp/requirements-ci.txt
-          pip install "pytest-xdist>=3.6.0" "pytest-timeout>=2.3.0"
+          grep -Ev '^\s*(#|ultralytics\b|torch\b|torchvision\b)' requirements.txt | sed 's/^opencv-python/opencv-python-headless/' > /tmp/requirements-ci.txt
+          pip install --no-cache-dir -r /tmp/requirements-ci.txt
 
       - name: Syntax check (py_compile)
         run: |
@@ -139,14 +137,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.10"
-          cache: "pip"
 
       - name: Install headless runtime dependencies
         run: |
           python -m pip install --upgrade pip
-          sed 's/^opencv-python/opencv-python-headless/' requirements.txt > /tmp/requirements-ci.txt
-          pip install -r /tmp/requirements-ci.txt
-          pip install "pytest-xdist>=3.6.0" "pytest-timeout>=2.3.0"
+          grep -Ev '^\s*(#|ultralytics\b|torch\b|torchvision\b)' requirements.txt | sed 's/^opencv-python/opencv-python-headless/' > /tmp/requirements-ci.txt
+          pip install --no-cache-dir -r /tmp/requirements-ci.txt
 
       - name: Run orchestrator full-verify --quick
         run: python orchestrator.py full-verify --quick --json
