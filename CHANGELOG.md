@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.3.2] - 2026-12-29
+
+### Added
+- **Dark Motorsport Pit-Wall 3-Column Web 3D Cockpit (`web/index.html`)**:
+  - Replaced the hidden floating `#engineering-drawer` overlay with a docked right-hand 3-tab **Mühendislik Paneli** (`Kontrol`, `Analiz`, `Kayıt & Araç`) that is **visible by default** and collapses cleanly via `Lab [T]` / `T` / `✕` with `ResizeObserver`-driven Three.js resizing (`642px ↔ 994px` verified live).
+  - Docked the **2B Pist Radarı** beneath the live camera feed (`aspect-[220/135]` preserved for pixel-accurate track editing), docked the **Avrupa Yarışma Hakemi (`#referee-hud`)** inside the `Analiz` tab, converted the 13-button obstacle/sign palette into a toggleable **`+ Engel / Levha`** popover, and corrected the oscilloscope legend to match live waveform colors.
+  - Added cohesive carbon-slate design tokens (`48px` slim command bar, `92px` 4-column telemetry footer, `tabular-nums` monospace telemetry, visible focus rings, `v8.3.2` header tag) with zero overlapping floating cards and `0` console/network errors in live Chrome verification.
+- **Launcher GUI ↔ Pit-Wall Web 3D Hooks (`launcher_gui.py`, `run_web.py`, `web/index.html`)**:
+  - Added `--profile`, `--lab-tab`, `--no-cpp`, and `--track-aware` CLI options plus `build_web_url()` in `run_web.py` and matching `URLSearchParams` startup hydration (`profile`, `cpp`, `pure`, `tab`, `lab`) in `web/index.html`.
+  - Upgraded the `Web 3B Simülatör` tab in `launcher_gui.py` with profile/tab selectors, `C++17 F1TENTH Köprüsü` and `Saf Sensör (Oraclesiz)` toggles, URL-aware browser launch, and 3 one-click presets (`⚡ F1TENTH C++17 (Box-iLQR)`, `🛡️ F1TENTH Saf Sensör`, `🏙️ BFMC Akıllı Şehir`).
+  - Added focused unit tests covering `build_launch_command("web", ...)`, `run_web.build_web_url()`, `run_web.parse_args()`, and `_apply_web_preset()` in `tests/test_launcher_upgrades.py`.
+
+### Changed
+- **Repository-Wide `8.3.2` Version Sync**: Updated `pyproject.toml`, `package.xml`, `cpp_core/ros2_f1tenth_cpp/package.xml`, `CITATION.cff`, `NOTICE`, `run_web.py` (`/api/f1tenth_status`), `launcher_gui.py`, `web/index.html`, `README.md`, and `README.tr.md` to **`8.3.2`**. (Frozen `benchmarks/tier_s_benchmark.json` remains at `8.3.0` as verified by `tests/test_v82_championship.py`.)
+
 ## [8.3.1] - 2026-12-29
 
 ### Added

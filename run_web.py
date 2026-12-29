@@ -689,7 +689,7 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     "ok": True,
                     "cpp_core_available": cpp_ok,
                     "backend": "C++17" if cpp_ok else "Python",
-                    "version": "8.3.0",
+                    "version": "8.3.2",
                 })
                 return
 
@@ -1021,10 +1021,55 @@ class ThreadedHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
 
 
+def build_web_url(
+    port: int,
+    profile: str = "default",
+    cpp_brain: bool = True,
+    pure_sensor: bool = True,
+    lab_tab: str = "kontrol",
+) -> str:
+    """Build the Pit-Wall Web 3D URL, emitting query params only for non-default options."""
+    from urllib.parse import urlencode
+
+    base = f"http://127.0.0.1:{int(port)}/web/"
+    params: dict[str, str] = {}
+    if profile and profile != "default":
+        params["profile"] = str(profile)
+    if not cpp_brain:
+        params["cpp"] = "0"
+    if not pure_sensor:
+        params["pure"] = "0"
+    if lab_tab and lab_tab != "kontrol":
+        params["tab"] = str(lab_tab)
+    return f"{base}?{urlencode(params)}" if params else base
+
+
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="1:10 Otonom RC Three.js + RTX GPU Web Simülatörü")
+    parser = argparse.ArgumentParser(description="1:10 Otonom RC Three.js Pit-Wall + RTX GPU Web Simülatörü")
     parser.add_argument("--port", type=int, default=PORT, help=f"Başlangıç HTTP portu (varsayılan: {PORT})")
     parser.add_argument("--no-browser", action="store_true", help="Tarayıcıyı otomatik açma")
+    parser.add_argument(
+        "--profile",
+        choices=["default", "bfmc_smart_city", "carolo_cup", "roboracer_f1tenth"],
+        default="default",
+        help="Başlangıç yarışma profili",
+    )
+    parser.add_argument(
+        "--lab-tab",
+        choices=["kontrol", "analiz", "kayit"],
+        default="kontrol",
+        help="Mühendislik paneli başlangıç sekmesi",
+    )
+    parser.add_argument(
+        "--no-cpp",
+        action="store_true",
+        help="F1TENTH C++17 köprüsünü başlangıçta kapalı tut",
+    )
+    parser.add_argument(
+        "--track-aware",
+        action="store_true",
+        help="Saf Sensör yerine pist-farkında (Box-iLQR) modla başlat",
+    )
     return parser.parse_args(argv)
 
 
@@ -1067,9 +1112,15 @@ def main(argv=None) -> int:
         prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
 
     try:
-        url = f"http://127.0.0.1:{bound_port}/web/"
+        url = build_web_url(
+            bound_port,
+            profile=args.profile,
+            cpp_brain=not args.no_cpp,
+            pure_sensor=not args.track_aware,
+            lab_tab=args.lab_tab,
+        )
         print("=" * 68)
-        print(" [WEB] 1:10 OTONOM RC ÜÇ BOYUTLU THREE.JS + RTX GPU TEST ORTAMI")
+        print(" [WEB] 1:10 OTONOM RC v8.3.2 PIT-WALL + C++17 F1TENTH + RTX GPU")
         print("=" * 68)
         print(f" [+] Yerel Sunucu Aktif          : {url}")
         print(f" [+] Aktif YOLO11n Çıkarım Cihazı: {YOLO_ENGINE.device_label}")

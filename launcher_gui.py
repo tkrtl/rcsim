@@ -81,7 +81,7 @@ TAB_DEFINITIONS: Tuple[Tuple[str, str, str], ...] = (
     (
         "web",
         "Web 3B Simülatör",
-        "Three.js WebGL 3B pist, sentetik kamera ve RTX GPU YOLO11 sunucusu (run_web.py)",
+        "Dark Motorsport Pit-Wall 3B WebGL, canlı C++17 F1TENTH köprüsü ve RTX GPU YOLO11 (run_web.py)",
     ),
     (
         "donkey",
@@ -177,6 +177,8 @@ F1TENTH_MAPS = (
 )
 F1TENTH_PROFILES = ("standard", "championship")
 F1TENTH_CONTROLLERS = ("auto", "sqp_mpcc_cpp", "sqp_mpcc", "mpcc", "map", "lqr", "pure_pursuit")
+WEB_PROFILES: Tuple[str, ...] = ("default", "roboracer_f1tenth", "bfmc_smart_city", "carolo_cup")
+WEB_LAB_TABS: Tuple[str, ...] = ("kontrol", "analiz", "kayit")
 GUI_PROFILES = ("bfmc_smart_city", "roboracer_f1tenth", "carolo_cup", "default")
 GUI_REALISMS = ("realistic", "ideal")
 ROS2_MODES = ("autodrive", "f1tenth")
@@ -509,6 +511,16 @@ def build_launch_command(
         cmd = [py, str(root / "run_web.py"), "--port", str(port)]
         if not bool(cfg.get("auto_browser", True)):
             cmd.append("--no-browser")
+        profile = _coerce_str(cfg.get("profile"), "default")
+        if profile and profile != "default":
+            cmd.extend(["--profile", profile])
+        lab_tab = _coerce_str(cfg.get("lab_tab"), "kontrol")
+        if lab_tab and lab_tab != "kontrol":
+            cmd.extend(["--lab-tab", lab_tab])
+        if not bool(cfg.get("cpp_brain", True)):
+            cmd.append("--no-cpp")
+        if not bool(cfg.get("pure_sensor", True)):
+            cmd.append("--track-aware")
         return cmd
 
     if tab_id == "donkey":
@@ -874,7 +886,7 @@ class LauncherApp:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
     def _configure_window(self) -> None:
-        self.root.title("RC Otonom Yarış Simülatörü — Başlatıcı (v8.3.0)")
+        self.root.title("RC Otonom Yarış Simülatörü — Başlatıcı (v8.3.2)")
         self.root.geometry("1160x800")
         self.root.minsize(980, 680)
         self.root.configure(bg=BG_CANVAS)
@@ -928,6 +940,10 @@ class LauncherApp:
         self._vars["web"] = {
             "port": tk.StringVar(value=str(web_s.get("port", "8080"))),
             "auto_browser": tk.BooleanVar(value=bool(web_s.get("auto_browser", True))),
+            "profile": tk.StringVar(value=str(web_s.get("profile", "default"))),
+            "lab_tab": tk.StringVar(value=str(web_s.get("lab_tab", "kontrol"))),
+            "cpp_brain": tk.BooleanVar(value=bool(web_s.get("cpp_brain", True))),
+            "pure_sensor": tk.BooleanVar(value=bool(web_s.get("pure_sensor", True))),
         }
 
         dk_s = _tab("donkey")
@@ -1065,7 +1081,7 @@ class LauncherApp:
         ).pack(fill="x", pady=(8, 2))
         tk.Label(
             hdr,
-            text="v8.3.0 · C++17 + YOLO11 + LiDAR",
+            text="v8.3.2 · C++17 + Pit-Wall Web 3B + YOLO11",
             bg=BG_CARD,
             fg=TEXT_SECONDARY,
             font=FONT_SMALL,
@@ -1419,10 +1435,71 @@ class LauncherApp:
         self._configure_two_col_grid(frame)
         v = self._vars["web"]
 
-        self._add_labeled_entry(frame, 0, 0, "HTTP Sunucu Portu", v["port"])
+        preset_bar = tk.Frame(frame, bg=BG_INPUT, padx=10, pady=6, highlightthickness=1, highlightbackground=BORDER)
+        preset_bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=6, pady=(0, 6))
+        tk.Label(
+            preset_bar,
+            text="Hızlı Profil:",
+            bg=BG_INPUT,
+            fg=TEXT_SECONDARY,
+            font=FONT_SMALL,
+        ).pack(side="left", padx=(0, 10))
+        tk.Button(
+            preset_bar,
+            text="⚡ F1TENTH C++17 (Box-iLQR)",
+            bg="#0C2A33",
+            fg=ACCENT_CYAN,
+            activebackground=BORDER,
+            activeforeground=TEXT_PRIMARY,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=ACCENT_CYAN,
+            font=FONT_SMALL,
+            padx=10,
+            pady=3,
+            cursor="hand2",
+            command=lambda: self._apply_web_preset("f1tenth_boxilqr"),
+        ).pack(side="left", padx=(0, 8))
+        tk.Button(
+            preset_bar,
+            text="🛡️ F1TENTH Saf Sensör",
+            bg="#0F2E28",
+            fg=ACCENT_GREEN,
+            activebackground=BORDER,
+            activeforeground=TEXT_PRIMARY,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=ACCENT_GREEN,
+            font=FONT_SMALL,
+            padx=10,
+            pady=3,
+            cursor="hand2",
+            command=lambda: self._apply_web_preset("f1tenth_pure"),
+        ).pack(side="left", padx=(0, 8))
+        tk.Button(
+            preset_bar,
+            text="🏙️ BFMC Akıllı Şehir",
+            bg=BG_CARD,
+            fg=TEXT_PRIMARY,
+            activebackground=BORDER,
+            activeforeground=TEXT_PRIMARY,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            font=FONT_SMALL,
+            padx=10,
+            pady=3,
+            cursor="hand2",
+            command=lambda: self._apply_web_preset("bfmc_city"),
+        ).pack(side="left")
+
+        self._add_labeled_entry(frame, 1, 0, "HTTP Sunucu Portu", v["port"])
 
         action_cell = tk.Frame(frame, bg=BG_CARD)
-        action_cell.grid(row=0, column=1, sticky="ew", padx=6, pady=5)
+        action_cell.grid(row=1, column=1, sticky="ew", padx=6, pady=5)
         tk.Label(
             action_cell,
             text="Hızlı Tarayıcı Erişimi",
@@ -1433,7 +1510,7 @@ class LauncherApp:
         ).pack(fill="x", pady=(0, 3))
         tk.Button(
             action_cell,
-            text="Tarayıcıda Aç (http://127.0.0.1:<port>/web/)",
+            text="Tarayıcıda Aç (Pit-Wall Web 3B)",
             bg=BG_INPUT,
             fg=ACCENT_CYAN,
             activebackground=BORDER,
@@ -1448,10 +1525,38 @@ class LauncherApp:
             command=self._open_web_browser,
         ).pack(fill="x")
 
+        self._add_labeled_combo(frame, 2, 0, "Yarışma Pisti Profili (--profile)", v["profile"], WEB_PROFILES)
+        self._add_labeled_combo(frame, 2, 1, "Mühendislik Paneli Sekmesi (--lab-tab)", v["lab_tab"], WEB_LAB_TABS)
+
         flags_row = tk.Frame(frame, bg=BG_CARD)
-        flags_row.grid(row=1, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 2))
-        self._add_checkbutton(flags_row, "Otomatik tarayıcı aç", v["auto_browser"]).pack(side="left")
+        flags_row.grid(row=3, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 2))
+        self._add_checkbutton(flags_row, "Otomatik tarayıcı aç", v["auto_browser"]).pack(side="left", padx=(0, 16))
+        self._add_checkbutton(flags_row, "C++17 F1TENTH Köprüsü", v["cpp_brain"]).pack(side="left", padx=(0, 16))
+        self._add_checkbutton(flags_row, "Saf Sensör (Oraclesiz)", v["pure_sensor"]).pack(side="left")
         return frame
+
+    def _apply_web_preset(self, preset: str) -> None:
+        v = self._vars["web"]
+        self._trace_suspended = True
+        try:
+            if preset == "f1tenth_boxilqr":
+                v["profile"].set("roboracer_f1tenth")
+                v["cpp_brain"].set(True)
+                v["pure_sensor"].set(False)
+                v["lab_tab"].set("kontrol")
+            elif preset == "f1tenth_pure":
+                v["profile"].set("roboracer_f1tenth")
+                v["cpp_brain"].set(True)
+                v["pure_sensor"].set(True)
+                v["lab_tab"].set("kontrol")
+            elif preset == "bfmc_city":
+                v["profile"].set("bfmc_smart_city")
+                v["cpp_brain"].set(True)
+                v["pure_sensor"].set(True)
+                v["lab_tab"].set("analiz")
+        finally:
+            self._trace_suspended = False
+        self._update_command_preview()
 
     def _build_donkey_tab(self, parent: "tk.Frame") -> "tk.Frame":
         frame = tk.Frame(parent, bg=BG_CARD)
@@ -2164,9 +2269,37 @@ class LauncherApp:
         self.root.after(1400, lambda: self._copy_btn.configure(text="Kopyala") if not self._closing else None)
 
     def _open_web_browser(self) -> None:
-        port_raw = self._vars["web"]["port"].get().strip()
-        port = port_raw if port_raw.isdigit() else "8080"
-        url = f"http://127.0.0.1:{port}/web/"
+        w = self._vars["web"]
+        port_raw = w["port"].get().strip()
+        port = int(port_raw) if port_raw.isdigit() else 8080
+        profile = w["profile"].get().strip() or "default"
+        lab_tab = w["lab_tab"].get().strip() or "kontrol"
+        cpp_brain = bool(w["cpp_brain"].get())
+        pure_sensor = bool(w["pure_sensor"].get())
+        try:
+            from run_web import build_web_url
+
+            url = build_web_url(
+                port,
+                profile=profile,
+                cpp_brain=cpp_brain,
+                pure_sensor=pure_sensor,
+                lab_tab=lab_tab,
+            )
+        except Exception:
+            from urllib.parse import urlencode
+
+            base = f"http://127.0.0.1:{port}/web/"
+            params: Dict[str, str] = {}
+            if profile != "default":
+                params["profile"] = profile
+            if not cpp_brain:
+                params["cpp"] = "0"
+            if not pure_sensor:
+                params["pure"] = "0"
+            if lab_tab != "kontrol":
+                params["tab"] = lab_tab
+            url = f"{base}?{urlencode(params)}" if params else base
         webbrowser.open(url)
         self._append_console(f"[Web] Tarayıcı açılıyor: {url}\n", tag="info")
 

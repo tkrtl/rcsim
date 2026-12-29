@@ -584,3 +584,95 @@ def test_tier_s_f1tenth_and_arena_launch_commands(tmp_path):
     env_built = launcher_gui.probe_environment(tmp_path)
     assert env_built["cpp_core_built"] is True
     assert env_built["cpp_core_path"] == str(cpp_dll)
+
+
+def test_web_pit_wall_launcher_hooks_url_and_presets(tmp_path):
+    import run_web
+
+    py = str(tmp_path / "python.exe")
+
+    # Default stays minimal and backward-compatible
+    assert launcher_gui.build_launch_command("web", {}, python_exe=py, project_root=tmp_path) == [
+        py,
+        str(tmp_path / "run_web.py"),
+        "--port",
+        "8080",
+    ]
+    assert run_web.build_web_url(8080) == "http://127.0.0.1:8080/web/"
+
+    # Non-default options emit CLI flags and matching query params
+    cmd = launcher_gui.build_launch_command(
+        "web",
+        {
+            "port": 8090,
+            "auto_browser": False,
+            "profile": "roboracer_f1tenth",
+            "lab_tab": "analiz",
+            "cpp_brain": False,
+            "pure_sensor": False,
+        },
+        python_exe=py,
+        project_root=tmp_path,
+    )
+    assert cmd == [
+        py,
+        str(tmp_path / "run_web.py"),
+        "--port",
+        "8090",
+        "--no-browser",
+        "--profile",
+        "roboracer_f1tenth",
+        "--lab-tab",
+        "analiz",
+        "--no-cpp",
+        "--track-aware",
+    ]
+
+    parsed = run_web.parse_args(
+        ["--port", "8090", "--no-browser", "--profile", "roboracer_f1tenth", "--lab-tab", "analiz", "--no-cpp", "--track-aware"]
+    )
+    assert parsed.port == 8090
+    assert parsed.no_browser is True
+    assert parsed.profile == "roboracer_f1tenth"
+    assert parsed.lab_tab == "analiz"
+    assert parsed.no_cpp is True
+    assert parsed.track_aware is True
+
+    url = run_web.build_web_url(
+        parsed.port,
+        profile=parsed.profile,
+        cpp_brain=not parsed.no_cpp,
+        pure_sensor=not parsed.track_aware,
+        lab_tab=parsed.lab_tab,
+    )
+    assert url == "http://127.0.0.1:8090/web/?profile=roboracer_f1tenth&cpp=0&pure=0&tab=analiz"
+
+    # Verify Tk _apply_web_preset behavior when display is available
+    if launcher_gui.tk is None:
+        return
+    try:
+        root = launcher_gui.tk.Tk()
+    except Exception:
+        return
+    root.withdraw()
+    app = launcher_gui.LauncherApp(root, project_root=ROOT, state_path=tmp_path / ".launcher_state.json")
+    try:
+        app._apply_web_preset("f1tenth_boxilqr")
+        assert app._vars["web"]["profile"].get() == "roboracer_f1tenth"
+        assert app._vars["web"]["cpp_brain"].get() is True
+        assert app._vars["web"]["pure_sensor"].get() is False
+        assert app._vars["web"]["lab_tab"].get() == "kontrol"
+
+        app._apply_web_preset("f1tenth_pure")
+        assert app._vars["web"]["profile"].get() == "roboracer_f1tenth"
+        assert app._vars["web"]["cpp_brain"].get() is True
+        assert app._vars["web"]["pure_sensor"].get() is True
+        assert app._vars["web"]["lab_tab"].get() == "kontrol"
+
+        app._apply_web_preset("bfmc_city")
+        assert app._vars["web"]["profile"].get() == "bfmc_smart_city"
+        assert app._vars["web"]["cpp_brain"].get() is True
+        assert app._vars["web"]["pure_sensor"].get() is True
+        assert app._vars["web"]["lab_tab"].get() == "analiz"
+    finally:
+        app.close()

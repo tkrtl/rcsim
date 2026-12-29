@@ -10,233 +10,248 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
     <style>
-        body { margin: 0; overflow: hidden; background-color: #080a0f; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
-        .glass-panel {
-            background: rgba(13, 16, 24, 0.88);
-            backdrop-filter: blur(14px);
-            border: 1px solid rgba(59, 130, 246, 0.25);
+        :root {
+            --bg-app: #070a0f;
+            --bg-panel: #0c1119;
+            --bg-card: #111824;
+            --bg-elev: #161f2e;
+            --border-subtle: #1d2838;
+            --border-strong: #2c3a4f;
         }
-        .cam-canvas-box {
-            position: relative;
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: var(--bg-app);
+            color: #e2e8f0;
+            font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            -webkit-font-smoothing: antialiased;
+        }
+        .font-mono, .tnum {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-variant-numeric: tabular-nums;
+        }
+        .glass-hud {
+            background: rgba(12, 17, 25, 0.86);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            border: 1px solid rgba(44, 58, 79, 0.85);
+        }
+        .pit-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-subtle);
+            border-radius: 0.5rem;
+        }
+        .pit-slider {
+            -webkit-appearance: none;
+            appearance: none;
             width: 100%;
-            height: 100%;
+            height: 4px;
+            border-radius: 9999px;
+            background: #1e293b;
+            outline: none;
+            cursor: pointer;
         }
-        /* Özel Scrollbar */
+        .pit-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 12px;
+            height: 12px;
+            border-radius: 9999px;
+            background: #22d3ee;
+            border: 2px solid #0c1119;
+            box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.45);
+            cursor: pointer;
+        }
+        .pit-slider-amber::-webkit-slider-thumb {
+            background: #fbbf24;
+            box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.45);
+        }
+        .pit-slider::-moz-range-thumb {
+            width: 12px;
+            height: 12px;
+            border-radius: 9999px;
+            background: #22d3ee;
+            border: 2px solid #0c1119;
+            cursor: pointer;
+        }
+        .pit-slider-amber::-moz-range-thumb {
+            background: #fbbf24;
+        }
+        button:focus-visible,
+        select:focus-visible,
+        input:focus-visible {
+            outline: 2px solid #22d3ee;
+            outline-offset: 1px;
+        }
+        /* Slim custom scrollbar */
         ::-webkit-scrollbar { width: 5px; height: 5px; }
-        ::-webkit-scrollbar-track { background: #0f172a; }
-        ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+        ::-webkit-scrollbar-track { background: #090d14; }
+        ::-webkit-scrollbar-thumb { background: #263244; border-radius: 9999px; }
+        ::-webkit-scrollbar-thumb:hover { background: #3b4c66; }
     </style>
 </head>
-<body class="text-gray-100 select-none">
+<body class="text-slate-100 select-none">
 
-    <!-- ANA EKRAN DÜZENİ -->
-    <div class="flex flex-col h-screen w-screen overflow-hidden bg-slate-950">
+    <!-- ANA EKRAN DÜZENİ (DARK MOTORSPORT PIT-WALL WORKBENCH) -->
+    <div class="flex flex-col h-screen w-screen overflow-hidden bg-[#070a0f]">
 
         <!-- ========================================================================= -->
-        <!-- 1. ÜST NAVİGASYON VE KONTROL ÇUBUĞU                                       -->
+        <!-- 1. ÜST KOMUT ÇUBUĞU (SLIM 48PX)                                           -->
         <!-- ========================================================================= -->
-        <header class="min-h-[3.25rem] h-auto bg-slate-900/90 border-b border-slate-800 px-3 py-1.5 gap-2 flex items-center justify-between shrink-0 shadow-lg z-20">
-            <!-- Sol: Başlık ve Model Durumu -->
-            <div class="flex items-center gap-2 shrink-0">
-                <div class="relative flex items-center justify-center">
-                    <div class="w-3 h-3 rounded-full bg-emerald-400"></div>
-                    <div class="w-3 h-3 rounded-full bg-emerald-400 animate-ping absolute"></div>
+        <header class="h-12 bg-[#0c1119] border-b border-slate-800/90 px-3 flex items-center justify-between gap-2 shrink-0 z-20">
+            <!-- Sol: Marka & Aktif Model Rozeti -->
+            <div class="flex items-center gap-2.5 shrink-0 min-w-0">
+                <div class="relative flex items-center justify-center shrink-0" aria-hidden="true">
+                    <div class="w-2.5 h-2.5 rounded-full bg-emerald-400"></div>
+                    <div class="w-2.5 h-2.5 rounded-full bg-emerald-400/50 animate-ping absolute"></div>
                 </div>
-                <div>
-                    <h1 class="text-xs 2xl:text-sm font-bold tracking-wider whitespace-nowrap text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-cyan-400 to-blue-500">
-                        <span class="2xl:hidden">1:10 RC 3B SIM</span>
-                        <span class="hidden 2xl:inline">1:10 OTONOM RC ARAC 3B THREE.JS TEST PLATFORMU</span>
-                    </h1>
-                    <div class="hidden 2xl:flex items-center gap-2 text-[11px] text-slate-400">
-                        <span id="ai-model-tag" class="text-cyan-400 font-semibold">YOLO11n AI (best_detector.onnx)</span>
-                        <span>•</span>
-                        <span>RealSense D435i (87° HFOV)</span>
-                        <span>•</span>
-                        <span>3B LiDAR Raycasting (270°)</span>
-                    </div>
-                </div>
+                <h1 class="text-xs xl:text-[13px] font-semibold tracking-wide text-slate-100 whitespace-nowrap">
+                    1:10 RC <span class="text-cyan-400">PIT-WALL</span><span class="text-[10px] font-mono text-slate-500 font-normal ml-1">v8.3.2</span>
+                </h1>
+                <span id="ai-model-tag" class="hidden 2xl:inline-flex items-center px-2 py-0.5 rounded bg-[#111824] border border-slate-800 text-[11px] text-slate-300 font-mono truncate max-w-[300px]">
+                    YOLO11n · ONNX
+                </span>
             </div>
 
-            <!-- Orta: Ekran Düzeni & Kamera Seçici -->
-            <div class="flex items-center gap-1 bg-slate-950/80 p-1 rounded-lg border border-slate-800 text-[11px] 2xl:text-xs whitespace-nowrap shrink-0">
-                <span class="hidden 2xl:inline text-slate-400 font-bold px-2">DÜZEN:</span>
-                <button id="btn-layout-split" class="px-2 py-1 rounded font-bold bg-blue-600 text-white transition hover:bg-blue-500 shadow">
-                    <span class="2xl:hidden">Kokpit</span>
-                    <span class="hidden 2xl:inline">Çift Ekran Kokpit (Sol 640 + Sağ 3B)</span>
-                </button>
-                <button id="btn-layout-full" class="px-2 py-1 rounded font-bold bg-slate-800 text-slate-300 transition hover:bg-slate-700">
-                    <span class="2xl:hidden">Tam 3B</span>
-                    <span class="hidden 2xl:inline">Tam Ekran 3B</span>
-                </button>
-                <span class="text-slate-600">|</span>
-                <span class="hidden 2xl:inline text-slate-400 font-bold px-1">KAMERA [C]:</span>
-                <button id="btn-cam-chase" class="px-2 py-1 rounded font-bold bg-blue-600 text-white transition">
-                    <span class="2xl:hidden">Takip</span>
-                    <span class="hidden 2xl:inline">Takip (3. Şahıs)</span>
-                </button>
-                <button id="btn-cam-orbit" class="px-2 py-1 rounded font-bold bg-slate-800 text-slate-300 transition hover:bg-slate-700">
-                    <span class="2xl:hidden">Kuşbakışı</span>
-                    <span class="hidden 2xl:inline">Kuşbakışı (Serbest)</span>
-                </button>
-                <button id="btn-cam-bumper" class="px-2 py-1 rounded font-bold bg-slate-800 text-slate-300 transition hover:bg-slate-700">Tampon</button>
-            </div>
+            <!-- Orta: Düzen / Kamera Segmented Kontrol & Yarışma Pisti Seçici -->
+            <div class="flex items-center gap-2 min-w-0">
+                <div class="bg-[#070a0f] p-0.5 rounded-lg border border-slate-800 flex items-center gap-0.5 text-[11px] shrink-0 whitespace-nowrap" role="group" aria-label="Görünüm ve Kamera Seçici">
+                    <button id="btn-layout-split" type="button" class="px-2 py-1 rounded-md font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition">Kokpit</button>
+                    <button id="btn-layout-full" type="button" class="px-2 py-1 rounded-md font-medium text-slate-400 hover:text-slate-200 border border-transparent transition">Tam 3B</button>
+                    <span class="w-px h-4 bg-slate-800 mx-0.5" aria-hidden="true"></span>
+                    <button id="btn-cam-chase" type="button" class="px-2 py-1 rounded-md font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition">Takip</button>
+                    <button id="btn-cam-orbit" type="button" class="px-2 py-1 rounded-md font-medium text-slate-400 hover:text-slate-200 border border-transparent transition">Kuşbakışı</button>
+                    <button id="btn-cam-bumper" type="button" class="px-2 py-1 rounded-md font-medium text-slate-400 hover:text-slate-200 border border-transparent transition">Tampon</button>
+                </div>
 
-            <!-- Sağ: Yarışma Profili, Hava, Veri Kaydı, Mühendislik Ayarları ve ESP32 Bağlantısı -->
-            <div class="flex items-center gap-1.5 whitespace-nowrap shrink-0">
-                <!-- Tek Tıkla Yarışma Pisti Profili Seçici -->
-                <div class="flex items-center gap-1 bg-slate-950/90 px-1.5 py-1 rounded-lg border border-cyan-500/35 text-[11px] 2xl:text-xs">
-                    <span class="text-cyan-400 font-bold text-[10px]">PİST:</span>
-                    <select id="sel-track-profile" class="bg-transparent text-slate-100 font-bold text-[11px] 2xl:text-xs focus:outline-none cursor-pointer" title="Tek Tıkla Yarışma Pisti Profili">
+                <div class="flex items-center gap-1.5 bg-[#070a0f] px-2 py-1 rounded-lg border border-slate-800 text-[11px] min-w-0">
+                    <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 shrink-0">Pist</span>
+                    <select id="sel-track-profile" aria-label="Yarışma Pisti Profili" class="bg-transparent text-slate-100 font-medium text-[11px] max-w-[155px] xl:max-w-[200px] truncate focus:outline-none cursor-pointer" title="Tek Tıkla Yarışma Pisti Profili">
                         <option value="default" class="bg-slate-900">Default</option>
                         <option value="bfmc_smart_city" class="bg-slate-900">BFMC Smart City</option>
                         <option value="carolo_cup" class="bg-slate-900">Carolo-Cup White-Line</option>
                         <option value="roboracer_f1tenth" class="bg-slate-900">RoboRacer / F1TENTH</option>
                     </select>
                 </div>
-                <!-- Gece / Sis / Gündüz Hızlı Geçiş -->
-                <button id="btn-weather-mode" class="px-2 py-1.5 text-[11px] 2xl:text-xs rounded-lg font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition" title="Işık ve Hava Koşulu [N]">
-                    ☀️ GÜNDÜZ
+            </div>
+
+            <!-- Sağ: Hava, Veri Kaydı, Sürüş Modu, ESP32 & Mühendislik Paneli Toggle -->
+            <div class="flex items-center gap-1.5 shrink-0 text-[11px] whitespace-nowrap">
+                <button id="btn-weather-mode" type="button" class="px-2 py-1 rounded-md font-medium bg-[#111824] hover:bg-[#1a2436] text-amber-300 border border-slate-700/80 transition" title="Işık ve Hava Koşulu [N]">
+                    ☀️ Gündüz
                 </button>
-                <!-- Otomatik YOLO Veri Seti Kaydedici [K] -->
-                <button id="btn-dataset-rec" class="px-2 py-1.5 text-[11px] 2xl:text-xs rounded-lg font-bold bg-slate-800 hover:bg-slate-700 text-rose-400 border border-rose-500/30 transition flex items-center gap-1" title="Otomatik YOLO Veri Seti Kaydı [K]">
-                    <span id="dot-rec" class="w-2 h-2 rounded-full bg-rose-500"></span>
-                    <span id="txt-dataset-rec">KAYIT [K]: 0</span>
+                <button id="btn-dataset-rec" type="button" class="px-2 py-1 rounded-md font-medium bg-[#111824] hover:bg-rose-950/60 text-rose-300 border border-rose-500/30 transition flex items-center gap-1.5" title="Otomatik YOLO Veri Seti Kaydı [K]">
+                    <span id="dot-rec" class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
+                    <span id="txt-dataset-rec" class="font-mono">Kayıt: 0</span>
                 </button>
-                <!-- Mühendislik & PID Ayar Çekmecesi [T] -->
-                <button id="btn-toggle-lab" class="px-2 py-1.5 text-[11px] 2xl:text-xs rounded-lg font-bold bg-indigo-600 hover:bg-indigo-500 text-white transition shadow" title="Canlı Parametre, Görev, Osiloskop ve Pist Editörü [T]">
-                    <span class="2xl:hidden">⚙️ LAB [T]</span>
-                    <span class="hidden 2xl:inline">⚙️ MÜHENDİSLİK LAB [T]</span>
-                </button>
-                <button id="btn-drive-mode" class="px-2.5 py-1.5 text-[11px] 2xl:text-xs rounded-lg font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition flex items-center gap-1.5 shadow">
-                    <span class="w-2 h-2 rounded-full bg-white animate-pulse"></span>
+                <button id="btn-drive-mode" type="button" class="px-2.5 py-1 rounded-md font-semibold bg-emerald-600/90 hover:bg-emerald-500 text-white border border-emerald-400/40 transition flex items-center gap-1.5" title="Otonom / Manuel Geçişi [SPACE]">
+                    <span class="w-1.5 h-1.5 rounded-full bg-white animate-pulse"></span>
                     <span id="txt-drive-mode">OTONOM</span>
                 </button>
-                <button id="btn-connect-esp32" class="px-2 py-1.5 text-[11px] 2xl:text-xs rounded-lg font-bold bg-amber-600 hover:bg-amber-500 text-white transition flex items-center gap-1 shadow">
-                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                <button id="btn-connect-esp32" type="button" class="px-2 py-1 rounded-md font-medium bg-[#111824] hover:bg-amber-950/50 text-amber-300 border border-amber-500/35 transition flex items-center gap-1" title="ESP32 Seri Port Bağlantısı (Web Serial)">
+                    <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
                     <span id="txt-esp32-btn">ESP32</span>
+                </button>
+                <button id="btn-toggle-lab" type="button" aria-expanded="true" aria-controls="engineering-drawer" class="px-2.5 py-1 rounded-md font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/45 hover:bg-cyan-500/25 transition flex items-center gap-1.5" title="Mühendislik Panelini Göster/Gizle [T]">
+                    <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M4 5h16a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6a1 1 0 011-1zm11 0v14"/></svg>
+                    <span>Lab [T]</span>
                 </button>
             </div>
         </header>
 
         <!-- ========================================================================= -->
-        <!-- 2. ORTA VİEWPORT ALANI (ÇİFT EKRAN KOKPİT)                                -->
+        <!-- 2. ORTA 3 SÜTUNLU DOCKED WORKSPACE (KAMERA+RADAR | 3B SAHNE | LAB PANELİ) -->
         <!-- ========================================================================= -->
-        <main id="main-viewport" class="flex-1 flex overflow-hidden relative">
+        <main id="main-viewport" class="flex-1 flex min-h-0 overflow-hidden bg-[#070a0f] relative">
 
-            <!-- SOL PANEL: 640x640 KAMERA PERSPEKTİFİ + CANLI YOLO11n ÇIKARIMI -->
-            <div id="left-panel" class="w-[470px] xl:w-[500px] 2xl:w-[640px] shrink-0 bg-black flex flex-col border-r border-slate-800 relative z-10 transition-all duration-300">
-                <!-- Sol Panel Başlık -->
-                <div class="h-8 bg-slate-900 px-3 flex items-center justify-between text-xs font-bold border-b border-slate-800">
-                    <span class="text-slate-300 flex items-center gap-1.5">
-                        <span class="w-2 h-2 rounded-full bg-rose-500"></span>
-                        CANLI REALSENSE KAMERA (640x640) + YOLO11n AI
-                    </span>
-                    <span id="yolo-fps" class="text-cyan-400 font-mono">AI: 45 FPS</span>
-                </div>
+            <!-- SÜTUN 1: SOL SENSÖR PANELİ (CANLI KAMERA + ALTINA SABİT 2B RADAR) -->
+            <section id="left-panel" aria-label="Kamera ve 2B Pist Radarı" class="w-[310px] xl:w-[360px] 2xl:w-[420px] shrink-0 bg-[#0c1119] border-r border-slate-800/90 flex flex-col min-h-0 overflow-hidden z-10">
+                <!-- Üst: Kamera & YOLO11n -->
+                <div class="flex-1 min-h-0 flex flex-col">
+                    <div class="h-8 px-2.5 bg-[#0a0f17] border-b border-slate-800/90 flex items-center justify-between gap-2 shrink-0">
+                        <span class="text-[11px] font-semibold text-slate-200 tracking-wide flex items-center gap-1.5 min-w-0">
+                            <span class="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
+                            <span class="truncate">REALSENSE 640×640 · YOLO11n</span>
+                        </span>
+                        <span id="yolo-fps" class="text-[10px] font-mono text-cyan-400 whitespace-nowrap shrink-0">AI: 45 FPS</span>
+                    </div>
 
-                <!-- Kamera Canvas ve YOLO Katmanı -->
-                <div class="relative flex-1 bg-black overflow-hidden flex items-center justify-center">
-                    <canvas id="camera-canvas" width="640" height="640" class="w-full h-full object-contain"></canvas>
-                    <canvas id="yolo-overlay-canvas" width="640" height="640" class="absolute inset-0 w-full h-full object-contain pointer-events-none"></canvas>
+                    <div class="relative flex-1 min-h-0 bg-black flex items-center justify-center overflow-hidden">
+                        <canvas id="camera-canvas" width="640" height="640" class="w-full h-full object-contain"></canvas>
+                        <canvas id="yolo-overlay-canvas" width="640" height="640" class="absolute inset-0 w-full h-full object-contain pointer-events-none"></canvas>
+                    </div>
 
-                    <!-- Kamera Üzeri HUD Rozeti -->
-                    <div class="absolute bottom-3 left-3 right-3 glass-panel px-3 py-1.5 rounded-lg flex items-center justify-between text-xs pointer-events-none border border-slate-700">
-                        <div class="flex items-center gap-2">
-                            <span id="hud-cam-status" class="px-2 py-0.5 rounded font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">PİST: GÜVENLİ</span>
-                            <span id="hud-cam-laterr" class="text-slate-200">Sapma: +0.00m</span>
+                    <!-- Docked Kamera Durum Şeridi (Görüntünün üstünü kapatmaz) -->
+                    <div class="px-2.5 py-1.5 bg-[#0a0f17] border-t border-slate-800/80 flex items-center justify-between gap-2 text-[10px] shrink-0">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span id="hud-cam-status" class="px-1.5 py-0.5 rounded font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/35 whitespace-nowrap">PİST: GÜVENLİ</span>
+                            <span id="hud-cam-laterr" class="text-slate-200 font-mono whitespace-nowrap">Sapma: +0.00m</span>
                         </div>
-                        <div class="text-slate-400 font-mono text-[11px]" id="hud-cam-walls">
-                            Sol: 1.2m | Sağ: 1.2m
-                        </div>
+                        <span id="hud-cam-walls" class="text-slate-400 font-mono whitespace-nowrap">Sol: 1.2m | Sağ: 1.2m</span>
                     </div>
                 </div>
-            </div>
 
-            <!-- SAĞ PANEL: 3B THREE.JS WEBGL SAHNESİ -->
-            <div id="right-panel" class="flex-1 relative bg-slate-950 overflow-hidden">
+                <!-- Alt: Sabit 2B Pist Radarı & Pist Düzenleyici (3B sahneyi kapatmaz) -->
+                <div class="shrink-0 p-2.5 bg-[#090d14] border-t border-slate-800/90 flex flex-col gap-1.5">
+                    <div class="flex items-center justify-between gap-2 text-[10px]">
+                        <span class="font-semibold uppercase tracking-wider text-slate-400">2B Pist Radarı</span>
+                        <div class="flex items-center gap-1.5">
+                            <button id="btn-track-edit" type="button" class="px-1.5 py-0.5 rounded bg-[#161f2e] hover:bg-slate-700 text-[10px] font-medium text-amber-300 border border-slate-700 transition">✏️ Pist Düzenle</button>
+                            <span id="radar-lap" class="text-emerald-400 font-mono font-semibold">TUR: 1</span>
+                        </div>
+                    </div>
+                    <canvas id="radar-canvas" width="220" height="135" class="w-full aspect-[220/135] block rounded-md bg-[#05080d] border border-slate-800 cursor-crosshair"></canvas>
+                </div>
+            </section>
+
+            <!-- SÜTUN 2: ORTA 3B WEBGL SAHNESİ (TAMAMEN AÇIK VE ENGELSİZ) -->
+            <section id="right-panel" aria-label="3B Simülasyon Sahnesi" class="flex-1 relative min-w-0 bg-[#070a0f] overflow-hidden">
                 <canvas id="three-canvas" class="w-full h-full block"></canvas>
 
-                <!-- Sağ Üst: Engel ve Trafik Görev Levhası Yerleştirme Araç Kutusu -->
-                <div class="absolute top-3 left-3 glass-panel p-2 rounded-xl shadow-2xl flex flex-col gap-1 border border-slate-700/60 z-10 max-w-[calc(100%-275px)]">
-                    <div class="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-1 flex justify-between gap-2">
-                        <span class="truncate">Engel & Görev Levhası Ekle</span>
-                        <span id="active-mission-badge" class="text-emerald-400 whitespace-nowrap">GÖREV: YARIŞ</span>
-                        <span id="f1tenth-cpp-badge" class="hidden normal-case px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-mono text-[10px] whitespace-nowrap">C++17 F1TENTH</span>
+                <!-- Sol Üst: İnce Görev/Tur/C++17 Şeridi + Açılır Engel/Levha Popover -->
+                <div class="absolute top-3 left-3 z-10 flex flex-col items-start gap-1.5 max-w-[calc(100%-1.5rem)] pointer-events-none">
+                    <div class="flex flex-wrap items-center gap-1.5 pointer-events-auto">
+                        <div class="glass-hud px-2.5 py-1 rounded-lg flex items-center gap-2 text-[11px]">
+                            <span id="active-mission-badge" class="font-semibold text-emerald-400 whitespace-nowrap">GÖREV: YARIŞ</span>
+                            <span class="text-slate-700" aria-hidden="true">|</span>
+                            <span id="lap-timer-hud" class="font-mono text-slate-200 whitespace-nowrap">TUR: 0.0s | EN İYİ: --.-s</span>
+                        </div>
+                        <span id="f1tenth-cpp-badge" class="hidden glass-hud px-2.5 py-1 rounded-lg border-cyan-500/45 text-cyan-300 font-mono text-[11px] font-medium whitespace-nowrap">C++17 F1TENTH</span>
+                        <button id="btn-toggle-palette" type="button" aria-expanded="false" aria-controls="obstacle-palette-popover" class="glass-hud px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-200 hover:text-white hover:border-cyan-500/50 transition flex items-center gap-1 whitespace-nowrap">
+                            <span>+ Engel / Levha</span>
+                        </button>
                     </div>
-                    <div class="grid grid-cols-5 2xl:grid-cols-7 gap-1">
-                        <button data-tool="0" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-500/30 whitespace-nowrap">1: RC Araç</button>
-                        <button data-tool="1" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-blue-600 text-white border border-blue-400 shadow whitespace-nowrap">2: Kutu</button>
-                        <button data-tool="2" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-orange-400 border border-orange-500/30 whitespace-nowrap">3: Koni</button>
-                        <button data-tool="3" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-green-400 border border-green-500/30 whitespace-nowrap">4: Yaya</button>
-                        <button data-tool="4" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-red-400 border border-red-500/30 whitespace-nowrap">5: DUR</button>
-                        <button data-tool="5" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-blue-300 border border-blue-500/30 whitespace-nowrap">6: Yaya Gçd</button>
-                        <button data-tool="6" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-400 border border-sky-500/30 whitespace-nowrap">7: PARK</button>
-                        <button data-tool="7" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-yellow-400 border border-yellow-500/30 whitespace-nowrap">8: Öncelik</button>
-                        <button data-tool="8" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/30 whitespace-nowrap">9: Oto.Giriş</button>
-                        <button data-tool="9" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-teal-400 border border-teal-500/30 whitespace-nowrap">0: Oto.Çıkış</button>
-                        <button data-tool="10" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-rose-400 border border-rose-500/30 whitespace-nowrap">Q: Girilmez</button>
-                        <button data-tool="11" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-purple-400 border border-purple-500/30 whitespace-nowrap">E: Işık (K)</button>
-                        <button data-tool="14" class="tool-btn px-1.5 py-0.5 rounded text-[10px] 2xl:text-xs font-bold bg-slate-800 hover:bg-slate-700 text-lime-400 border border-lime-500/30 whitespace-nowrap">Y: Işık (Y)</button>
-                    </div>
-                    <div class="text-[10px] text-slate-400 px-1 mt-0.5 flex justify-between gap-2">
-                        <span class="truncate">Sol Tık: Ekle | Sağ Tık: Sil | [P]: Park</span>
-                        <span id="lap-timer-hud" class="text-cyan-300 font-mono whitespace-nowrap">Tur: 0.00s | En İyi: --</span>
+
+                    <!-- Açılır Engel ve Görev Levhası Paleti -->
+                    <div id="obstacle-palette-popover" class="hidden pointer-events-auto glass-hud p-2.5 rounded-lg w-[460px] max-w-full flex flex-col gap-1.5 shadow-2xl">
+                        <div class="flex items-center justify-between gap-2 text-[10px]">
+                            <span class="font-semibold uppercase tracking-wider text-slate-300">Engel &amp; Görev Levhası Ekle</span>
+                            <span class="text-slate-400">Sol Tık: Ekle · Sağ Tık: Sil · [P]: Park</span>
+                        </div>
+                        <div class="grid grid-cols-5 gap-1">
+                            <button data-tool="0" type="button" class="tool-btn px-1.5 py-1 rounded text-[11px] font-medium bg-[#111824] hover:bg-[#1a2436] text-amber-300 border border-slate-700/80 whitespace-nowrap transition">1: RC Araç</button>
+                            <button data-tool="1" type="button" class="tool-btn px-1.5 py-1 rounded text-[11px] font-semibold bg-cyan-500/20 text-cyan-200 border border-cyan-400/60 whitespace-nowrap transition">2: Kutu</button>
+                            <button data-tool="2" type="button" class="tool-btn px-1.5 py-1 rounded text-[11px] font-medium bg-[#111824] hover:bg-[#1a2436] text-orange-300 border border-slate-700/80 whitespace-nowrap transition">3: Koni</button>
+                            <button data-tool="3" type="button" class="tool-btn px-1.5 py-1 rounded text-[11px] font-medium bg-[#111824] hover:bg-[#1a2436] text-emerald-300 border border-slate-700/80 whitespace-nowrap transition">4: Yaya</button>
+                            <button data-tool="4" type="button" class="tool-btn px-1.5 py-1 rounded text-[11px] font-medium bg-[#111824] hover:bg-[#1a2436] text-rose-300 border border-slate-700/80 whitespace-nowrap transition">5: DUR</button>
+                            <button data-tool="5" type="button" class="tool-btn px-1.5 py-1 rounded text-[11px] font-medium bg-[#111824] hover:bg-[#1a2436] text-sky-300 border border-slate-700/80 whitespace-nowrap transition">6: Yaya Gçd</button>
+                            <button data-tool="6" type="button" class="tool-btn px-1.5 py-1 rounded text-[11px] font-medium bg-[#111824] hover:bg-[#1a2436] text-cyan-300 border border-slate-700/80 whitespace-nowrap transition">7: PARK</button>
+                            <button data-tool="7" type="button" class="tool-btn px-1.5 py-1 rounded text-[11px] font-medium bg-[#111824] hover:bg-[#1a2436] text-yellow-300 border border-slate-700/80 whitespace-nowrap transition">8: Öncelik</button>
+                            <button data-tool="8" type="button" class="tool-btn px-1.5 py-1 rounded text-[11px] font-medium bg-[#111824] hover:bg-[#1a2436] text-emerald-300 border border-slate-700/80 whitespace-nowrap transition">9: Oto.Giriş</button>
+                            <button data-tool="9" type="button" class="tool-btn px-1.5 py-1 rounded text-[11px] font-medium bg-[#111824] hover:bg-[#1a2436] text-teal-300 border border-slate-700/80 whitespace-nowrap transition">0: Oto.Çıkış</button>
+                            <button data-tool="10" type="button" class="tool-btn px-1.5 py-1 rounded text-[11px] font-medium bg-[#111824] hover:bg-[#1a2436] text-rose-300 border border-slate-700/80 whitespace-nowrap transition">Q: Girilmez</button>
+                            <button data-tool="11" type="button" class="tool-btn px-1.5 py-1 rounded text-[11px] font-medium bg-[#111824] hover:bg-[#1a2436] text-rose-400 border border-slate-700/80 whitespace-nowrap transition">E: Işık (K)</button>
+                            <button data-tool="14" type="button" class="tool-btn px-1.5 py-1 rounded text-[11px] font-medium bg-[#111824] hover:bg-[#1a2436] text-lime-300 border border-slate-700/80 whitespace-nowrap transition">Y: Işık (Y)</button>
+                        </div>
                     </div>
                 </div>
 
-                <!-- Sol Alt: Avrupa Yarışma Modu Seçici & Canlı Kural Hakemi HUD -->
-                <div id="referee-hud" class="absolute bottom-3 left-3 glass-panel p-2.5 rounded-xl shadow-2xl border border-cyan-500/35 z-10 w-[360px] max-w-[calc(100%-1.5rem)] space-y-2">
-                    <div class="flex items-center justify-between gap-2">
-                        <div class="flex items-center gap-1.5">
-                            <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
-                            <span class="text-[10px] font-bold text-cyan-300 uppercase tracking-wider">Avrupa Yarışma Hakemi</span>
-                        </div>
-                        <div class="flex items-center gap-1.5">
-                            <select id="sel-competition-profile" class="bg-slate-900 text-slate-100 text-[11px] font-bold px-2 py-0.5 rounded border border-slate-700 focus:outline-none focus:border-cyan-400">
-                                <option value="default">Default</option>
-                                <option value="bfmc_smart_city">BFMC Smart City</option>
-                                <option value="carolo_cup">Carolo-Cup White-Line</option>
-                                <option value="roboracer_f1tenth">RoboRacer / F1TENTH</option>
-                            </select>
-                            <button id="btn-reset-referee" title="Hakem Skorunu Sıfırla" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 border border-slate-700">↺</button>
-                        </div>
-                    </div>
-                    <div class="grid grid-cols-4 gap-1.5 text-center">
-                        <div class="bg-slate-950/80 rounded-lg px-2 py-1 border border-slate-800">
-                            <div class="text-[9px] text-slate-400">SKOR</div>
-                            <div id="ref-score" class="text-sm font-bold text-emerald-400 font-mono">100</div>
-                        </div>
-                        <div class="bg-slate-950/80 rounded-lg px-2 py-1 border border-slate-800">
-                            <div class="text-[9px] text-slate-400">CEZALAR</div>
-                            <div id="ref-penalties" class="text-sm font-bold text-slate-200 font-mono">0</div>
-                        </div>
-                        <div class="bg-slate-950/80 rounded-lg px-2 py-1 border border-slate-800">
-                            <div class="text-[9px] text-slate-400">BAYRAK</div>
-                            <div id="ref-flags" class="text-sm font-bold text-cyan-300 font-mono">0/3</div>
-                        </div>
-                        <div class="bg-slate-950/80 rounded-lg px-2 py-1 border border-slate-800">
-                            <div class="text-[9px] text-slate-400">TUR / SEKTÖR</div>
-                            <div id="ref-lap-sector" class="text-[11px] font-bold text-amber-300 font-mono mt-0.5">T1 • S1/4</div>
-                        </div>
-                    </div>
-                    <div class="grid grid-cols-5 gap-1 text-[10px] font-mono text-center">
-                        <div class="bg-slate-900/80 rounded px-1 py-0.5 border border-slate-800/80 text-slate-300" title="DUR Levhası Uyumu (Uyum/İhlal)">DUR <span id="ref-stop-stat" class="text-emerald-400 font-bold">0/0</span></div>
-                        <div class="bg-slate-900/80 rounded px-1 py-0.5 border border-slate-800/80 text-slate-300" title="Kırmızı Işık İhlali">IŞIK <span id="ref-red-stat" class="text-emerald-400 font-bold">0</span></div>
-                        <div class="bg-slate-900/80 rounded px-1 py-0.5 border border-slate-800/80 text-slate-300" title="Yaya Yol Verme (Uyum/İhlal)">YAYA <span id="ref-ped-stat" class="text-emerald-400 font-bold">0/0</span></div>
-                        <div class="bg-slate-900/80 rounded px-1 py-0.5 border border-slate-800/80 text-slate-300" title="Şerit İhlali">ŞERİT <span id="ref-lane-stat" class="text-emerald-400 font-bold">0</span></div>
-                        <div class="bg-slate-900/80 rounded px-1 py-0.5 border border-slate-800/80 text-slate-300" title="Duvar Teması">DUVAR <span id="ref-wall-stat" class="text-emerald-400 font-bold">0</span></div>
-                    </div>
-                    <div class="flex items-center justify-between text-[10px] px-1">
-                        <span id="ref-profile-desc" class="text-slate-400 truncate max-w-[215px]">Standart Pist Kuralları Aktif</span>
-                        <span id="ref-last-event" class="text-emerald-400 font-bold font-mono">TEMİZ SÜRÜŞ</span>
-                    </div>
-                </div>
-
-                <!-- Sağ Alt: Canlı Hayalet Araç (Ghost-Car) Delta Karşılaştırma Rozeti -->
-                <div id="ghost-delta-hud" class="hidden absolute bottom-[11.5rem] right-3 2xl:bottom-3 glass-panel px-3 py-2 rounded-xl shadow-2xl border border-cyan-500/45 z-10 text-xs font-mono space-y-1">
+                <!-- Sol Alt: Canlı Hayalet Araç (Ghost-Car) Delta Karşılaştırma Rozeti -->
+                <div id="ghost-delta-hud" class="hidden absolute bottom-3 left-3 glass-hud px-3 py-2 rounded-lg border-cyan-500/40 z-10 text-xs font-mono space-y-1">
                     <div class="flex items-center justify-between gap-3 border-b border-slate-800 pb-1">
-                        <span class="text-[10px] font-bold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
-                            <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
+                        <span class="text-[10px] font-semibold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
+                            <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
                             GHOST DELTA
                         </span>
                         <span id="hud-ghost-source" class="text-[10px] text-slate-400">JSONL</span>
@@ -247,198 +262,194 @@
                         <span id="hud-ghost-dd" class="font-bold text-amber-300">ΔMesafe: 0.00m</span>
                     </div>
                 </div>
+            </section>
 
-                <!-- Sağ Üst Köşe: 2B Kuşbakışı Radar Haritası & Pist Editörü -->
-                <div class="absolute top-3 right-3 glass-panel p-2.5 rounded-xl shadow-2xl border border-slate-700/60 z-10">
-                    <div class="text-[11px] font-bold text-slate-400 mb-1 flex items-center justify-between gap-2">
-                        <span>2B PİST RADARI</span>
-                        <button id="btn-track-edit" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-amber-300 border border-slate-700">✏️ Pist Düzenle</button>
-                        <span id="radar-lap" class="text-emerald-400 font-mono">TUR: 1</span>
+            <!-- SÜTUN 3: SAĞ DOCKED MÜHENDİSLİK PANELİ (VARSAYILAN AÇIK) -->
+            <aside id="engineering-drawer" aria-label="Mühendislik ve Kalibrasyon Paneli" class="w-[325px] xl:w-[352px] 2xl:w-[380px] shrink-0 bg-[#0c1119] border-l border-slate-800/90 flex flex-col min-h-0 overflow-hidden z-10">
+                <!-- Panel Başlığı -->
+                <div class="h-9 px-3 bg-[#0a0f17] border-b border-slate-800/90 flex items-center justify-between shrink-0">
+                    <div class="flex items-center gap-2">
+                        <span class="w-1.5 h-4 rounded-sm bg-cyan-400" aria-hidden="true"></span>
+                        <h2 class="text-[11px] font-semibold tracking-wider uppercase text-slate-200">Mühendislik Paneli</h2>
                     </div>
-                    <canvas id="radar-canvas" width="220" height="135" class="rounded bg-slate-950 border border-slate-800 cursor-crosshair"></canvas>
+                    <button id="btn-close-lab" type="button" aria-label="Mühendislik Panelini Gizle" title="Paneli Gizle [T]" class="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 text-xs font-semibold transition">✕</button>
                 </div>
 
-                <!-- MÜHENDİSLİK LABORATUVARI AÇILIR PANELİ (6 GELİŞMİŞ ÖZELLİK KONTROL MERKEZİ) -->
-                <div id="engineering-drawer" class="hidden absolute top-16 right-3 bottom-3 w-[370px] glass-panel rounded-2xl shadow-2xl border border-indigo-500/40 z-20 flex flex-col overflow-hidden">
-                    <div class="bg-slate-900/95 px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between">
-                        <span class="text-xs font-bold text-indigo-300 tracking-wide">⚙️ MÜHENDİSLİK & KALİBRASYON LAB</span>
-                        <button id="btn-close-lab" class="text-slate-400 hover:text-white text-xs font-bold px-1.5">✕</button>
+                <!-- 3 Sekmeli Navigasyon -->
+                <div class="px-2.5 py-2 bg-[#090d14] border-b border-slate-800/80 shrink-0">
+                    <div role="tablist" aria-label="Mühendislik Paneli Sekmeleri" class="grid grid-cols-3 gap-1 bg-[#070a0f] p-0.5 rounded-lg border border-slate-800 text-[11px]">
+                        <button type="button" role="tab" id="tab-btn-kontrol" data-lab-tab="kontrol" aria-selected="true" aria-controls="lab-pane-kontrol" class="lab-tab-btn px-2 py-1 rounded-md font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition">Kontrol</button>
+                        <button type="button" role="tab" id="tab-btn-analiz" data-lab-tab="analiz" aria-selected="false" aria-controls="lab-pane-analiz" class="lab-tab-btn px-2 py-1 rounded-md font-medium text-slate-400 hover:text-slate-200 border border-transparent transition">Analiz</button>
+                        <button type="button" role="tab" id="tab-btn-kayit" data-lab-tab="kayit" aria-selected="false" aria-controls="lab-pane-kayit" class="lab-tab-btn px-2 py-1 rounded-md font-medium text-slate-400 hover:text-slate-200 border border-transparent transition">Kayıt &amp; Araç</button>
                     </div>
+                </div>
 
-                    <div class="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
-                        <!-- 1. CANLI PID / FTG KONTROLCÜ SLIDERLARI -->
-                        <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-2">
-                            <div class="font-bold text-cyan-400 flex justify-between">
-                                <span>1. CANLI KONTROLCÜ & FTG AYARLARI</span>
-                                <button id="btn-reset-tuning" class="text-[10px] text-slate-400 hover:text-white underline">Sıfırla</button>
-                            </div>
-                            <div>
-                                <div class="flex justify-between text-[11px]"><span class="text-slate-400">Lookahead Mesafesi (L_d):</span><span id="val-lookahead" class="font-mono text-white">1.00x</span></div>
-                                <input id="sld-lookahead" type="range" min="0.5" max="2.0" step="0.05" value="1.0" class="w-full accent-cyan-400 h-1.5 bg-slate-800 rounded-lg">
-                            </div>
-                            <div>
-                                <div class="flex justify-between text-[11px]"><span class="text-slate-400">Safety Bubble Yarıçapı (R_car):</span><span id="val-bubble" class="font-mono text-white">0.18 m</span></div>
-                                <input id="sld-bubble" type="range" min="0.10" max="0.40" step="0.01" value="0.18" class="w-full accent-cyan-400 h-1.5 bg-slate-800 rounded-lg">
-                            </div>
-                            <div>
-                                <div class="flex justify-between text-[11px]"><span class="text-slate-400">Disparity Sıçrama Eşiği:</span><span id="val-disparity" class="font-mono text-white">0.35 m</span></div>
-                                <input id="sld-disparity" type="range" min="0.15" max="0.80" step="0.05" value="0.35" class="w-full accent-cyan-400 h-1.5 bg-slate-800 rounded-lg">
-                            </div>
-                            <div>
-                                <div class="flex justify-between text-[11px]"><span class="text-slate-400">Maksimum Hız Limiti:</span><span id="val-maxspeed" class="font-mono text-white">9.5 m/s</span></div>
-                                <input id="sld-maxspeed" type="range" min="2.0" max="12.0" step="0.5" value="9.5" class="w-full accent-cyan-400 h-1.5 bg-slate-800 rounded-lg">
-                            </div>
-                            <div>
-                                <div class="flex justify-between text-[11px]"><span class="text-slate-400">TTC Acil Fren Eşiği:</span><span id="val-ttc" class="font-mono text-white">0.35 sn</span></div>
-                                <input id="sld-ttc" type="range" min="0.15" max="1.00" step="0.05" value="0.35" class="w-full accent-cyan-400 h-1.5 bg-slate-800 rounded-lg">
-                            </div>
-                        </div>
+                <!-- Kaydırılabilir Sekme İçeriği -->
+                <div class="flex-1 overflow-y-auto p-2.5 text-xs">
 
-                        <!-- 2. SIM-TO-REAL SENSÖR GÜRÜLTÜSÜ & DRIFT FİZİĞİ -->
-                        <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-2">
-                            <div class="font-bold text-amber-400">2. SIM-TO-REAL GÜRÜLTÜ & LASTİK DRIFT FİZİĞİ</div>
-                            <div>
-                                <div class="flex justify-between text-[11px]"><span class="text-slate-400">LiDAR Gaussian Gürültü (±cm):</span><span id="val-lidar-noise" class="font-mono text-white">0.0 cm</span></div>
-                                <input id="sld-lidar-noise" type="range" min="0.0" max="8.0" step="0.5" value="0.0" class="w-full accent-amber-400 h-1.5 bg-slate-800 rounded-lg">
+                    <!-- SEKME 1: KONTROL & C++17 -->
+                    <div id="lab-pane-kontrol" role="tabpanel" aria-labelledby="tab-btn-kontrol" class="space-y-2.5">
+                        <!-- 7B. F1TENTH C++17 BEYİN KÖPRÜSÜ -->
+                        <div class="pit-card p-2.5 border-l-2 border-l-cyan-400 space-y-1.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-[11px] font-semibold uppercase tracking-wide text-cyan-300">7B. F1TENTH C++17 Beyin Köprüsü</span>
+                                <input id="chk-f1tenth-cpp-brain" type="checkbox" checked class="accent-cyan-400 w-3.5 h-3.5 cursor-pointer">
                             </div>
-                            <div>
-                                <div class="flex justify-between text-[11px]"><span class="text-slate-400">Asfalt Tutunma (Grip / Drift):</span><span id="val-grip" class="font-mono text-white">1.00 (Kuru)</span></div>
-                                <input id="sld-grip" type="range" min="0.35" max="1.20" step="0.05" value="1.00" class="w-full accent-amber-400 h-1.5 bg-slate-800 rounded-lg">
-                            </div>
-                        </div>
-
-                        <!-- 3. CANLI OSİLOSKOP & ÇİFT YÖNLÜ ESP32 HIL TELEMETRİ -->
-                        <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-1.5">
-                            <div class="font-bold text-emerald-400 flex justify-between">
-                                <span>3. CANLI OSİLOSKOP (HIZ & SERVO)</span>
-                                <span id="esp32-rx-badge" class="text-[10px] text-slate-400 font-mono">Bat: 12.4V | IMU: 0.0°</span>
-                            </div>
-                            <canvas id="oscilloscope-canvas" width="320" height="90" class="w-full rounded bg-black border border-slate-800"></canvas>
-                            <div class="flex justify-between text-[10px] font-mono">
-                                <span class="text-cyan-400">▬ Gerçek Hız</span>
-                                <span class="text-emerald-400">--- Hedef Hız</span>
-                                <span class="text-amber-400">▬ Direksiyon</span>
-                            </div>
-                        </div>
-
-                        <!-- 4. OTOMATİK YOLO VERİ SETİ ÜRETİCİ -->
-                        <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-2">
-                            <div class="font-bold text-rose-400 flex justify-between">
-                                <span>4. YOLO11n OTO-ETİKETLEYİCİ</span>
-                                <span id="lbl-dataset-count" class="font-mono text-white">0 Kare</span>
-                            </div>
-                            <div class="grid grid-cols-3 gap-1.5">
-                                <button id="btn-snap-one" class="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-bold">📸 Tek Kare</button>
-                                <button id="btn-download-zip" class="px-2 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-white font-bold">📦 ZIP İndir</button>
-                                <button id="btn-clear-dataset" class="px-2 py-1.5 rounded bg-rose-900/70 hover:bg-rose-800 text-rose-200 font-bold">🗑️ Temizle</button>
-                            </div>
-                        </div>
-
-                        <!-- 5. HAYALET ARAÇ (GHOST CAR) & PİST EDİTÖRÜ -->
-                        <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-2">
-                            <div class="font-bold text-cyan-400 flex justify-between">
-                                <span>5. ZAMAN YARIŞI & HAYALET ARAÇ</span>
-                                <input id="chk-ghost" type="checkbox" checked class="accent-cyan-400">
-                            </div>
-                            <div class="text-[11px] text-slate-400">
-                                En iyi turunuz veya yüklediğiniz referans JSONL sürüşü şeffaf <span class="text-cyan-300 font-semibold">Turkuaz Hayalet Araç (Ghost Car)</span> olarak sizinle yarışır.
-                            </div>
-                            <div class="pt-1.5 border-t border-slate-800 space-y-1.5">
-                                <div class="flex items-center justify-between text-[10px]">
-                                    <span class="text-cyan-300 font-bold">👻 Ghost-Car Referans JSONL</span>
-                                    <span id="lbl-ghost-status" class="font-mono text-slate-400">En İyi Tur</span>
-                                </div>
-                                <div class="flex items-center gap-1.5">
-                                    <input id="inp-ghost-jsonl" type="file" accept=".jsonl,.json,.txt" class="block flex-1 min-w-0 text-[10px] text-slate-300 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-[10px] file:font-bold file:bg-slate-800 file:text-cyan-300 hover:file:bg-slate-700">
-                                    <button id="btn-clear-ghost-jsonl" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold shrink-0">Temizle</button>
-                                </div>
-                            </div>
-                            <button id="btn-trigger-park" class="w-full py-1.5 rounded bg-sky-700 hover:bg-sky-600 text-white font-bold">
-                                🅿️ OTONOM PARALEL PARK GÖREVİNİ BAŞLAT
-                            </button>
-                        </div>
-
-                        <!-- 6. DİNAMİK RAKİP AI SÜRÜCÜSÜ -->
-                        <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-2">
-                            <div class="font-bold text-cyan-400 flex justify-between items-center">
-                                <span>6. DİNAMİK RAKİP AI SÜRÜCÜSÜ</span>
-                                <input id="chk-ai-rivals" type="checkbox" checked class="accent-cyan-400">
-                            </div>
-                            <label for="chk-ai-rivals" class="text-[11px] text-slate-300 flex items-center gap-1.5 cursor-pointer">
-                                <span>🤖 Rakipleri Kendi AI Modelimizle Sür</span>
+                            <label for="chk-f1tenth-cpp-brain" class="text-[11px] text-slate-200 flex items-center gap-1.5 cursor-pointer font-medium">
+                                <span>Gerçek C++17 F1TenthBrain (Box-iLQR + EKF + CBF)</span>
                             </label>
-                            <div class="text-[10px] text-slate-400">
-                                Aktifken pistteki rakip RC araçlar 16 sektör LiDAR, kavisli TTC ve kural algılama ile tam otonom yarışır. Kapalıyken klasik waypoint takibi yapılır.
+                            <div class="text-[10px] text-slate-400 leading-relaxed">
+                                <strong class="text-slate-300">RoboRacer / F1TENTH</strong> profilinde araç <code class="font-mono text-cyan-300/90">/api/f1tenth_step</code> üzerinden derlenmiş C++17 çekirdeğiyle sürülür; bağlantı yoksa JS yedeğine döner.
                             </div>
                         </div>
 
                         <!-- 7. YARIŞMA MODU — SAF SENSÖR (ORACLESİZ) -->
-                        <div class="bg-slate-950/80 p-2.5 rounded-xl border border-emerald-500/40 space-y-2">
-                            <div class="font-bold text-emerald-400 flex justify-between items-center">
-                                <span>7. YARIŞMA MODU — SAF SENSÖR (ORACLESİZ)</span>
-                                <input id="chk-pure-sensor" type="checkbox" checked class="accent-emerald-400">
+                        <div class="pit-card p-2.5 border-l-2 border-l-emerald-400 space-y-1.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-[11px] font-semibold text-emerald-400">7. YARIŞMA MODU — SAF SENSÖR (ORACLESİZ)</span>
+                                <input id="chk-pure-sensor" type="checkbox" checked class="accent-emerald-400 w-3.5 h-3.5 cursor-pointer">
                             </div>
-                            <label for="chk-pure-sensor" class="text-[11px] text-slate-300 flex items-center gap-1.5 cursor-pointer">
-                                <span>📡 Sıfır Pist Ezberi (270° LiDAR + GPU ONNX)</span>
+                            <label for="chk-pure-sensor" class="text-[11px] text-slate-200 flex items-center gap-1.5 cursor-pointer font-medium">
+                                <span>Sıfır Pist Ezberi (270° LiDAR + GPU ONNX)</span>
                             </label>
-                            <div class="text-[10px] text-slate-400">
-                                Aktifken CENTERLINE, OPT_SPEEDS, OPT_OFFSETS ve OBSTACLES tamamen devre dışı bırakılır; araç yalnızca canlı 270° LiDAR ve GPU ONNX (/api/gpu_yolo_infer: pure_onnx: true, gt_boxes: []) ile yarışır.
+                            <div class="text-[10px] text-slate-400 leading-relaxed">
+                                Aktifken CENTERLINE, OPT_SPEEDS, OPT_OFFSETS ve OBSTACLES devre dışı kalır; araç yalnızca canlı 270° LiDAR ve GPU ONNX (<code class="font-mono text-slate-300">pure_onnx: true, gt_boxes: []</code>) ile yarışır.
                             </div>
                         </div>
 
-                        <!-- 7B. F1TENTH C++17 BEYİN KÖPRÜSÜ -->
-                        <div class="bg-slate-950/80 p-2.5 rounded-xl border border-cyan-500/40 space-y-2">
-                            <div class="font-bold text-cyan-300 flex justify-between items-center">
-                                <span>7B. F1TENTH C++17 BEYİN KÖPRÜSÜ</span>
-                                <input id="chk-f1tenth-cpp-brain" type="checkbox" checked class="accent-cyan-400">
+                        <!-- 1. CANLI PID / FTG KONTROLCÜ SLIDERLARI -->
+                        <div class="pit-card p-2.5 space-y-2">
+                            <div class="flex items-center justify-between">
+                                <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-200">1. Kontrolcü &amp; FTG Ayarları</span>
+                                <button id="btn-reset-tuning" type="button" class="text-[10px] font-medium text-cyan-400 hover:text-cyan-300 underline">Sıfırla</button>
                             </div>
-                            <label for="chk-f1tenth-cpp-brain" class="text-[11px] text-slate-300 flex items-center gap-1.5 cursor-pointer">
-                                <span>⚡ Gerçek C++17 F1TenthBrain (Box-iLQR + EKF + CBF)</span>
-                            </label>
-                            <div class="text-[10px] text-slate-400">
-                                <b>RoboRacer / F1TENTH</b> profili aktifken araç canlı olarak <code>/api/f1tenth_step</code> üzerinden derlenmiş C++17 çekirdeğinden sürülür; sunucu çevrimdışıysa otomatik JS yedeğine döner.
-                            </div>
-                        </div>
-
-                        <!-- 8. TELEMETRİ HALKA TAMPONU (JSONL) & TEKRAR OYNATMA -->
-                        <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-2">
-                            <div class="font-bold text-sky-400 flex justify-between items-center">
-                                <span>8. TELEMETRİ KAYIT TAMPONU (JSONL)</span>
-                                <span id="lbl-telemetry-count" class="font-mono text-white text-[10px]">0 / 15000 Kare</span>
-                            </div>
-                            <div class="text-[10px] text-slate-400">
-                                Son 15.000 simülasyon karesi halka tamponda tutulur ({t, x, y, heading, speed, steer, targetSpeed, minFront, status}).
-                            </div>
-                            <button id="btn-download-telemetry" class="w-full py-1.5 rounded bg-sky-700 hover:bg-sky-600 text-white font-bold">
-                                📥 Telemetri İndir (.jsonl)
-                            </button>
-                            <div class="pt-1.5 border-t border-slate-800 space-y-1.5">
-                                <div class="flex items-center justify-between text-[10px]">
-                                    <span class="text-cyan-300 font-bold">📼 JSONL Tekrar Oynatma (Replay)</span>
-                                    <span id="lbl-replay-status" class="font-mono text-slate-400">Hazır</span>
+                            <div class="space-y-2">
+                                <div>
+                                    <div class="flex justify-between text-[11px] mb-1"><label for="sld-lookahead" class="text-slate-400">Lookahead (L_d)</label><span id="val-lookahead" class="font-mono text-slate-100">1.00x</span></div>
+                                    <input id="sld-lookahead" type="range" min="0.5" max="2.0" step="0.05" value="1.0" class="pit-slider">
                                 </div>
-                                <input id="inp-replay-jsonl" type="file" accept=".jsonl,.json,.txt" class="block w-full text-[10px] text-slate-300 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-[10px] file:font-bold file:bg-slate-800 file:text-cyan-300 hover:file:bg-slate-700">
+                                <div>
+                                    <div class="flex justify-between text-[11px] mb-1"><label for="sld-bubble" class="text-slate-400">Safety Bubble (R_car)</label><span id="val-bubble" class="font-mono text-slate-100">0.18 m</span></div>
+                                    <input id="sld-bubble" type="range" min="0.10" max="0.40" step="0.01" value="0.18" class="pit-slider">
+                                </div>
+                                <div>
+                                    <div class="flex justify-between text-[11px] mb-1"><label for="sld-disparity" class="text-slate-400">Disparity Sıçrama Eşiği</label><span id="val-disparity" class="font-mono text-slate-100">0.35 m</span></div>
+                                    <input id="sld-disparity" type="range" min="0.15" max="0.80" step="0.05" value="0.35" class="pit-slider">
+                                </div>
+                                <div>
+                                    <div class="flex justify-between text-[11px] mb-1"><label for="sld-maxspeed" class="text-slate-400">Maksimum Hız Limiti</label><span id="val-maxspeed" class="font-mono text-slate-100">9.5 m/s</span></div>
+                                    <input id="sld-maxspeed" type="range" min="2.0" max="12.0" step="0.5" value="9.5" class="pit-slider">
+                                </div>
+                                <div>
+                                    <div class="flex justify-between text-[11px] mb-1"><label for="sld-ttc" class="text-slate-400">TTC Acil Fren Eşiği</label><span id="val-ttc" class="font-mono text-slate-100">0.35 sn</span></div>
+                                    <input id="sld-ttc" type="range" min="0.15" max="1.00" step="0.05" value="0.35" class="pit-slider">
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 2. SIM-TO-REAL SENSÖR GÜRÜLTÜSÜ & DRIFT FİZİĞİ -->
+                        <div class="pit-card p-2.5 space-y-2">
+                            <div class="text-[11px] font-semibold uppercase tracking-wide text-amber-300">2. Sim-to-Real &amp; Zemin Tutunma</div>
+                            <div>
+                                <div class="flex justify-between text-[11px] mb-1"><label for="sld-lidar-noise" class="text-slate-400">LiDAR Gaussian Gürültü</label><span id="val-lidar-noise" class="font-mono text-slate-100">0.0 cm</span></div>
+                                <input id="sld-lidar-noise" type="range" min="0.0" max="8.0" step="0.5" value="0.0" class="pit-slider pit-slider-amber">
+                            </div>
+                            <div>
+                                <div class="flex justify-between text-[11px] mb-1"><label for="sld-grip" class="text-slate-400">Asfalt Tutunma (Grip)</label><span id="val-grip" class="font-mono text-slate-100">1.00 (Kuru)</span></div>
+                                <input id="sld-grip" type="range" min="0.35" max="1.20" step="0.05" value="1.00" class="pit-slider pit-slider-amber">
+                            </div>
+                        </div>
+
+                        <!-- 6. DİNAMİK RAKİP AI SÜRÜCÜSÜ -->
+                        <div class="pit-card p-2.5 space-y-1.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-200">6. Dinamik Rakip AI</span>
+                                <input id="chk-ai-rivals" type="checkbox" checked class="accent-cyan-400 w-3.5 h-3.5 cursor-pointer">
+                            </div>
+                            <label for="chk-ai-rivals" class="text-[11px] text-slate-300 flex items-center gap-1.5 cursor-pointer">
+                                <span>Rakipleri Saf LiDAR AI ile Sür</span>
+                            </label>
+                            <div class="text-[10px] text-slate-400 leading-relaxed">
+                                Aktifken rakip araçlar 16 sektör LiDAR ve kavisli TTC ile otonom yarışır; kapalıyken klasik waypoint takibi yapılır.
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- SEKME 2: ANALİZ (HAKEM, OSİLOSKOP & 3B HEATMAP) -->
+                    <div id="lab-pane-analiz" role="tabpanel" aria-labelledby="tab-btn-analiz" class="hidden space-y-2.5">
+                        <!-- AVRUPA YARIŞMA HAKEMİ (DOCKED) -->
+                        <div id="referee-hud" class="pit-card p-2.5 space-y-2 border-l-2 border-l-cyan-400">
+                            <div class="flex items-center justify-between gap-2">
                                 <div class="flex items-center gap-1.5">
-                                    <button id="btn-replay-toggle" disabled class="px-2 py-1 rounded bg-slate-800 text-slate-400 text-[10px] font-bold disabled:opacity-40">▶ Oynat</button>
-                                    <button id="btn-replay-exit" disabled class="px-2 py-1 rounded bg-slate-800 text-slate-400 text-[10px] font-bold disabled:opacity-40">⏹ Canlıya Dön</button>
-                                    <input id="sld-replay-scrub" type="range" min="0" max="0" value="0" disabled class="flex-1 accent-cyan-400 h-1.5 bg-slate-800 rounded-lg">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
+                                    <span class="text-[11px] font-semibold text-cyan-300 uppercase tracking-wider">Avrupa Yarışma Hakemi</span>
                                 </div>
+                                <button id="btn-reset-referee" type="button" title="Hakem Skorunu Sıfırla" aria-label="Hakem Skorunu Sıfırla" class="px-1.5 py-0.5 rounded bg-[#161f2e] hover:bg-slate-700 text-[10px] text-slate-300 border border-slate-700 transition">↺ Sıfırla</button>
+                            </div>
+                            <select id="sel-competition-profile" aria-label="Hakem Yarışma Profili" class="w-full bg-[#070a0f] text-slate-100 text-[11px] font-medium px-2 py-1.5 rounded-md border border-slate-700 focus:outline-none focus:border-cyan-400">
+                                <option value="default">Default</option>
+                                <option value="bfmc_smart_city">BFMC Smart City</option>
+                                <option value="carolo_cup">Carolo-Cup White-Line</option>
+                                <option value="roboracer_f1tenth">RoboRacer / F1TENTH</option>
+                            </select>
+                            <div class="grid grid-cols-4 gap-1.5 text-center">
+                                <div class="bg-[#070a0f] rounded-md px-1.5 py-1.5 border border-slate-800/90">
+                                    <div class="text-[9px] font-semibold text-slate-500">SKOR</div>
+                                    <div id="ref-score" class="text-sm font-bold text-emerald-400 font-mono">100</div>
+                                </div>
+                                <div class="bg-[#070a0f] rounded-md px-1.5 py-1.5 border border-slate-800/90">
+                                    <div class="text-[9px] font-semibold text-slate-500">CEZA</div>
+                                    <div id="ref-penalties" class="text-sm font-bold text-slate-200 font-mono">0</div>
+                                </div>
+                                <div class="bg-[#070a0f] rounded-md px-1.5 py-1.5 border border-slate-800/90">
+                                    <div class="text-[9px] font-semibold text-slate-500">BAYRAK</div>
+                                    <div id="ref-flags" class="text-sm font-bold text-cyan-300 font-mono">0/3</div>
+                                </div>
+                                <div class="bg-[#070a0f] rounded-md px-1.5 py-1.5 border border-slate-800/90">
+                                    <div class="text-[9px] font-semibold text-slate-500">TUR/SEK</div>
+                                    <div id="ref-lap-sector" class="text-[11px] font-bold text-amber-300 font-mono mt-0.5">T1 • S1/4</div>
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-5 gap-1 text-[10px] font-mono text-center">
+                                <div class="bg-[#070a0f] rounded px-1 py-1 border border-slate-800/80 text-slate-400" title="DUR Levhası Uyumu (Uyum/İhlal)">DUR<div id="ref-stop-stat" class="text-emerald-400 font-bold">0/0</div></div>
+                                <div class="bg-[#070a0f] rounded px-1 py-1 border border-slate-800/80 text-slate-400" title="Kırmızı Işık İhlali">IŞIK<div id="ref-red-stat" class="text-emerald-400 font-bold">0</div></div>
+                                <div class="bg-[#070a0f] rounded px-1 py-1 border border-slate-800/80 text-slate-400" title="Yaya Yol Verme (Uyum/İhlal)">YAYA<div id="ref-ped-stat" class="text-emerald-400 font-bold">0/0</div></div>
+                                <div class="bg-[#070a0f] rounded px-1 py-1 border border-slate-800/80 text-slate-400" title="Şerit İhlali">ŞERİT<div id="ref-lane-stat" class="text-emerald-400 font-bold">0</div></div>
+                                <div class="bg-[#070a0f] rounded px-1 py-1 border border-slate-800/80 text-slate-400" title="Duvar Teması">DUVAR<div id="ref-wall-stat" class="text-emerald-400 font-bold">0</div></div>
+                            </div>
+                            <div class="flex items-center justify-between gap-2 text-[10px] pt-1 border-t border-slate-800/70">
+                                <span id="ref-profile-desc" class="text-slate-400 truncate min-w-0">Standart Pist Kuralları Aktif</span>
+                                <span id="ref-last-event" class="text-emerald-400 font-bold font-mono whitespace-nowrap shrink-0">TEMİZ SÜRÜŞ</span>
+                            </div>
+                        </div>
+
+                        <!-- 3. CANLI OSİLOSKOP & ÇİFT YÖNLÜ ESP32 HIL TELEMETRİ -->
+                        <div class="pit-card p-2.5 space-y-1.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-200">3. Canlı Osiloskop</span>
+                                <span id="esp32-rx-badge" class="text-[10px] text-slate-400 font-mono">Bat: 12.4V | IMU: 0.0°</span>
+                            </div>
+                            <canvas id="oscilloscope-canvas" width="320" height="90" class="w-full rounded bg-[#05080d] border border-slate-800 block"></canvas>
+                            <div class="flex justify-between text-[10px] font-mono pt-0.5">
+                                <span class="text-emerald-400">▬ Gerçek Hız</span>
+                                <span class="text-cyan-400">▬ Hedef Hız</span>
+                                <span class="text-amber-400">▬ Direksiyon</span>
                             </div>
                         </div>
 
                         <!-- 9. CANLI 3B YÖRÜNGE ISI HARİTASI (TRAJECTORY HEATMAP) -->
-                        <div class="bg-slate-950/80 p-2.5 rounded-xl border border-cyan-500/30 space-y-2">
-                            <div class="font-bold text-cyan-300 flex justify-between items-center">
-                                <span>9. 3B YÖRÜNGE ISI HARİTASI (HEATMAP)</span>
-                                <input id="chk-heatmap" type="checkbox" checked class="accent-cyan-400">
+                        <div class="pit-card p-2.5 space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-200">9. 3B Yörünge Isı Haritası</span>
+                                <input id="chk-heatmap" type="checkbox" checked class="accent-cyan-400 w-3.5 h-3.5 cursor-pointer">
                             </div>
                             <div class="flex items-center gap-1.5">
-                                <select id="sel-heatmap-mode" class="flex-1 bg-slate-900 text-slate-100 text-[11px] font-bold px-2 py-1 rounded border border-slate-700 focus:outline-none focus:border-cyan-400">
+                                <select id="sel-heatmap-mode" aria-label="Isı Haritası Modu" class="flex-1 bg-[#070a0f] text-slate-100 text-[11px] font-medium px-2 py-1 rounded-md border border-slate-700 focus:outline-none focus:border-cyan-400">
                                     <option value="speed">Hız (Speed)</option>
-                                    <option value="steer">Direksiyon/Kayma (Steer)</option>
-                                    <option value="brake">Fren/Acil (Brake)</option>
+                                    <option value="steer">Direksiyon / Kayma (Steer)</option>
+                                    <option value="brake">Fren / Acil (Brake)</option>
                                 </select>
-                                <button id="btn-clear-heatmap" class="px-2.5 py-1 rounded bg-rose-900/70 hover:bg-rose-800 text-rose-100 text-[11px] font-bold">🗑️ Temizle</button>
+                                <button id="btn-clear-heatmap" type="button" class="px-2.5 py-1 rounded-md bg-rose-950/70 hover:bg-rose-900 text-rose-200 border border-rose-500/35 text-[11px] font-medium transition">Temizle</button>
                             </div>
                             <div class="flex justify-between text-[10px] text-slate-400 font-mono">
                                 <span>Sabit VBO (4000 Nokta)</span>
@@ -446,85 +457,149 @@
                             </div>
                         </div>
                     </div>
+
+                    <!-- SEKME 3: KAYIT & ARAÇ (GHOST, TELEMETRİ/REPLAY, YOLO OTO-ETİKETLEYİCİ) -->
+                    <div id="lab-pane-kayit" role="tabpanel" aria-labelledby="tab-btn-kayit" class="hidden space-y-2.5">
+                        <!-- 5. HAYALET ARAÇ (GHOST CAR) & OTONOM PARK -->
+                        <div class="pit-card p-2.5 space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-200">5. Zaman Yarışı &amp; Hayalet Araç</span>
+                                <input id="chk-ghost" type="checkbox" checked class="accent-cyan-400 w-3.5 h-3.5 cursor-pointer">
+                            </div>
+                            <div class="text-[10px] text-slate-400 leading-relaxed">
+                                En iyi tur veya yüklenen referans JSONL sürüşü şeffaf <span class="text-cyan-300 font-medium">Hayalet Araç</span> olarak yarışır.
+                            </div>
+                            <div class="pt-1.5 border-t border-slate-800/80 space-y-1.5">
+                                <div class="flex items-center justify-between text-[10px]">
+                                    <span class="text-cyan-300 font-semibold">Referans JSONL</span>
+                                    <span id="lbl-ghost-status" class="font-mono text-slate-400">En İyi Tur</span>
+                                </div>
+                                <div class="flex items-center gap-1.5">
+                                    <input id="inp-ghost-jsonl" type="file" accept=".jsonl,.json,.txt" class="block flex-1 min-w-0 text-[10px] text-slate-300 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-[10px] file:font-semibold file:bg-[#161f2e] file:text-cyan-300 hover:file:bg-slate-700 cursor-pointer">
+                                    <button id="btn-clear-ghost-jsonl" type="button" class="px-2 py-1 rounded bg-[#161f2e] hover:bg-slate-700 text-slate-300 border border-slate-700 text-[10px] font-medium shrink-0 transition">Temizle</button>
+                                </div>
+                            </div>
+                            <button id="btn-trigger-park" type="button" class="w-full py-1.5 rounded-md bg-cyan-600/25 hover:bg-cyan-600/40 text-cyan-200 border border-cyan-500/45 font-semibold text-[11px] transition">
+                                🅿️ Otonom Paralel Parkı Başlat
+                            </button>
+                        </div>
+
+                        <!-- 8. TELEMETRİ HALKA TAMPONU (JSONL) & TEKRAR OYNATMA -->
+                        <div class="pit-card p-2.5 space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-200">8. Telemetri Tamponu (JSONL)</span>
+                                <span id="lbl-telemetry-count" class="font-mono text-cyan-300 text-[10px]">0 / 15000 Kare</span>
+                            </div>
+                            <div class="text-[10px] text-slate-400 leading-relaxed">
+                                Son 15.000 kare halka tamponda tutulur (<code class="font-mono text-slate-300">{t, x, y, heading, speed, steer}</code>).
+                            </div>
+                            <button id="btn-download-telemetry" type="button" class="w-full py-1.5 rounded-md bg-[#161f2e] hover:bg-slate-700 text-slate-100 border border-slate-700 font-semibold text-[11px] transition">
+                                📥 Telemetri İndir (.jsonl)
+                            </button>
+                            <div class="pt-1.5 border-t border-slate-800/80 space-y-1.5">
+                                <div class="flex items-center justify-between text-[10px]">
+                                    <span class="text-slate-300 font-semibold">JSONL Tekrar Oynatma</span>
+                                    <span id="lbl-replay-status" class="font-mono text-slate-400">Hazır</span>
+                                </div>
+                                <input id="inp-replay-jsonl" type="file" accept=".jsonl,.json,.txt" class="block w-full text-[10px] text-slate-300 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-[10px] file:font-semibold file:bg-[#161f2e] file:text-cyan-300 hover:file:bg-slate-700 cursor-pointer">
+                                <div class="flex items-center gap-1.5">
+                                    <button id="btn-replay-toggle" type="button" disabled class="px-2 py-1 rounded bg-[#161f2e] border border-slate-700 text-slate-300 text-[10px] font-semibold disabled:opacity-40">▶ Oynat</button>
+                                    <button id="btn-replay-exit" type="button" disabled class="px-2 py-1 rounded bg-[#161f2e] border border-slate-700 text-slate-300 text-[10px] font-semibold disabled:opacity-40">⏹ Canlı</button>
+                                    <input id="sld-replay-scrub" type="range" min="0" max="0" value="0" disabled class="pit-slider flex-1 disabled:opacity-40">
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 4. OTOMATİK YOLO VERİ SETİ ÜRETİCİ -->
+                        <div class="pit-card p-2.5 space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-[11px] font-semibold uppercase tracking-wide text-rose-300">4. YOLO11n Oto-Etiketleyici</span>
+                                <span id="lbl-dataset-count" class="font-mono text-slate-200 text-[10px]">0 Kare</span>
+                            </div>
+                            <div class="grid grid-cols-3 gap-1.5 text-[11px]">
+                                <button id="btn-snap-one" type="button" class="px-2 py-1.5 rounded-md bg-[#161f2e] hover:bg-slate-700 border border-slate-700 text-slate-100 font-medium transition">📸 Tek</button>
+                                <button id="btn-download-zip" type="button" class="px-2 py-1.5 rounded-md bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/45 text-emerald-200 font-semibold transition">📦 ZIP</button>
+                                <button id="btn-clear-dataset" type="button" class="px-2 py-1.5 rounded-md bg-rose-950/70 hover:bg-rose-900 border border-rose-500/35 text-rose-200 font-medium transition">Sil</button>
+                            </div>
+                        </div>
+                    </div>
+
                 </div>
-            </div>
+            </aside>
 
         </main>
 
         <!-- ========================================================================= -->
-        <!-- 3. ALT TELEMETRİ VE ESP32 UART MONİTÖR PANELİ                            -->
+        <!-- 3. ALT TELEMETRİ VE ESP32 UART ŞERİDİ (SLIM 92PX)                         -->
         <!-- ========================================================================= -->
-        <footer class="h-40 bg-slate-900 border-t border-slate-800 px-4 py-3 shrink-0 shadow-2xl z-20">
-            <div class="grid grid-cols-1 md:grid-cols-4 gap-4 h-full items-center">
+        <footer class="h-[92px] bg-[#0c1119] border-t border-slate-800/90 px-3 py-2 shrink-0 z-20">
+            <div class="grid grid-cols-4 gap-2.5 h-full items-stretch">
 
-                <!-- Sütun 1: Hız & Direksiyon Göstergeleri -->
-                <div class="bg-slate-950/70 p-2.5 rounded-xl border border-slate-800/80 h-full flex flex-col justify-between">
+                <!-- Sütun 1: Hız & Direksiyon -->
+                <div class="pit-card px-2.5 py-1.5 flex flex-col justify-between min-w-0">
                     <div>
-                        <div class="flex justify-between text-xs font-bold mb-1">
-                            <span class="text-slate-400">HIZ:</span>
-                            <span id="ui-speed" class="text-blue-400 font-mono text-sm">0.0 m/s (0.0 km/h)</span>
+                        <div class="flex justify-between items-baseline text-[10px] mb-1">
+                            <span class="font-semibold uppercase tracking-wider text-slate-500">Hız</span>
+                            <span id="ui-speed" class="text-cyan-300 font-mono text-xs font-semibold truncate">0.0 m/s (0.0 km/h)</span>
                         </div>
-                        <div class="w-full bg-slate-800 rounded-full h-2 overflow-hidden mb-2">
-                            <div id="ui-speed-bar" class="bg-gradient-to-r from-blue-500 to-cyan-400 h-2 transition-all duration-75" style="width: 0%"></div>
+                        <div class="w-full bg-slate-800/90 rounded-full h-1.5 overflow-hidden">
+                            <div id="ui-speed-bar" class="bg-cyan-400 h-1.5 transition-all duration-75" style="width: 0%"></div>
                         </div>
                     </div>
                     <div>
-                        <div class="flex justify-between text-xs font-bold mb-1">
-                            <span class="text-slate-400">DİREKSİYON:</span>
-                            <span id="ui-steer" class="text-amber-400 font-mono text-sm">+0.0° (0 mrad)</span>
+                        <div class="flex justify-between items-baseline text-[10px] mb-1">
+                            <span class="font-semibold uppercase tracking-wider text-slate-500">Direksiyon</span>
+                            <span id="ui-steer" class="text-amber-300 font-mono text-xs font-semibold truncate">+0.0° (0 mrad)</span>
                         </div>
-                        <div class="relative w-full bg-slate-800 rounded-full h-2">
-                            <div class="absolute top-0 bottom-0 left-1/2 w-0.5 bg-slate-500"></div>
-                            <div id="ui-steer-pin" class="absolute top-[-2px] w-3 h-3 bg-amber-400 rounded-full transform -translate-x-1/2" style="left: 50%"></div>
+                        <div class="relative w-full bg-slate-800/90 rounded-full h-1.5">
+                            <div class="absolute top-0 bottom-0 left-1/2 w-px bg-slate-500"></div>
+                            <div id="ui-steer-pin" class="absolute top-[-3px] w-2.5 h-2.5 bg-amber-400 border border-[#0c1119] rounded-full transform -translate-x-1/2" style="left: 50%"></div>
                         </div>
                     </div>
                 </div>
 
-                <!-- Sütun 2: TTC Refleksi & Güvenlik Sistemi -->
-                <div class="bg-slate-950/70 p-2.5 rounded-xl border border-slate-800/80 h-full flex flex-col justify-between">
-                    <div class="flex justify-between text-xs font-bold">
-                        <span class="text-slate-400">TTC & GÜVENLİK REFLEKSİ:</span>
-                        <span id="ui-ttc" class="text-emerald-400 font-mono text-sm">TTC: > 5.0s</span>
+                <!-- Sütun 2: TTC Refleksi & Güvenlik Durumu -->
+                <div class="pit-card px-2.5 py-1.5 flex flex-col justify-between min-w-0">
+                    <div class="flex justify-between items-baseline text-[10px] gap-2">
+                        <span id="ui-ttc" class="text-emerald-400 font-mono text-xs font-semibold whitespace-nowrap">TTC: > 5.0s</span>
+                        <span class="text-slate-500 whitespace-nowrap">Engel: <strong id="ui-front-dist" class="text-slate-200 font-mono">12.00 m</strong></span>
                     </div>
-                    <div id="ui-safety-alert" class="py-1.5 px-3 rounded-lg text-center text-xs font-bold bg-emerald-950/70 text-emerald-400 border border-emerald-800/80">
+                    <div id="ui-safety-alert" class="py-1.5 px-2 rounded-md text-center text-[11px] font-semibold bg-emerald-950/70 text-emerald-400 border border-emerald-800/80 truncate">
                         PİST MERKEZİNDE (GÜVENLİ)
                     </div>
-                    <div class="flex justify-between text-[11px] text-slate-400">
-                        <span>En Yakın Engel:</span>
-                        <span id="ui-front-dist" class="font-bold text-slate-200 font-mono">12.00 m</span>
-                    </div>
                 </div>
 
-                <!-- Sütun 3: 16 Sektörlük 180° Koridor Radarı -->
-                <div class="bg-slate-950/70 p-2.5 rounded-xl border border-slate-800/80 h-full flex flex-col justify-between">
-                    <div class="flex justify-between text-xs font-bold">
-                        <span class="text-slate-400">16 SEKTÖR AÇIK KORİDOR (180°):</span>
-                        <span id="ui-mask" class="text-cyan-400 font-mono">0xFFFF</span>
+                <!-- Sütun 3: 16 Sektör 180° Koridor -->
+                <div class="pit-card px-2.5 py-1.5 flex flex-col justify-between min-w-0">
+                    <div class="flex justify-between items-baseline text-[10px]">
+                        <span class="font-semibold uppercase tracking-wider text-slate-500 truncate">16-Sektör Koridor</span>
+                        <span id="ui-mask" class="text-cyan-400 font-mono font-semibold">0xFFFF</span>
                     </div>
-                    <div id="ui-sector-bars" class="flex gap-1 h-6 items-end my-1">
+                    <div id="ui-sector-bars" class="flex gap-1 h-7 items-end">
                         <!-- 16 dinamik sektör çubuğu -->
                     </div>
-                    <div class="flex justify-between text-[10px] text-slate-500">
+                    <div class="flex justify-between text-[9px] font-mono text-slate-500">
                         <span>-90° Sağ</span>
-                        <span>0° İleri</span>
+                        <span>0°</span>
                         <span>+90° Sol</span>
                     </div>
                 </div>
 
-                <!-- Sütun 4: ESP32 16-Bayt Binary UART Dökümü -->
-                <div class="bg-slate-950/70 p-2.5 rounded-xl border border-slate-800/80 h-full flex flex-col justify-between">
-                    <div class="flex justify-between text-xs font-bold">
-                        <span class="text-slate-400">ESP32 16-BAYT UART MONİTÖRÜ:</span>
-                        <span id="ui-uart-status" class="text-amber-400 text-[11px]">SİMÜLASYON</span>
+                <!-- Sütun 4: ESP32 UART & Kısayollar -->
+                <div class="pit-card px-2.5 py-1.5 flex flex-col justify-between min-w-0">
+                    <div class="flex justify-between items-baseline text-[10px] gap-2">
+                        <span class="font-semibold uppercase tracking-wider text-slate-500 truncate">ESP32 16B UART</span>
+                        <span id="ui-uart-status" class="text-amber-400 font-mono text-[10px] font-semibold whitespace-nowrap">SİMÜLASYON</span>
                     </div>
-                    <div id="ui-uart-hex" class="bg-black p-2 rounded-lg border border-slate-800 font-mono text-xs text-cyan-300 truncate tracking-wider shadow-inner">
+                    <div id="ui-uart-hex" class="bg-[#05080d] px-1.5 py-1 rounded border border-slate-800 font-mono text-[10px] text-cyan-300 truncate tracking-normal">
                         AA 55 01 00 00 00 00 00 00 00 00 FF FF 00 00 00
                     </div>
-                    <div class="text-[10px] text-slate-400 flex justify-between">
-                        <span>[SPACE]: Mod</span>
-                        <span>[WASD]: Manuel</span>
-                        <span>[L]: LiDAR</span>
-                        <span>[R]: Sıfırla</span>
+                    <div class="text-[9px] text-slate-500 flex justify-between whitespace-nowrap overflow-hidden gap-1">
+                        <span>[SPACE] Mod</span>
+                        <span>[WASD] Sür</span>
+                        <span>[L] LiDAR</span>
+                        <span>[T] Lab</span>
+                        <span>[R] Sıfırla</span>
                     </div>
                 </div>
 
@@ -4726,7 +4801,7 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
         const keys = {};
 
         // Toolbar seçimi (her butonun kendi renk sınıfını korur)
-        const TOOL_ACTIVE_CLASS = 'tool-btn px-2 py-1 rounded text-xs font-bold bg-blue-600 text-white border border-blue-400 shadow';
+        const TOOL_ACTIVE_CLASS = 'tool-btn px-1.5 py-1 rounded text-[11px] font-semibold bg-cyan-500/20 text-cyan-200 border border-cyan-400/60 whitespace-nowrap transition';
         const TOOL_KEY_MAP = {
             '1': 0, '2': 1, '3': 2, '4': 3, '5': 4,
             '6': 5, '7': 6, '8': 7, '9': 8, '0': 9,
@@ -4735,12 +4810,12 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
         document.querySelectorAll('.tool-btn').forEach(btn => {
             if (!btn.dataset.inactiveClass) {
                 btn.dataset.inactiveClass = parseInt(btn.dataset.tool, 10) === 1
-                    ? 'tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30'
+                    ? 'tool-btn px-1.5 py-1 rounded text-[11px] font-medium bg-[#111824] hover:bg-[#1a2436] text-sky-300 border border-slate-700/80 whitespace-nowrap transition'
                     : btn.className;
             }
             btn.onclick = () => {
                 document.querySelectorAll('.tool-btn').forEach(b => {
-                    b.className = b.dataset.inactiveClass || 'tool-btn px-2 py-1 rounded text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700';
+                    b.className = b.dataset.inactiveClass || 'tool-btn px-1.5 py-1 rounded text-[11px] font-medium bg-[#111824] hover:bg-[#1a2436] text-slate-300 border border-slate-700/80 whitespace-nowrap transition';
                 });
                 btn.className = TOOL_ACTIVE_CLASS;
                 selectedToolCls = parseInt(btn.dataset.tool, 10);
@@ -4897,11 +4972,64 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
         // 10.1 MÜHENDİSLİK LABORATUVARI, CANLI KALİBRASYON, HAVA DURUMU & VERİ SETİ
         // =========================================================================
         const engDrawer = document.getElementById('engineering-drawer');
-        function toggleEngineeringDrawer() {
-            engDrawer.classList.toggle('hidden');
+        const btnToggleLab = document.getElementById('btn-toggle-lab');
+        const LAB_BTN_OPEN_CLASS = 'px-2.5 py-1 rounded-md font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/45 hover:bg-cyan-500/25 transition flex items-center gap-1.5';
+        const LAB_BTN_CLOSED_CLASS = 'px-2.5 py-1 rounded-md font-medium bg-[#111824] hover:bg-[#1a2436] text-slate-300 border border-slate-700/80 transition flex items-center gap-1.5';
+
+        function syncLabToggleButton() {
+            const isOpen = engDrawer && !engDrawer.classList.contains('hidden');
+            if (btnToggleLab) {
+                btnToggleLab.className = isOpen ? LAB_BTN_OPEN_CLASS : LAB_BTN_CLOSED_CLASS;
+                btnToggleLab.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+            }
         }
-        document.getElementById('btn-toggle-lab').onclick = toggleEngineeringDrawer;
-        document.getElementById('btn-close-lab').onclick = toggleEngineeringDrawer;
+        function toggleEngineeringDrawer() {
+            if (!engDrawer) return;
+            engDrawer.classList.toggle('hidden');
+            syncLabToggleButton();
+            if (typeof onWindowResize === 'function') {
+                onWindowResize();
+                requestAnimationFrame(() => onWindowResize());
+            }
+        }
+        if (btnToggleLab) btnToggleLab.onclick = toggleEngineeringDrawer;
+        const btnCloseLab = document.getElementById('btn-close-lab');
+        if (btnCloseLab) btnCloseLab.onclick = toggleEngineeringDrawer;
+        syncLabToggleButton();
+
+        // Mühendislik Paneli 3-Sekme Gezgini (Kontrol / Analiz / Kayıt & Araç)
+        const LAB_TAB_ACTIVE_CLASS = 'lab-tab-btn px-2 py-1 rounded-md font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition';
+        const LAB_TAB_INACTIVE_CLASS = 'lab-tab-btn px-2 py-1 rounded-md font-medium text-slate-400 hover:text-slate-200 border border-transparent transition';
+        function switchLabTab(tabName) {
+            document.querySelectorAll('.lab-tab-btn').forEach(btn => {
+                const active = btn.dataset.labTab === tabName;
+                btn.className = active ? LAB_TAB_ACTIVE_CLASS : LAB_TAB_INACTIVE_CLASS;
+                btn.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+            ['kontrol', 'analiz', 'kayit'].forEach(name => {
+                const pane = document.getElementById(`lab-pane-${name}`);
+                if (pane) pane.classList.toggle('hidden', name !== tabName);
+            });
+        }
+        document.querySelectorAll('.lab-tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                switchLabTab(btn.dataset.labTab);
+                btn.blur();
+            });
+        });
+
+        // 3B Sahne Engel / Levha Açılır Popover
+        const btnTogglePalette = document.getElementById('btn-toggle-palette');
+        const palettePopover = document.getElementById('obstacle-palette-popover');
+        if (btnTogglePalette && palettePopover) {
+            btnTogglePalette.onclick = () => {
+                const willOpen = palettePopover.classList.contains('hidden');
+                palettePopover.classList.toggle('hidden', !willOpen);
+                btnTogglePalette.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+                btnTogglePalette.classList.toggle('border-cyan-500/50', willOpen);
+                btnTogglePalette.classList.toggle('text-cyan-300', willOpen);
+            };
+        }
 
         function bindTuningSliders() {
             const sLook = document.getElementById('sld-lookahead');
@@ -4972,8 +5100,8 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                 headL.distance = 22;
                 headR.intensity = 9.5;
                 headR.distance = 22;
-                btn.innerText = '🌙 GECE (FARLAR AÇIK)';
-                btn.className = 'px-2.5 py-1.5 text-xs rounded-lg font-bold bg-indigo-900 hover:bg-indigo-800 text-indigo-200 border border-indigo-500 transition shadow';
+                btn.innerText = '🌙 Gece';
+                btn.className = 'px-2 py-1 rounded-md font-medium bg-[#161f2e] hover:bg-[#1e2a3f] text-cyan-200 border border-cyan-500/35 transition';
             } else if (weatherMode === 'night') {
                 weatherMode = 'fog';
                 scene.background = new THREE.Color(0x64748b);
@@ -4982,8 +5110,8 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                 sunLight.intensity = 0.55;
                 headL.intensity = 5.5;
                 headR.intensity = 5.5;
-                btn.innerText = '🌫️ YOĞUN SİS';
-                btn.className = 'px-2.5 py-1.5 text-xs rounded-lg font-bold bg-slate-600 hover:bg-slate-500 text-white border border-slate-400 transition shadow';
+                btn.innerText = '🌫️ Sis';
+                btn.className = 'px-2 py-1 rounded-md font-medium bg-slate-700 hover:bg-slate-600 text-slate-100 border border-slate-500/60 transition';
             } else {
                 weatherMode = 'day';
                 scene.background = new THREE.Color(0x0b0f17);
@@ -4994,8 +5122,8 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                 headL.distance = 14;
                 headR.intensity = 3.0;
                 headR.distance = 14;
-                btn.innerText = '☀️ GÜNDÜZ';
-                btn.className = 'px-2.5 py-1.5 text-xs rounded-lg font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition shadow';
+                btn.innerText = '☀️ Gündüz';
+                btn.className = 'px-2 py-1 rounded-md font-medium bg-[#111824] hover:bg-[#1a2436] text-amber-300 border border-slate-700/80 transition';
             }
         }
         document.getElementById('btn-weather-mode').onclick = cycleWeatherMode;
@@ -5030,7 +5158,7 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                 const res = await fetch('/api/dataset_stats');
                 const data = await res.json();
                 if (data && data.count !== undefined) {
-                    document.getElementById('txt-dataset-rec').innerText = `YOLO KAYIT (${data.count})`;
+                    document.getElementById('txt-dataset-rec').innerText = `Kayıt: ${data.count}`;
                     document.getElementById('lbl-dataset-count').innerText = `${data.count} Kare`;
                 }
             } catch (e) {}
@@ -5099,16 +5227,20 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             const fpsEl = document.getElementById('yolo-fps');
 
             if (tagEl) {
-                tagEl.className = isCuda ? 'text-emerald-400 font-bold' : 'text-amber-400 font-semibold';
+                tagEl.className = isCuda
+                    ? 'hidden 2xl:inline-flex items-center px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-300 font-mono truncate max-w-[300px]'
+                    : 'hidden 2xl:inline-flex items-center px-2 py-0.5 rounded bg-[#111824] border border-slate-800 text-[11px] text-amber-300 font-mono truncate max-w-[300px]';
                 tagEl.innerText = isCuda
-                    ? `🟢 ${g.gpu_name || 'CUDA GPU'} (CUDA • best_detector.onnx • ${g.vram_used_mb || 0} MiB | ${g.temp_c || 0}°C)`
-                    : `🟡 YOLO11n (${data.device || 'CPU'})`;
+                    ? `${g.gpu_name || 'CUDA GPU'} · ${g.vram_used_mb || 0} MiB · ${g.temp_c || 0}°C`
+                    : `YOLO11n · ${data.device || 'CPU'}`;
             }
             if (fpsEl) {
-                fpsEl.className = isCuda ? 'text-emerald-400 font-mono font-bold' : 'text-cyan-400 font-mono';
+                fpsEl.className = isCuda
+                    ? 'text-[10px] font-mono text-emerald-400 font-semibold whitespace-nowrap shrink-0'
+                    : 'text-[10px] font-mono text-cyan-400 whitespace-nowrap shrink-0';
                 fpsEl.innerText = isCuda
-                    ? `🟢 CUDA GPU: ${inferMs.toFixed(1)} ms (${fpsEst} FPS) | GPU %${g.gpu_util_pct || 0}`
-                    : `AI: ${inferMs.toFixed(1)} ms`;
+                    ? `CUDA ${inferMs.toFixed(1)}ms · ${fpsEst} FPS`
+                    : `CPU ${inferMs.toFixed(1)}ms`;
             }
         }
 
@@ -5227,9 +5359,9 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             isRecordingDataset = !isRecordingDataset;
             const btn = document.getElementById('btn-dataset-rec');
             if (isRecordingDataset) {
-                btn.className = 'px-2.5 py-1.5 text-xs rounded-lg font-bold bg-rose-600 text-white border border-rose-400 animate-pulse transition flex items-center gap-1 shadow';
+                btn.className = 'px-2 py-1 rounded-md font-semibold bg-rose-600 text-white border border-rose-400 animate-pulse transition flex items-center gap-1.5';
             } else {
-                btn.className = 'px-2.5 py-1.5 text-xs rounded-lg font-bold bg-rose-950/80 hover:bg-rose-800 text-rose-200 border border-rose-700/70 transition flex items-center gap-1 shadow';
+                btn.className = 'px-2 py-1 rounded-md font-medium bg-[#111824] hover:bg-rose-950/60 text-rose-300 border border-rose-500/30 transition flex items-center gap-1.5';
             }
         }
         document.getElementById('btn-dataset-rec').onclick = toggleDatasetRecording;
@@ -5262,7 +5394,7 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                 });
                 const out = await res.json();
                 if (out && out.ok) {
-                    document.getElementById('txt-dataset-rec').innerText = `YOLO KAYIT (${out.total_frames})`;
+                    document.getElementById('txt-dataset-rec').innerText = `Kayıt: ${out.total_frames}`;
                     document.getElementById('lbl-dataset-count').innerText = `${out.total_frames} Kare`;
                 }
             } catch (e) {
@@ -5793,7 +5925,7 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             }
             if (evtEl) {
                 evtEl.innerText = refereeState.lastEvent;
-                evtEl.className = `font-bold font-mono ${refereeState.lastEventColor}`;
+                evtEl.className = `font-bold font-mono whitespace-nowrap shrink-0 ${refereeState.lastEventColor}`;
             }
         }
 
@@ -5852,6 +5984,32 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
         if (btnResetRefEl) {
             btnResetRefEl.onclick = resetRefereeState;
         }
+        try {
+            if (typeof window !== 'undefined' && window.location && typeof URLSearchParams !== 'undefined') {
+                const q = new URLSearchParams(window.location.search);
+                const qProfile = q.get('profile');
+                if (qProfile && ['default', 'bfmc_smart_city', 'carolo_cup', 'roboracer_f1tenth'].includes(qProfile)) {
+                    activeCompetitionProfileId = qProfile;
+                }
+                const qCpp = q.get('cpp');
+                const chkCpp = document.getElementById('chk-f1tenth-cpp-brain');
+                if (chkCpp && (qCpp === '0' || qCpp === 'false')) chkCpp.checked = false;
+                if (chkCpp && (qCpp === '1' || qCpp === 'true')) chkCpp.checked = true;
+                const qPure = q.get('pure');
+                const chkPure = document.getElementById('chk-pure-sensor');
+                if (chkPure && (qPure === '0' || qPure === 'false')) chkPure.checked = false;
+                if (chkPure && (qPure === '1' || qPure === 'true')) chkPure.checked = true;
+                const qTab = q.get('tab');
+                if (qTab && ['kontrol', 'analiz', 'kayit'].includes(qTab) && typeof switchLabTab === 'function') {
+                    switchLabTab(qTab);
+                }
+                const qLab = q.get('lab');
+                if ((qLab === '0' || qLab === 'false') && typeof engDrawer !== 'undefined' && engDrawer) {
+                    engDrawer.classList.add('hidden');
+                    if (typeof syncLabToggleButton === 'function') syncLabToggleButton();
+                }
+            }
+        } catch (_) {}
         loadCompetitionProfiles();
 
         // Heatmap UI Bağlantıları
@@ -5970,11 +6128,13 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
         }
 
         // Kamera Değiştirme
+        const SEG_ACTIVE_CLASS = 'px-2 py-1 rounded-md font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition';
+        const SEG_INACTIVE_CLASS = 'px-2 py-1 rounded-md font-medium text-slate-400 hover:text-slate-200 border border-transparent transition';
         function set3DCamera(mode) {
             active3DCam = mode;
-            document.getElementById('btn-cam-chase').className = mode === 'chase' ? 'px-2 py-1 rounded font-bold bg-blue-600 text-white' : 'px-2 py-1 rounded font-bold bg-slate-800 text-slate-300';
-            document.getElementById('btn-cam-orbit').className = mode === 'orbit' ? 'px-2 py-1 rounded font-bold bg-blue-600 text-white' : 'px-2 py-1 rounded font-bold bg-slate-800 text-slate-300';
-            document.getElementById('btn-cam-bumper').className = mode === 'bumper' ? 'px-2 py-1 rounded font-bold bg-blue-600 text-white' : 'px-2 py-1 rounded font-bold bg-slate-800 text-slate-300';
+            document.getElementById('btn-cam-chase').className = mode === 'chase' ? SEG_ACTIVE_CLASS : SEG_INACTIVE_CLASS;
+            document.getElementById('btn-cam-orbit').className = mode === 'orbit' ? SEG_ACTIVE_CLASS : SEG_INACTIVE_CLASS;
+            document.getElementById('btn-cam-bumper').className = mode === 'bumper' ? SEG_ACTIVE_CLASS : SEG_INACTIVE_CLASS;
             controls.enabled = (mode === 'orbit');
         }
 
@@ -6000,25 +6160,26 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
 
             if (mode === 'split') {
                 leftP.style.display = 'flex';
-                bSplit.className = 'px-2.5 py-1 rounded font-bold bg-blue-600 text-white transition shadow';
-                bFull.className = 'px-2.5 py-1 rounded font-bold bg-slate-800 text-slate-300 transition hover:bg-slate-700';
+                bSplit.className = SEG_ACTIVE_CLASS;
+                bFull.className = SEG_INACTIVE_CLASS;
             } else {
                 leftP.style.display = 'none';
-                bSplit.className = 'px-2.5 py-1 rounded font-bold bg-slate-800 text-slate-300 transition hover:bg-slate-700';
-                bFull.className = 'px-2.5 py-1 rounded font-bold bg-blue-600 text-white transition shadow';
+                bSplit.className = SEG_INACTIVE_CLASS;
+                bFull.className = SEG_ACTIVE_CLASS;
             }
             onWindowResize();
+            requestAnimationFrame(() => onWindowResize());
         }
 
         function updateDriveModeUI() {
             let btn = document.getElementById('btn-drive-mode');
             let txt = document.getElementById('txt-drive-mode');
             if (isAutonomous) {
-                btn.className = 'px-3 py-1.5 text-xs rounded-lg font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition flex items-center gap-1.5 shadow';
-                txt.innerText = 'OTONOM (AI + FTG)';
+                btn.className = 'px-2.5 py-1 rounded-md font-semibold bg-emerald-600/90 hover:bg-emerald-500 text-white border border-emerald-400/40 transition flex items-center gap-1.5';
+                txt.innerText = 'OTONOM';
             } else {
-                btn.className = 'px-3 py-1.5 text-xs rounded-lg font-bold bg-blue-600 hover:bg-blue-500 text-white transition flex items-center gap-1.5 shadow';
-                txt.innerText = 'MANUEL (WASD)';
+                btn.className = 'px-2.5 py-1 rounded-md font-semibold bg-cyan-600/90 hover:bg-cyan-500 text-white border border-cyan-400/40 transition flex items-center gap-1.5';
+                txt.innerText = 'MANUEL';
             }
         }
         document.getElementById('btn-drive-mode').onclick = () => { isAutonomous = !isAutonomous; updateDriveModeUI(); };
@@ -6085,7 +6246,7 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                     startSerialRxLoop(serialPort);
                     document.getElementById('ui-uart-status').innerText = 'PORT BAĞLANDI (115200)';
                     document.getElementById('ui-uart-status').className = 'text-emerald-400 text-[11px] font-bold';
-                    document.getElementById('btn-connect-esp32').className = 'px-3 py-1.5 text-xs rounded-lg font-bold bg-emerald-700 text-white flex items-center gap-1.5 shadow';
+                    document.getElementById('btn-connect-esp32').className = 'px-2 py-1 rounded-md font-semibold bg-emerald-600/25 text-emerald-300 border border-emerald-500/45 flex items-center gap-1 transition';
                 } catch (err) {
                     console.warn("Serial error:", err);
                 }
@@ -6126,7 +6287,7 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                 st.className = 'text-rose-400 text-[11px] font-bold';
             }
             const btn = document.getElementById('btn-connect-esp32');
-            if (btn) btn.className = 'px-3 py-1.5 text-xs rounded-lg font-bold bg-amber-600 hover:bg-amber-500 text-white transition flex items-center gap-1.5 shadow';
+            if (btn) btn.className = 'px-2 py-1 rounded-md font-medium bg-[#111824] hover:bg-amber-950/50 text-amber-300 border border-amber-500/35 transition flex items-center gap-1';
         }
         if (typeof navigator !== 'undefined' && navigator.serial && typeof navigator.serial.addEventListener === 'function') {
             navigator.serial.addEventListener('disconnect', handleSerialDisconnect);
@@ -6216,11 +6377,11 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             trackEditMode = !trackEditMode;
             const btn = document.getElementById('btn-track-edit');
             if (trackEditMode) {
-                btn.className = 'px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-bold border border-amber-300 shadow';
-                btn.innerText = '✅ Düzenleme Aktif';
+                btn.className = 'px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-semibold border border-amber-300 transition';
+                btn.innerText = '✅ Düzenleme';
                 radarCanvas.style.cursor = 'grab';
             } else {
-                btn.className = 'px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-600 text-slate-300 hover:text-white border border-slate-700 transition';
+                btn.className = 'px-1.5 py-0.5 rounded bg-[#161f2e] hover:bg-slate-700 text-[10px] font-medium text-amber-300 border border-slate-700 transition';
                 btn.innerText = '✏️ Pist Düzenle';
                 radarCanvas.style.cursor = 'default';
                 draggingWaypointIdx = -1;
@@ -7064,20 +7225,20 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
 
             let alertEl = document.getElementById('ui-safety-alert');
             if (car.emergencyBrake) {
-                alertEl.className = 'py-1.5 px-3 rounded-lg text-center text-xs font-bold bg-rose-600 text-white animate-pulse shadow';
+                alertEl.className = 'py-1 px-2 rounded-md text-center text-[11px] font-semibold bg-rose-600 text-white animate-pulse truncate';
                 alertEl.innerText = 'ACİL FREN DEVREDE! (GAZ KAPALI)';
             } else if (car.brakeCmd > 0.01) {
-                alertEl.className = 'py-1.5 px-3 rounded-lg text-center text-xs font-bold bg-amber-600 text-white shadow';
-                alertEl.innerText = `FREN UYGULANIYOR (%${Math.round(car.brakeCmd * 100)} • GAZ KAPALI)`;
+                alertEl.className = 'py-1 px-2 rounded-md text-center text-[11px] font-semibold bg-amber-600/90 text-white truncate';
+                alertEl.innerText = `FREN (%${Math.round(car.brakeCmd * 100)} · GAZ KAPALI)`;
             } else {
                 let status = t.corridorStatus || 'PİST GÜVENLİ';
-                if (car.isDrifting) status = '⚡ DRİFT / YANAL KAYMA AKTİF';
-                let colors = status.includes('SOL') ? 'bg-cyan-950/70 text-cyan-300 border-cyan-500/60'
-                           : status.includes('SAĞ') ? 'bg-amber-950/70 text-amber-300 border-amber-500/60'
-                           : status.includes('PARK') ? 'bg-sky-950/80 text-sky-300 border-sky-500/60'
-                           : status.includes('DRİFT') ? 'bg-purple-950/80 text-purple-300 border-purple-500/60'
+                if (car.isDrifting) status = 'DRİFT / YANAL KAYMA AKTİF';
+                let colors = status.includes('SOL') ? 'bg-cyan-950/70 text-cyan-300 border-cyan-500/50'
+                           : status.includes('SAĞ') ? 'bg-amber-950/70 text-amber-300 border-amber-500/50'
+                           : status.includes('PARK') ? 'bg-sky-950/80 text-sky-300 border-sky-500/50'
+                           : status.includes('DRİFT') ? 'bg-amber-950/80 text-amber-300 border-amber-500/50'
                            : 'bg-emerald-950/70 text-emerald-400 border-emerald-800/80';
-                alertEl.className = `py-1.5 px-3 rounded-lg text-center text-xs font-bold border ${colors}`;
+                alertEl.className = `py-1 px-2 rounded-md text-center text-[11px] font-semibold border truncate ${colors}`;
                 alertEl.innerText = status;
             }
 
@@ -7126,6 +7287,13 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             renderer.setSize(w, h);
         }
         window.addEventListener('resize', onWindowResize);
+        if (typeof ResizeObserver !== 'undefined') {
+            const rpEl = document.getElementById('right-panel');
+            if (rpEl) {
+                const vpResizeObs = new ResizeObserver(() => onWindowResize());
+                vpResizeObs.observe(rpEl);
+            }
+        }
         setTimeout(onWindowResize, 100);
 
         // Simülasyonu Başlat
