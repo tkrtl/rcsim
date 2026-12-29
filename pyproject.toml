@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rc-autonomous-sim"
-version = "7.1.0"
+version = "8.0.0"
 description = "1:10 Autonomous RC Simulator, Sensor Fusion, BEV Lane Tracker, and Competition Evaluation Suite"
 readme = "README.md"
 license = { text = "GPL-3.0-only" }
@@ -15,6 +15,7 @@ dependencies = [
     "pygame-ce>=2.5.0",
     "numpy>=1.26.0,<2.3.0",
     "scipy>=1.11.0",
+    "osqp>=0.6.7",
     "pyserial>=3.5",
     "requests>=2.31.0",
     "onnxruntime>=1.16.0",
@@ -40,7 +41,13 @@ dev = [
 
 [tool.setuptools]
 packages = [
+    "arenas",
+    "arenas.donkey",
+    "arenas.f1tenth",
+    "arenas.open_track",
+    "arenas.urban",
     "control_modules",
+    "core",
     "hardware",
     "perception_modules",
     "online_competitions",
@@ -92,6 +99,7 @@ exclude = [
     "DonkeySimWin",
     "DonkeySimLinux",
     "AutoDRIVESimWin",
+    "cpp_core/build",
 ]
 
 [tool.ruff.lint]

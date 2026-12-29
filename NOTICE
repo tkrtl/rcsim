@@ -1,4 +1,4 @@
-rc_autonomous_sim (v7.1.0 — 2026-12-28)
+rc_autonomous_sim (v8.0.0 — 2026-12-29)
 Copyright (C) 2026 Taha Kıratlı (tkrtl) <https://github.com/tkrtl/rcsim>
 SPDX-License-Identifier: GPL-3.0-only
 
@@ -21,24 +21,42 @@ Third-Party Compatibility & Acknowledgements:
   - F1TENTH Gym (f1tenth_gym)
   - AutoDRIVE Ecosystem (RoboRacer Sim Racing League)
   - DonkeyCar / SDSandbox Unity Simulator
-  - ROS 2 (rclpy & standard message packages)
+  - Unity 6 (external simulator runtime, not bundled)
+  - ROS 2 (rclpy / rclcpp & standard message packages)
+  - OSQP (Apache-2.0, GPL-3.0 compatible QP solver)
   - ONNX Runtime / NumPy / SciPy / OpenCV / PyYAML / pygame-ce
   - Three.js & Tailwind CSS (loaded at runtime in the optional Web 3D view)
+  - ziglang (optional dev-time C++17 build toolchain, MIT, not bundled)
+
+Track Geometry Data Attribution & Trademark Notice:
+- The centerline and track-width coordinates used to generate the 1:10 Unity 6
+  benchmark package under `unity_tracks/Nuerburgring_GP_1_10/` are derived from
+  TUMFTM/racetrack-database (Chair of Automotive Technology, Technical
+  University of Munich):
+  - Source: https://github.com/TUMFTM/racetrack-database
+  - License: GNU Lesser General Public License v3.0 (LGPL-3.0, GPL-3.0 compatible)
+- Trademark disclaimer: "Nürburgring" and other real-world circuit names are
+  trademarks of their respective owners and are used strictly for academic and
+  simulation benchmarking purposes with no endorsement or affiliation.
 
 Academic & Algorithmic References (Independent Implementations):
 - All control and planning modules in this repository are independent
-  pure-Python/NumPy implementations under GPL-3.0-only; no third-party source
-  code is copied into them. Algorithmic concepts draw from the following works:
+  Python/NumPy and C++17 implementations under GPL-3.0-only; no third-party
+  source code is copied into them. Algorithmic concepts draw from the following
+  works:
   - MPCC formulation: A. Liniger, A. Domahidi, and M. Morari, "Optimization-
     Based Autonomous Racing of 1:43 Scale RC Cars," Optimal Control Applications
-    and Methods, 36(5):628-647, 2015 (arXiv:1711.07300; reference repo:
-    https://github.com/alexliniger/MPCC, Apache-2.0); and J. Kabzan, M. I.
-    Valls, V. J. F. Reijgwart, et al., "AMZ Driverless: The Full Autonomous
-    Racing System," arXiv:1905.05150, 2019.
+    and Methods, 36(5):628-647, 2015 (DOI: 10.1002/oca.2123, arXiv:1711.07300;
+    reference repo: https://github.com/alexliniger/MPCC, Apache-2.0).
+  - Full Autonomous Racing System (AMZ Driverless): J. Kabzan, M. I. Valls,
+    V. J. F. Reijgwart, et al., "AMZ Driverless: The Full Autonomous Racing
+    System," arXiv:1905.05150, 2019 (Sec. 4.1.2 Eq. 4 fault isolation + ZSMU;
+    Sec. 4.2 Fig. 22 observation delay compensation).
   - Minimum-Curvature Raceline QP: A. Heilmeier, A. Wischnewski, L.
     Hermansdorfer, J. Betz, M. Lienkamp, and B. Lohmann, "Minimum curvature
     trajectory planning and control for an autonomous race car," Vehicle System
-    Dynamics, 58(10):1497-1527, 2020 (TUMFTM).
+    Dynamics, 58(10):1497-1527, 2020 (DOI: 10.1080/00423114.2019.1631455,
+    TUMFTM).
   - Model- and Acceleration-based Pursuit (MAP): J. Becker, N. Imholz, L.
     Schwarzenbach, E. Ghignone, N. Baumann, and M. Magno, "Model- and
     Acceleration-based Pursuit Controller for High-Performance Autonomous
@@ -46,3 +64,20 @@ Academic & Algorithmic References (Independent Implementations):
   - 4-State Online DARE-LQR (adapted strictly to front-steer Single-Ackermann
     Jacobian v / (L cos^2(delta_ff))): https://github.com/zylyehuo/DARE-LQR
     (Sections 6-11).
+  - OSQP Solver (Apache-2.0): B. Stellato, G. Banjac, P. Goulart, A. Bemporad,
+    and S. Boyd, "OSQP: an operator splitting solver for quadratic programs,"
+    Mathematical Programming Computation, 12(4):637-672, 2020
+    (DOI: 10.1007/s12532-020-00179-2).
+  - Real-Time Iteration (RTI) SQP: M. Diehl, H. G. Bock, J. P. Schlöder,
+    R. Findeisen, Z. Nagy, and F. Allgöwer, "Real-time optimization and
+    nonlinear model predictive control of processes governed by
+    differential-algebraic equations," Journal of Process Control,
+    12(4):577-585, 2002.
+  - PL-ICP & Pose-Graph SLAM: A. Censi, "An ICP variant using a point-to-line
+    metric," IEEE ICRA, 2008; G. Grisetti, R. Kümmerle, C. Stachniss, and
+    W. Burgard, "A Tutorial on Graph-Based SLAM," IEEE ITS Magazine,
+    2(4):31-43, 2010.
+  - Follow-The-Gap & Disparity Extender: V. Sezer and M. Gokasan, "A novel
+    obstacle avoidance algorithm: 'Follow the Gap Method'," Robotics and
+    Autonomous Systems, 60(9):1123-1134, 2012; N. Otterness (UNC Chapel Hill),
+    "The Disparity Extender Algorithm, and F1/10," 2019.

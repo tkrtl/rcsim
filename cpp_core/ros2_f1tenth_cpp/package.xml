@@ -1,10 +1,10 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>rcsim_f1tenth_cpp</name>
-  <version>1.0.0</version>
+  <version>8.0.0</version>
   <description>Compiled C++17 F1TENTH ROS 2 racing node backed by rcsim_core (EKF + SafetyShield).</description>
-  <maintainer email="maintainer@example.com">rc_autonomous_sim</maintainer>
-  <license>MIT</license>
+  <maintainer email="tkrtl@users.noreply.github.com">Taha Kiratli</maintainer>
+  <license>GPL-3.0-only</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>rclcpp</depend>

@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.0.0] - 2026-12-29
+
+### Added
+- **Shared `core/` Layer & 4 Strictly Isolated Racing Arenas**:
+  - Added dependency-clean `core/` (`types.py`, `vehicle_params.py`, `fault_and_delay.py`, `state_estimator.py`, `safety_shield.py`, `cpp_bridge.py`) with zero `cv2` / `onnxruntime` / `city_router` imports.
+  - Added `arenas/f1tenth/` (`F1TenthBrain`, `vehicle_params.yaml`, `vision_slot.py`, `ros2_node.py`), `arenas/open_track/` (`OpenTrackBlindBrain`), `arenas/donkey/` (`DonkeyBrain`), and `arenas/urban/` (`UrbanAutonomyBrain`).
+  - Converted `control_modules/__init__.py` to full lazy PEP 562 `__getattr__` exports and added subprocess strict-isolation tests (`tests/test_all_arenas_isolation.py`, `6/6` passing).
+- **Real C-Core OSQP SQP-RTI MPCC (`control_modules/sqp_mpcc_controller.py`)**:
+  - Added linearized Frenet 4-state (`[ey, epsi, v, delta]`) + soft corridor slack + H2H rival half-space SQP-RTI controller backed by `osqp>=0.6.7` (`osqp 1.1.3`).
+  - Standalone OSQP solve latency (200 iters): `p50 = 1.658 ms`, `p95 = 1.983 ms`, `p99 = 2.105 ms`, `fallback_count = 0`.
+  - Certified `18/18` multi-map F1TENTH races (`benchmarks/f1tenth_sqp_benchmark.json`, `0` collisions across Spielberg/Monza/Austin/Budapest dry, wet `μ=0.65`, and 2-rival H2H; dry/H2H `ekf_faults_rejected = 0`, wet `μ=0.65` with dry `mu_nom` logged `55–99` slip-mismatch rejections with `0` collisions).
+- **Unity 6.7 Nürburgring GP 1:10 Blind Track & Single-Ackermann `4S-DARE-LQR`**:
+  - Added `scripts/export_unity_track_telemetry.py` and `unity_tracks/Nuerburgring_GP_1_10/` (`strictBlindMode=true`, `V1 Position="0 0 0"`, derived from `TUMFTM/racetrack-database` under LGPL-3.0).
+  - Added Single-Ackermann 4-state online DARE-LQR (`control_modules/four_state_dare_lqr.py`, Jacobian `v / (L max(0.5, cos²δ_ff))`) and upgraded `perception_modules/bev_lane_tracker.py` (2D directional top-hat + asphalt-adjacent filter + far-heading preview).
+  - Live 45 s Unity 6.7 `OpenTrackBlindBrain` run (`--arena open_track`): `detector_provider="NONE"`, `frames=1220`, `both_lines=97.6%`, `single_line=2.3%`, `no_line=0.0%`, `ftg_runaway=0`, `collisions=0`, `mean_speed=1.989 m/s`, `max_speed=3.126 m/s`, `steer_rms=35.86°/s`, `6/6` filmstrip tiles on asphalt.
+- **Optional Compiled C++17 Hybrid Hot-Core (`cpp_core/` & `core/cpp_bridge.py`)**:
+  - Implemented zero-steady-state-allocation C++17 `SixStateVehicleEKF`, `FourStateDARELQRController`, and `LidarSafetyShield` with C-ABI (`src/c_api.cpp`), cross-platform `cpp_core/build_native.py` (`ziglang` / `g++` / `clang++`), `CMakeLists.txt`, and `cpp_core/ros2_f1tenth_cpp/` `rclcpp` node skeleton.
+  - Verified `< 1e-4` numerical parity vs Python (`tests/test_cpp_core_parity.py`) and 1,000-iter speedups (`benchmarks/cpp_core_speedup.json`): `ekf_predict` `128.64 -> 1.73 µs` (`74.27×`), `dare_lqr_4state` `89.30 -> 4.97 µs` (`17.97×`), `safety_shield_270rays` `579.39 -> 13.37 µs` (`43.33×`). *Note: arena orchestrators currently default to Python while `core/cpp_bridge.py` provides the verified opt-in C++17 bridge.*
+- **Governance & Attributions**:
+  - Added `OSQP` (Apache-2.0), `TUMFTM/racetrack-database` (LGPL-3.0 + trademark non-affiliation disclaimer), SQP-RTI (Diehl et al. 2002), PL-ICP (Censi 2008), Pose-Graph SLAM (Grisetti et al. 2010), Follow-The-Gap (Sezer & Gokasan 2012), and Disparity Extender (Otterness 2019) to `NOTICE`, `README.md`, and `README.tr.md`.
+
+### Changed
+- Wired optional `--arena` flags in `autodrive_direct_bridge.py` (`urban|open_track`), `donkey_online_client.py` (`donkey|urban`), and `ros2_online_race_node.py` (`urban|f1tenth|open_track`), keeping all existing defaults and monkeypatch contracts intact.
+- Updated `Dockerfile`, `Dockerfile.autodrive`, `requirements-docker.txt`, `requirements-windows.txt`, and `pyproject.toml` to ship `core/`, `arenas/`, and `osqp>=0.6.7`.
+- Updated `.github/workflows/ci.yml` to compile `cpp_core/` natively on Linux (`g++`), expand `py_compile` & Dockerfile lint coverage, and verify `tests/test_cpp_core_parity.py`.
+
+### Fixed
+- Fixed GitHub Actions Linux CI runner disk exhaustion (`[Errno 28] No space left on device`) by making optional `ultralytics>=8.3.0` commented out in `requirements.txt`, filtering `ultralytics`/`torch`/`torchvision` in CI, and removing stale `cache: "pip"` + duplicate install steps.
+- Fixed license header mismatch in `cpp_core/ros2_f1tenth_cpp/package.xml` (`MIT -> GPL-3.0-only`).
+- Fixed `orchestrator.py` `CORE_MODULES` arena paths to point directly to `.py` files (`test_orchestrator_wiring.py`).
+- Guarded `test_cpp_core_parity.py` benchmark writes (`tmp_path` by default, `WRITE_CPP_BENCH=1` to update `benchmarks/cpp_core_speedup.json`) and CI-scoped latency bounds in `test_sqp_mpcc.py` / `test_four_state_dare_lqr.py`.
+
+### Verification
+- `325/325` non-slow pytest tests passing (`-m "not slow"`), `orchestrator.py doctor` (`47/47` modules OK), `orchestrator.py eval --quick` ideal (`5/5`, `0` col, `bev_white_line 29.60 s / 110.0 A`) & realistic (`5/5`, `0` col, `bev_white_line 32.90 s / 110.0 A`), `ruff` clean, Dockerfile/Compose static lint passing.
+
 ## [7.1.0] - 2026-12-28
 
 ### Added

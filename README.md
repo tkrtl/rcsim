@@ -11,7 +11,10 @@
 
 <p>
   <a href="https://github.com/tkrtl/rcsim/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/tkrtl/rcsim/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status"></a>
+  <img src="https://img.shields.io/badge/Release-v8.0.0-1f6feb?style=for-the-badge" alt="v8.0.0">
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776ab?style=for-the-badge&logo=python&logoColor=white" alt="Python">
+  <img src="https://img.shields.io/badge/C%2B%2B17-Hot--Core%2074x-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++17 Hot-Core 74x">
+  <img src="https://img.shields.io/badge/OSQP-SQP--MPCC%201.66ms-ff6b00?style=for-the-badge" alt="OSQP SQP-MPCC">
   <img src="https://img.shields.io/badge/ONNX-CUDA%20Graph%20%7C%20TRT-005CED?style=for-the-badge&logo=onnx&logoColor=white" alt="ONNX Runtime">
   <img src="https://img.shields.io/badge/F1TENTH-12.5%20m%2Fs%20Certified-00d8ff?style=for-the-badge" alt="12.5 m/s Certified">
   <img src="https://img.shields.io/badge/25%2F25%20Races-0%20Collisions-10b981?style=for-the-badge" alt="0 Collisions">
@@ -53,7 +56,7 @@
 </tr>
 </table>
 
-> **World-reference autonomous racing &amp; sensor fusion stack** for 1:10 scale RC platforms — combining **2-stage Cascade YOLO11** (14-class detector + 10-class sign/light classifier), **Numba Augmented-MCL + 2D PL-ICP Pose-Graph SLAM**, **TUM Minimum-Curvature QP**, **ForzaETH MAP v2**, **Zero-Alloc Scalar DARE LQR**, **Receding-Horizon MPCC**, **Curved Frenet Overtaking**, and **real-time online friction adaptation** across F1TENTH Gym, AutoDRIVE 2026-IROS, DonkeyCar Unity, ROS 2, Three.js Web 3D, and physical ESP32 hardware.
+> **World-reference autonomous racing &amp; sensor fusion stack (`v8.0.0`)** for 1:10 scale RC platforms — featuring **4 strictly isolated competition arenas** (`f1tenth`, `open_track`, `donkey`, `urban`), **C-core OSQP SQP-RTI MPCC**, an **optional compiled C++17 hot-core** (up to **74× faster**), **Unity 6.7 strict-blind Nürburgring GP 1:10**, **2-stage Cascade YOLO11** (14-class detector + 10-class sign/light classifier), **Numba Augmented-MCL + 2D PL-ICP Pose-Graph SLAM**, **TUM Minimum-Curvature QP**, **ForzaETH MAP v2**, **Single-Ackermann 4S-DARE-LQR**, **Curved Frenet Overtaking**, and **real-time online friction adaptation** across F1TENTH Gym, AutoDRIVE 2026-IROS, DonkeyCar Unity, ROS 2, Three.js Web 3D, and physical ESP32 hardware.
 
 ---
 
@@ -130,6 +133,46 @@ All numbers below are generated directly from [`benchmarks/championship_results.
 | 9 | **PL-ICP + Pose-Graph SLAM** | Noisy-odom Spielberg (zero GT) | `odom ATE 5.45 m → 0.325 m` (`-94%`), `1` loop closure, `42.65 s`, `0` col | ✅ |
 | 10 | **Strong-Rival H2H** | 2 pure-sensor AI rivals @ `0.82×` speed (`rival_crashes = {}`) | `50.35 s`, `0` col | ✅ |
 | 11 | **BFMC A* & Multi-Sensor S2R** | Live A* routing + camera drops/blur & encoder faults | `0` collisions | ✅ |
+
+---
+
+## 🧩 v8.0.0 — Isolated Arenas, OSQP SQP-MPCC &amp; C++17 Hot-Core
+
+### 4 Strictly Isolated Competition Arenas (Zero Cross-Leakage)
+
+| Arena | Entry Brain | Core Stack | Excluded Bloat (Test-Enforced) | Live Highlight |
+| :--- | :--- | :--- | :--- | :--- |
+| **`f1tenth`** | `arenas/f1tenth/f1tenth_brain.py` (+ `ros2_node.py`) | 6-State EKF, `LidarSafetyShield`, `OnlineFrictionEstimator`, SQP-MPCC / MPCC / MAP / LQR | No `cv2`, `onnxruntime`, BEV, `city_router` | `18/18` races, `0` col |
+| **`open_track`** | `arenas/open_track/open_track_brain.py` | 2D top-hat BEV + Single-Ackermann `4S-DARE-LQR` + `ObservationDelayCompensator` + `LidarSafetyShield` | No YOLO/`onnxruntime`, MPCC, SQP, MAP, `city_router`, Donkey | **Unity 6.7 Nürburgring 45 s:** `97.6%` both-lines, `0.0%` no-line, `0` col, `0` YOLO |
+| **`donkey`** | `arenas/donkey/donkey_brain.py` | Symmetric 2D ridge + BEV fallback + optional `LidarSafetyShield` / pluggable detector | No `onnxruntime` (by default), MPCC, SQP, MAP, DARE-LQR, `slam_mapper` | Subprocess isolation verified |
+| **`urban`** | `arenas/urban/urban_brain.py` | `CoreRacingBrain` (YOLO11 + sign FSM + BEV) + optional `CityRoadGraph` A* router | Keeps legacy urban &amp; BFMC defaults intact | `5/5` evals `0` col (`110.0 A` BEV) |
+
+### F1TENTH Multi-Map Showdown: MAP vs MPCC vs OSQP SQP-MPCC
+
+Measured from [`benchmarks/f1tenth_sqp_benchmark.json`](benchmarks/f1tenth_sqp_benchmark.json) — standalone **OSQP 1.1.3** solve latency (200 iterations): **`p50 = 1.658 ms`**, **`p95 = 1.983 ms`**, **`p99 = 2.105 ms`**, **`fallback_count = 0`**. All **18/18** races completed 2/2 laps with **0 collisions**.
+
+| Scenario | MAP (Lap 2) | MPCC (Lap 2) | **OSQP SQP-MPCC (Lap 2)** | EKF Fault Rejects |
+| :--- | :---: | :---: | :---: | :---: |
+| **Spielberg (Dry)** | `38.26 s` | `56.32 s` | **`38.14 s`** | `0 / 0 / 0` |
+| **Monza (Dry)** | `51.45 s` | **`44.73 s`** | `46.56 s` | `0 / 0 / 0` |
+| **Austin (Dry)** | `59.37 s` | **`53.40 s`** | `54.63 s` | `0 / 0 / 0` |
+| **Budapest (Dry)** | `48.83 s` | `59.71 s` | **`47.34 s`** | `0 / 0 / 0` |
+| **Spielberg (Wet, `μ=0.65`)** | `68.60 s` | `46.67 s` | **`44.19 s`** | `99 / 90 / 55`* |
+| **Spielberg (H2H, 2 Rivals)** | **`44.22 s`** | `47.94 s` | `46.59 s` | `0 / 0 / 0` |
+
+> *Wet-track caveat: On `μ=0.65` Spielberg, the EKF used dry `mu_nom=1.0489`, triggering `55–99` slip-mismatch innovation rejections; all three controllers still completed 2/2 laps with `0` collisions.*
+
+### Optional Compiled C++17 Hot-Core (`cpp_core/` + `core/cpp_bridge.py`)
+
+Build locally with `python cpp_core/build_native.py` (`ziglang` on Windows/Linux/macOS or system `g++`/`clang++`, `-O3 -std=c++17 -Wall -Wextra -Werror`). Measured from [`benchmarks/cpp_core_speedup.json`](benchmarks/cpp_core_speedup.json) over **1,000 iterations** with **`< 1e-4` parity** against Python (`tests/test_cpp_core_parity.py`):
+
+| Hot-Path Kernel | Python (µs) | **C++17 (µs)** | **Speedup** |
+| :--- | :---: | :---: | :---: |
+| **`ekf_predict`** (6-state, 2×2 implicit Jacobian) | `128.64 µs` | **`1.73 µs`** | **`74.27×`** |
+| **`dare_lqr_4state`** (Single-Ackermann online DARE) | `89.30 µs` | **`4.97 µs`** | **`17.97×`** |
+| **`safety_shield_270rays`** (FTG + Disparity + TTC) | `579.39 µs` | **`13.37 µs`** | **`43.33×`** |
+
+> *Architecture note: This is a **hybrid** stack — arena orchestration, planning, bridges, and UI remain Python (default), while `cpp_core/` provides the verified, optional C++17 shared library and an `rclcpp` skeleton in `cpp_core/ros2_f1tenth_cpp/`.*
 
 ---
 
@@ -341,10 +384,16 @@ The image bundles `models/`, `config.yaml`, `control_modules/`, `hardware/`, `pe
 ```text
 rc_autonomous_sim/
 ├── docs/media/                       # Hero banner, social preview, demo GIFs & benchmark charts
+├── core/                             # Zero-bloat shared types, params, EKF, fault/delay, SafetyShield & C++ bridge
+├── arenas/                           # Strictly isolated competition brains (f1tenth, open_track, donkey, urban)
+├── cpp_core/                         # C++17 hot-core (EKF, 4S-DARE-LQR, SafetyShield, C-ABI & ros2_f1tenth_cpp)
+├── unity_tracks/                     # Unity 6.7 Nürburgring GP 1:10 strict-blind track & sensor bridge pack
 ├── models/
 │   ├── best_detector.onnx            # Canonical 14-class Stage-1 YOLO11 detector
 │   └── best_sign_cls.onnx            # Canonical 10-class Stage-2 sign/light classifier
 ├── control_modules/
+│   ├── sqp_mpcc_controller.py        # C-core OSQP SQP-RTI MPCC (soft corridor slack & H2H half-space)
+│   ├── four_state_dare_lqr.py        # Single-Ackermann 4-state online DARE-LQR controller
 │   ├── lqr_mpc.py                    # Zero-alloc scalar DARE LQR controller
 │   ├── map_controller.py             # ForzaETH MAP v2 + Dynamic Tire LuT + active yaw damping
 │   ├── mpcc_controller.py            # Pure-NumPy receding-horizon MPCC controller
@@ -358,9 +407,13 @@ rc_autonomous_sim/
 ├── benchmarks/
 │   ├── baseline.json                 # Regression baseline for orchestrator eval
 │   ├── championship_results.json     # 4-track + 2-rival pure-sensor championship results
+│   ├── cpp_core_speedup.json         # C++17 vs Python 1,000-iter microbenchmark results
+│   ├── f1tenth_sqp_benchmark.json    # 18-race MAP vs MPCC vs OSQP SQP-MPCC benchmark
 │   └── reference_certification.json  # 11-axis (25 races + CPU + SysID) certification report
 ├── scripts/
 │   ├── reference_certification.py    # 11-axis world-reference certification runner
+│   ├── sqp_mpcc_benchmark.py         # OSQP latency & 18-race F1TENTH multi-map benchmark
+│   ├── export_unity_track_telemetry.py # TUMFTM -> 1:10 Unity 6.7 track telemetry exporter
 │   ├── race_replay_renderer.py       # OpenCV+NumPy MP4 & 3×2 filmstrip replay renderer
 │   ├── championship_benchmark.py     # 4-track + 2-rival championship benchmark
 │   ├── multi_map_f1tenth_bench.py    # MAP vs LQR vs Pure-Pursuit & Frenet multi-map bench
@@ -401,13 +454,18 @@ rc_autonomous_sim/
 
 ## 📚 Academic References
 
-All control and planning modules in this repository are **independent pure-Python/NumPy implementations** under **GPL-3.0-only** (no third-party source files copied). Algorithmic formulations are informed by the following published works:
+All control and planning modules in this repository are **independent Python/NumPy and C++17 implementations** under **GPL-3.0-only** (no third-party source files copied). Algorithmic formulations and benchmark track data are informed by the following published works:
 
 - **MPCC (Model Predictive Contouring Control):** A. Liniger, A. Domahidi, and M. Morari, *"Optimization-Based Autonomous Racing of 1:43 Scale RC Cars,"* *Optimal Control Applications and Methods*, 36(5):628–647, 2015 — [DOI](https://doi.org/10.1002/oca.2123) · [arXiv:1711.07300](https://arxiv.org/abs/1711.07300) · [Reference Repo (Apache-2.0)](https://github.com/alexliniger/MPCC).
-- **Full Autonomous Racing System (AMZ Driverless):** J. Kabzan, M. I. Valls, V. J. F. Reijgwart, et al. (incl. A. Liniger, J. Lygeros, R. Siegwart), *"AMZ Driverless: The Full Autonomous Racing System,"* 2019 — [arXiv:1905.05150](https://arxiv.org/abs/1905.05150).
+- **OSQP Solver (Apache-2.0, GPL-3.0 compatible):** B. Stellato, G. Banjac, P. Goulart, A. Bemporad, and S. Boyd, *"OSQP: an operator splitting solver for quadratic programs,"* *Mathematical Programming Computation*, 12(4):637–672, 2020 — [DOI](https://doi.org/10.1007/s12532-020-00179-2).
+- **Real-Time Iteration (RTI) SQP:** M. Diehl, H. G. Bock, J. P. Schlöder, R. Findeisen, Z. Nagy, and F. Allgöwer, *"Real-time optimization and nonlinear model predictive control of processes governed by differential-algebraic equations,"* *Journal of Process Control*, 12(4):577–585, 2002.
+- **Full Autonomous Racing System (AMZ Driverless):** J. Kabzan, M. I. Valls, V. J. F. Reijgwart, et al. (incl. A. Liniger, J. Lygeros, R. Siegwart), *"AMZ Driverless: The Full Autonomous Racing System,"* 2019 — [arXiv:1905.05150](https://arxiv.org/abs/1905.05150) *(Sec. 4.1.2 Eq. 4 fault isolation + ZSMU; Sec. 4.2 Fig. 22 observation delay compensation)*.
 - **Minimum-Curvature Raceline QP (TUMFTM):** A. Heilmeier, A. Wischnewski, L. Hermansdorfer, J. Betz, M. Lienkamp, and B. Lohmann, *"Minimum curvature trajectory planning and control for an autonomous race car,"* *Vehicle System Dynamics*, 58(10):1497–1527, 2020 — [DOI](https://doi.org/10.1080/00423114.2019.1631455).
+- **Track Geometry Data (`TUMFTM/racetrack-database`, LGPL-3.0):** Centerline and width data used to derive `unity_tracks/Nuerburgring_GP_1_10/` originates from the Chair of Automotive Technology, Technical University of Munich — [GitHub](https://github.com/TUMFTM/racetrack-database) *(GNU LGPL-3.0, GPL-3.0 compatible. "Nürburgring" and other circuit names are trademarks of their respective owners; used solely for academic/simulation benchmarking with no endorsement or affiliation.)*
 - **Model- and Acceleration-based Pursuit (ForzaETH MAP):** J. Becker, N. Imholz, L. Schwarzenbach, E. Ghignone, N. Baumann, and M. Magno, *"Model- and Acceleration-based Pursuit Controller for High-Performance Autonomous Racing,"* *IEEE ICRA*, 2023 — [arXiv:2209.04346](https://arxiv.org/abs/2209.04346).
 - **4-State Online DARE-LQR (Single-Ackermann adaptation):** Adapted from Sections 6–11 of [zylyehuo/DARE-LQR](https://github.com/zylyehuo/DARE-LQR) using the front-steer Single-Ackermann Jacobian `v / (L cos²δ_ff)`.
+- **PL-ICP &amp; Pose-Graph SLAM:** A. Censi, *"An ICP variant using a point-to-line metric,"* *IEEE ICRA*, 2008; G. Grisetti, R. Kümmerle, C. Stachniss, and W. Burgard, *"A Tutorial on Graph-Based SLAM,"* *IEEE ITS Magazine*, 2(4):31–43, 2010.
+- **Follow-The-Gap &amp; Disparity Extender:** V. Sezer and M. Gokasan, *"A novel obstacle avoidance algorithm: 'Follow the Gap Method',"* *Robotics and Autonomous Systems*, 60(9):1123–1134, 2012; N. Otterness (UNC Chapel Hill), *"The Disparity Extender Algorithm, and F1/10,"* 2019.
 
 ---
 

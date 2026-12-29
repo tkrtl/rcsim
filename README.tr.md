@@ -11,7 +11,10 @@
 
 <p>
   <a href="https://github.com/tkrtl/rcsim/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/tkrtl/rcsim/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Durumu"></a>
+  <img src="https://img.shields.io/badge/S%C3%BCr%C3%BCm-v8.0.0-1f6feb?style=for-the-badge" alt="v8.0.0">
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776ab?style=for-the-badge&logo=python&logoColor=white" alt="Python">
+  <img src="https://img.shields.io/badge/C%2B%2B17-Hot--Core%2074x-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++17 Hot-Core 74x">
+  <img src="https://img.shields.io/badge/OSQP-SQP--MPCC%201.66ms-ff6b00?style=for-the-badge" alt="OSQP SQP-MPCC">
   <img src="https://img.shields.io/badge/ONNX-CUDA%20Graph%20%7C%20TRT-005CED?style=for-the-badge&logo=onnx&logoColor=white" alt="ONNX Runtime">
   <img src="https://img.shields.io/badge/F1TENTH-12.5%20m%2Fs%20Sertifikal%C4%B1-00d8ff?style=for-the-badge" alt="12.5 m/s Sertifikalı">
   <img src="https://img.shields.io/badge/25%2F25%20Yar%C4%B1%C5%9F-0%20%C3%87arp%C4%B1%C5%9Fma-10b981?style=for-the-badge" alt="0 Çarpışma">
@@ -53,7 +56,7 @@
 </tr>
 </table>
 
-> 1:10 ölçekli RC araçlar için **referans otonom yarış ve sensör füzyonu yazılım yığını** — **çift kademeli Cascade YOLO11** (14 sınıf dedektör + 10 sınıf tabela/ışık sınıflandırıcı), **Numba Augmented-MCL + 2B PL-ICP Pose-Graph SLAM**, **TUM Minimum-Curvature QP**, **ForzaETH MAP v2**, **tahsisatsız skaler DARE LQR**, **kayan ufuklu MPCC**, **eğrisel Frenet sollama** ve **canlı adaptif tutuş kestirimi** ile F1TENTH Gym, AutoDRIVE 2026-IROS, DonkeyCar Unity, ROS 2, Three.js Web 3B ve fiziksel ESP32 donanımını tek çatıda birleştirir.
+> 1:10 ölçekli RC araçlar için **referans otonom yarış ve sensör füzyonu yazılım yığını (`v8.0.0`)** — **4 tam izole yarış arenası** (`f1tenth`, `open_track`, `donkey`, `urban`), **C-core OSQP SQP-RTI MPCC**, **isteğe bağlı derlenmiş C++17 sıcak çekirdek** (**74×'e kadar daha hızlı**), **Unity 6.7 tam kör Nürburgring GP 1:10**, **çift kademeli Cascade YOLO11** (14 sınıf dedektör + 10 sınıf tabela/ışık sınıflandırıcı), **Numba Augmented-MCL + 2B PL-ICP Pose-Graph SLAM**, **TUM Minimum-Curvature QP**, **ForzaETH MAP v2**, **Tek-Ackermann 4S-DARE-LQR**, **eğrisel Frenet sollama** ve **canlı adaptif tutuş kestirimi** ile F1TENTH Gym, AutoDRIVE 2026-IROS, DonkeyCar Unity, ROS 2, Three.js Web 3B ve fiziksel ESP32 donanımını tek çatıda birleştirir.
 
 ---
 
@@ -130,6 +133,46 @@ Aşağıdaki tüm metrikler doğrudan [`benchmarks/championship_results.json`](b
 | 9 | **PL-ICP + Pose-Graph SLAM** | Gürültülü odom Spielberg (sıfır GT) | `odom ATE 5.45 m → 0.325 m` (`-%94`), `1` döngü kapanışı, `42.65 s`, `0` çrp. | ✅ |
 | 10 | **Güçlü Rakip H2H** | 2 saf-sensör AI rakip @ `0.82×` hız (`rival_crashes = {}`) | `50.35 s`, `0` çrp. | ✅ |
 | 11 | **BFMC A* & Çoklu-Sensör S2R** | Canlı A* yönlendirme + kamera düşüşü/bulanıklık & enkoder arızası | `0` çarpışma | ✅ |
+
+---
+
+## 🧩 v8.0.0 — İzole Yarış Arenaları, OSQP SQP-MPCC &amp; C++17 Sıcak Çekirdek
+
+### 4 Tam İzole Yarış Arenası (Sıfır Modül Sızıntısı)
+
+| Arena | Giriş Beyni | Çekirdek Yığın | Dışlanan Şişkinlik (Test Korumalı) | Canlı Sonuç |
+| :--- | :--- | :--- | :--- | :--- |
+| **`f1tenth`** | `arenas/f1tenth/f1tenth_brain.py` (+ `ros2_node.py`) | 6-Durum EKF, `LidarSafetyShield`, `OnlineFrictionEstimator`, SQP-MPCC / MPCC / MAP / LQR | `cv2`, `onnxruntime`, BEV, `city_router` yok | `18/18` yarış, `0` çarpışma |
+| **`open_track`** | `arenas/open_track/open_track_brain.py` | 2B top-hat BEV + Tek-Ackermann `4S-DARE-LQR` + `ObservationDelayCompensator` + `LidarSafetyShield` | YOLO/`onnxruntime`, MPCC, SQP, MAP, `city_router`, Donkey yok | **Unity 6.7 Nürburgring 45 sn:** `%97.6` çift çizgi, `%0.0` çizgisiz, `0` çrp., `0` YOLO |
+| **`donkey`** | `arenas/donkey/donkey_brain.py` | Simetrik 2B sırt filtresi + BEV yedeği + opsiyonel `LidarSafetyShield` / takılabilir dedektör | Varsayılan `onnxruntime`, MPCC, SQP, MAP, DARE-LQR, `slam_mapper` yok | Alt süreç izolasyonu doğrulandı |
+| **`urban`** | `arenas/urban/urban_brain.py` | `CoreRacingBrain` (YOLO11 + tabela FSM + BEV) + opsiyonel `CityRoadGraph` A* | Mevcut şehir içi &amp; BFMC varsayılanları korundu | `5/5` eval `0` çrp. (`110.0 A` BEV) |
+
+### F1TENTH Çoklu Pist Kıyaslaması: MAP vs MPCC vs OSQP SQP-MPCC
+
+[`benchmarks/f1tenth_sqp_benchmark.json`](benchmarks/f1tenth_sqp_benchmark.json) çıktısı — bağımsız **OSQP 1.1.3** çözüm gecikmesi (200 iterasyon): **`p50 = 1.658 ms`**, **`p95 = 1.983 ms`**, **`p99 = 2.105 ms`**, **`fallback_count = 0`**. Toplam **18/18** yarış **0 çarpışma** ile tamamlandı.
+
+| Senaryo | MAP (2. Tur) | MPCC (2. Tur) | **OSQP SQP-MPCC (2. Tur)** | EKF Red |
+| :--- | :---: | :---: | :---: | :---: |
+| **Spielberg (Kuru)** | `38.26 s` | `56.32 s` | **`38.14 s`** | `0 / 0 / 0` |
+| **Monza (Kuru)** | `51.45 s` | **`44.73 s`** | `46.56 s` | `0 / 0 / 0` |
+| **Austin (Kuru)** | `59.37 s` | **`53.40 s`** | `54.63 s` | `0 / 0 / 0` |
+| **Budapest (Kuru)** | `48.83 s` | `59.71 s` | **`47.34 s`** | `0 / 0 / 0` |
+| **Spielberg (Islak, `μ=0.65`)** | `68.60 s` | `46.67 s` | **`44.19 s`** | `99 / 90 / 55`* |
+| **Spielberg (H2H, 2 Rakip)** | **`44.22 s`** | `47.94 s` | `46.59 s` | `0 / 0 / 0` |
+
+> *Islak zemin notu: `μ=0.65` Spielberg testinde EKF kuru `mu_nom=1.0489` ile koştuğu için `55–99` kayma kaynaklı ölçüm reddi oluştu; üç kontrolcü de 2/2 turu `0` çarpışmayla tamamladı.*
+
+### İsteğe Bağlı Derlenmiş C++17 Sıcak Çekirdek (`cpp_core/` + `core/cpp_bridge.py`)
+
+`python cpp_core/build_native.py` ile yerelde derlenir (Windows/Linux/macOS'ta `ziglang` veya sistem `g++`/`clang++`, `-O3 -std=c++17 -Wall -Wextra -Werror`). [`benchmarks/cpp_core_speedup.json`](benchmarks/cpp_core_speedup.json) üzerinden **1.000 iterasyon** ölçümü, Python ile **`< 1e-4` sayısal parite** (`tests/test_cpp_core_parity.py`):
+
+| Çekirdek Modül | Python (µs) | **C++17 (µs)** | **Hızlanma** |
+| :--- | :---: | :---: | :---: |
+| **`ekf_predict`** (6-durum, 2×2 implicit Jakobyen) | `128.64 µs` | **`1.73 µs`** | **`74.27×`** |
+| **`dare_lqr_4state`** (Tek-Ackermann çevrimiçi DARE) | `89.30 µs` | **`4.97 µs`** | **`17.97×`** |
+| **`safety_shield_270rays`** (FTG + Disparity + TTC) | `579.39 µs` | **`13.37 µs`** | **`43.33×`** |
+
+> *Mimari notu: Bu **hibrit** bir yapıdır — arena orkestrasyonu, planlama, köprüler ve arayüz Python'da kalır (varsayılan); `cpp_core/` doğrulanmış, isteğe bağlı C++17 paylaşımlı kütüphane ve `cpp_core/ros2_f1tenth_cpp/` `rclcpp` düğüm iskeletini sunar.*
 
 ---
 
@@ -341,10 +384,16 @@ docker run --rm -it --gpus all --net=host --ipc=host \
 ```text
 rc_autonomous_sim/
 ├── docs/media/                       # Kapak görseli, social preview, demo GIF'leri ve grafikler
+├── core/                             # Sıfır şişkinlikli ortak tipler, EKF, arıza/gecikme, SafetyShield & C++ köprüsü
+├── arenas/                           # Tam izole yarış beyinleri (f1tenth, open_track, donkey, urban)
+├── cpp_core/                         # C++17 sıcak çekirdek (EKF, 4S-DARE-LQR, SafetyShield, C-ABI & ros2_f1tenth_cpp)
+├── unity_tracks/                     # Unity 6.7 Nürburgring GP 1:10 tam kör pist & sensör köprü paketi
 ├── models/
 │   ├── best_detector.onnx            # Kanonik 14 sınıflı 1. kademe YOLO11 dedektör
 │   └── best_sign_cls.onnx            # Kanonik 10 sınıflı 2. kademe sınıflandırıcı
 ├── control_modules/
+│   ├── sqp_mpcc_controller.py        # C-core OSQP SQP-RTI MPCC (yumuşak koridor & H2H yarı-uzay)
+│   ├── four_state_dare_lqr.py        # Tek-Ackermann 4-durumlu çevrimiçi DARE-LQR kontrolcü
 │   ├── lqr_mpc.py                    # Tahsisatsız skaler DARE LQR kontrolcüsü
 │   ├── map_controller.py             # ForzaETH MAP v2 + Lastik LuT + aktif yaw sönümleme
 │   ├── mpcc_controller.py            # Saf-NumPy kayan ufuklu MPCC kontrolcü
@@ -358,9 +407,13 @@ rc_autonomous_sim/
 ├── benchmarks/
 │   ├── baseline.json                 # orchestrator eval regresyon referans tabanı
 │   ├── championship_results.json     # 4 pist + 2 rakipli saf-sensör şampiyona sonuçları
+│   ├── cpp_core_speedup.json         # C++17 vs Python 1.000 iterasyon hızlanma ölçümü
+│   ├── f1tenth_sqp_benchmark.json    # 18 yarışlık MAP vs MPCC vs OSQP SQP-MPCC kıyaslaması
 │   └── reference_certification.json  # 11 eksenli (25 yarış + CPU + SysID) sertifikasyon raporu
 ├── scripts/
 │   ├── reference_certification.py    # 11 eksenli dünya referansı sertifikasyon aracı
+│   ├── sqp_mpcc_benchmark.py         # OSQP gecikme & 18 yarışlık F1TENTH çoklu pist testi
+│   ├── export_unity_track_telemetry.py # TUMFTM -> 1:10 Unity 6.7 pist telemetri aktarıcı
 │   ├── race_replay_renderer.py       # OpenCV+NumPy MP4 & 3×2 filmşeridi tekrar oluşturucu
 │   ├── championship_benchmark.py     # 4 pist + 2 rakipli şampiyona kıyaslama aracı
 │   ├── multi_map_f1tenth_bench.py    # Çoklu harita MAP vs LQR vs Pure-Pursuit & Frenet kıyaslaması
@@ -401,13 +454,18 @@ rc_autonomous_sim/
 
 ## 📚 Akademik Kaynaklar &amp; Atıflar
 
-Bu depodaki tüm kontrol ve planlama modülleri **GPL-3.0-only** lisansı altında geliştirilmiş **bağımsız saf-Python/NumPy uygulamalarıdır** (üçüncü taraf kaynak kodu kopyalanmamıştır). Algoritmik yaklaşımlarda aşağıdaki bilimsel çalışmalardan yararlanılmıştır:
+Bu depodaki tüm kontrol ve planlama modülleri **GPL-3.0-only** lisansı altında geliştirilmiş **bağımsız Python/NumPy ve C++17 uygulamalarıdır** (üçüncü taraf kaynak kodu kopyalanmamıştır). Algoritmik yaklaşımlar ve kıyaslama pist verileri aşağıdaki bilimsel çalışmalara dayanmaktadır:
 
 - **MPCC (Model Predictive Contouring Control):** A. Liniger, A. Domahidi ve M. Morari, *"Optimization-Based Autonomous Racing of 1:43 Scale RC Cars,"* *Optimal Control Applications and Methods*, 36(5):628–647, 2015 — [DOI](https://doi.org/10.1002/oca.2123) · [arXiv:1711.07300](https://arxiv.org/abs/1711.07300) · [Referans Depo (Apache-2.0)](https://github.com/alexliniger/MPCC).
-- **Tam Otonom Yarış Sistemi (AMZ Driverless):** J. Kabzan, M. I. Valls, V. J. F. Reijgwart vd. (A. Liniger, J. Lygeros, R. Siegwart dahil), *"AMZ Driverless: The Full Autonomous Racing System,"* 2019 — [arXiv:1905.05150](https://arxiv.org/abs/1905.05150).
+- **OSQP Çözücü (Apache-2.0, GPL-3.0 uyumlu):** B. Stellato, G. Banjac, P. Goulart, A. Bemporad ve S. Boyd, *"OSQP: an operator splitting solver for quadratic programs,"* *Mathematical Programming Computation*, 12(4):637–672, 2020 — [DOI](https://doi.org/10.1007/s12532-020-00179-2).
+- **Real-Time Iteration (RTI) SQP:** M. Diehl, H. G. Bock, J. P. Schlöder, R. Findeisen, Z. Nagy ve F. Allgöwer, *"Real-time optimization and nonlinear model predictive control of processes governed by differential-algebraic equations,"* *Journal of Process Control*, 12(4):577–585, 2002.
+- **Tam Otonom Yarış Sistemi (AMZ Driverless):** J. Kabzan, M. I. Valls, V. J. F. Reijgwart vd. (A. Liniger, J. Lygeros, R. Siegwart dahil), *"AMZ Driverless: The Full Autonomous Racing System,"* 2019 — [arXiv:1905.05150](https://arxiv.org/abs/1905.05150) *(Böl. 4.1.2 Denk. 4 arıza izolasyonu + ZSMU; Böl. 4.2 Şek. 22 gözlem gecikmesi telafisi)*.
 - **Minimum Eğrilikli Yarış Çizgisi QP (TUMFTM):** A. Heilmeier, A. Wischnewski, L. Hermansdorfer, J. Betz, M. Lienkamp ve B. Lohmann, *"Minimum curvature trajectory planning and control for an autonomous race car,"* *Vehicle System Dynamics*, 58(10):1497–1527, 2020 — [DOI](https://doi.org/10.1080/00423114.2019.1631455).
+- **Pist Geometri Verisi (`TUMFTM/racetrack-database`, LGPL-3.0):** `unity_tracks/Nuerburgring_GP_1_10/` paketinde kullanılan merkez çizgisi ve pist genişlik verileri Münih Teknik Üniversitesi (Chair of Automotive Technology, TUMFTM) veritabanından türetilmiştir — [GitHub](https://github.com/TUMFTM/racetrack-database) *(GNU LGPL-3.0, GPL-3.0 uyumlu. "Nürburgring" ve diğer pist adları ilgili sahiplerinin ticari markalarıdır; yalnızca akademik/simülasyon kıyaslaması amacıyla kullanılmıştır, herhangi bir resmi bağ veya onay ifade etmez.)*
 - **Model- and Acceleration-based Pursuit (ForzaETH MAP):** J. Becker, N. Imholz, L. Schwarzenbach, E. Ghignone, N. Baumann ve M. Magno, *"Model- and Acceleration-based Pursuit Controller for High-Performance Autonomous Racing,"* *IEEE ICRA*, 2023 — [arXiv:2209.04346](https://arxiv.org/abs/2209.04346).
 - **4-Durumlu Çevrimiçi DARE-LQR (Tek-Ackermann uyarlaması):** [zylyehuo/DARE-LQR](https://github.com/zylyehuo/DARE-LQR) (Bölüm 6–11) temel alınarak ön-teker yönlendirmeli Tek-Ackermann Jakobyeni (`v / (L cos²δ_ff)`) ile uyarlanmıştır.
+- **PL-ICP &amp; Pose-Graph SLAM:** A. Censi, *"An ICP variant using a point-to-line metric,"* *IEEE ICRA*, 2008; G. Grisetti, R. Kümmerle, C. Stachniss ve W. Burgard, *"A Tutorial on Graph-Based SLAM,"* *IEEE ITS Magazine*, 2(4):31–43, 2010.
+- **Follow-The-Gap &amp; Disparity Extender:** V. Sezer ve M. Gokasan, *"A novel obstacle avoidance algorithm: 'Follow the Gap Method',"* *Robotics and Autonomous Systems*, 60(9):1123–1134, 2012; N. Otterness (UNC Chapel Hill), *"The Disparity Extender Algorithm, and F1/10,"* 2019.
 
 ---
 

@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use this software in research or competition stacks, please cite it using the metadata below."
 title: "rc_autonomous_sim: 1:10 Autonomous RC Simulator & Pure-Sensor Racing Stack"
-version: 7.1.0
-date-released: 2026-12-28
+version: 8.0.0
+date-released: 2026-12-29
 license: GPL-3.0-only
 repository-code: https://github.com/tkrtl/rcsim
 authors:
@@ -18,3 +18,8 @@ keywords:
   - slam
   - ros2
   - onnxruntime
+  - mpcc
+  - osqp
+  - cpp17
+  - ekf
+  - lqr
