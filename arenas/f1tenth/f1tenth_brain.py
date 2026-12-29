@@ -228,6 +228,9 @@ class F1TenthBrain:
                 "tire_model": self.params.tire_model,
             }
             base_kw.update(kw)
+            if "margin_m" in base_kw:
+                margin_val = base_kw.pop("margin_m")
+                base_kw.setdefault("car_margin_m", margin_val)
             self.sqp_mpcc_ctrl = SQPMPCCController(**base_kw)
         elif mode == "mpcc":
             base_kw = self.params.to_mpcc_kwargs()

@@ -141,6 +141,11 @@ class WebF1TenthBridge:
                 lhw = np.maximum(0.30, lhw_arr)
                 rhw = np.maximum(0.30, rhw_arr)
         ctrl_name = "sqp_mpcc_cpp" if self.brain.cpp_backend_active else "sqp_mpcc"
+        ctrl_kwargs = (
+            {"horizon": 12, "dt_mpc": 0.05, "margin_m": 0.36}
+            if ctrl_name == "sqp_mpcc_cpp"
+            else {"horizon": 12, "dt_mpc": 0.05, "car_margin_m": 0.36}
+        )
         self.brain.activate_raceline(
             raceline=pts[:, :2],
             speeds=spds,
@@ -148,7 +153,7 @@ class WebF1TenthBridge:
             half_width_m=max(0.5, float(half_width_m)),
             left_half_widths=lhw,
             right_half_widths=rhw,
-            ctrl_kwargs={"horizon": 12, "dt_mpc": 0.05, "margin_m": 0.36},
+            ctrl_kwargs=ctrl_kwargs,
         )
         self.track_rev = int(track_rev)
         self.raceline_loaded = True

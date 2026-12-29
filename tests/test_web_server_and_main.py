@@ -581,3 +581,45 @@ def test_run_web_f1tenth_rivals_cpp_batch_and_csrf(web_server):
     assert st_r == 200
     assert res_r["ok"] is True
     assert len(run_web.get_f1tenth_bridge().rival_shields) == 0
+
+
+def test_run_web_f1tenth_python_fallback_margin_and_asymmetric_widths(monkeypatch):
+    import math
+    import arenas.f1tenth.f1tenth_brain as f1tenth_brain_mod
+    import core.cpp_bridge as cpp_bridge_mod
+
+    monkeypatch.setattr(cpp_bridge_mod, "is_cpp_core_available", lambda: False)
+    monkeypatch.setattr(f1tenth_brain_mod, "is_cpp_core_available", lambda: False)
+
+    bridge = run_web.WebF1TenthBridge()
+    assert bridge.brain.cpp_backend_active is False
+
+    angles = np.linspace(-math.radians(135.0), math.radians(135.0), 270)
+    ranges = [float(min(12.0, 1.3 / max(0.08, abs(math.sin(a))))) for a in angles]
+    th = np.linspace(0.0, 2.0 * math.pi, 120, endpoint=False)
+    raceline = [[float(8.0 * math.cos(t)), float(8.0 * math.sin(t))] for t in th]
+    speeds = [7.5] * 120
+    res = bridge.step(
+        {
+            "ranges": ranges,
+            "angle_min": float(angles[0]),
+            "angle_max": float(angles[-1]),
+            "speed": 6.0,
+            "yaw_rate": 0.5,
+            "dt": 0.02,
+            "pure_sensor": False,
+            "pose": [8.0, 0.0, 0.5 * math.pi],
+            "track_rev": 2,
+            "raceline": raceline,
+            "speeds": speeds,
+            "half_width_m": 1.0,
+            "left_half_widths": [0.85] * 120,
+            "right_half_widths": [1.15] * 120,
+        }
+    )
+    assert res["ok"] is True
+    assert res["backend"] == "Python"
+    assert res["controller"] == "sqp_mpcc"
+    assert res["phase"] == "RACING"
+    assert bridge.brain.sqp_mpcc_ctrl is not None
+    assert bridge.brain.sqp_mpcc_ctrl.car_margin_m == pytest.approx(0.36)
