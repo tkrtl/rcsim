@@ -30,7 +30,7 @@ def _build_tight_corner_circuit() -> np.ndarray:
     return np.asarray(pts, dtype=np.float64)
 
 
-def test_tum_qp_outperforms_grad_and_solves_n420_under_half_second():
+def test_min_curv_qp_outperforms_grad_and_solves_n420_under_half_second():
     tight = _build_tight_corner_circuit()
     rt = RaceTrack()
     rt_420 = resample_closed_polyline(rt.cl_arr, num_points=420)
@@ -74,10 +74,10 @@ def test_tum_qp_outperforms_grad_and_solves_n420_under_half_second():
         )
         if len(pts) == 420:
             limit_s = 2.0 if os.environ.get("CI") else 0.5
-            assert elapsed_s < limit_s, f"N=420 TUM QP solve took {elapsed_s:.3f}s (>= {limit_s}s)"
+            assert elapsed_s < limit_s, f"N=420 Min-Curvature QP solve took {elapsed_s:.3f}s (>= {limit_s}s)"
 
 
-def test_tum_qp_box_bounds_symmetric_and_asymmetric():
+def test_min_curv_qp_box_bounds_symmetric_and_asymmetric():
     circuit = _build_tight_corner_circuit()
     n = len(circuit)
 
@@ -118,7 +118,7 @@ def test_tum_qp_box_bounds_symmetric_and_asymmetric():
     assert float(res_asym["opt_mean_curv"]) < float(res_asym["orig_mean_curv"])
 
 
-def test_tum_qp_cw_ccw_symmetry():
+def test_min_curv_qp_cw_ccw_symmetry():
     circuit = _build_tight_corner_circuit()
     rt_420 = resample_closed_polyline(RaceTrack().cl_arr, num_points=420)
 
@@ -196,7 +196,7 @@ def test_compute_speed_profile_v_switch_motor_power_tapering():
     assert float(res_motor["theoretical_lap_sec"]) > float(res_fast["theoretical_lap_sec"])
 
 
-def test_tum_qp_fallback_and_validation(monkeypatch):
+def test_min_curv_qp_fallback_and_validation(monkeypatch):
     circuit = _build_tight_corner_circuit()
 
     with pytest.raises(ValueError):

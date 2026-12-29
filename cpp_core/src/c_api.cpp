@@ -1,6 +1,8 @@
+#include "rcsim/amcl_localizer.hpp"
 #include "rcsim/cbf_safety_filter.hpp"
 #include "rcsim/dare_lqr_4state.hpp"
 #include "rcsim/ekf_6state.hpp"
+#include "rcsim/pl_icp.hpp"
 #include "rcsim/safety_shield.hpp"
 #include "rcsim/sqp_mpcc_7state.hpp"
 #include "rcsim/types.hpp"
@@ -12,7 +14,7 @@
 #endif
 
 RCSIM_API const char* rcsim_version() {
-    return "1.1.0-cpp17";
+    return "2.0.0-cpp17";
 }
 
 // --- SixStateVehicleEKF C-ABI ---
@@ -197,4 +199,79 @@ RCSIM_API rcsim::CBFResultC rcsim_cbf_filter(
         steer_nom, accel_nom, speed_mps, s_min, s_max, dt, mu_est,
         d_left_wall, d_right_wall, d_front_obs,
         rival_dx, rival_dy, rival_vx_rel, has_rival);
+}
+
+// --- AMCLocalizer C-ABI ---
+RCSIM_API void rcsim_amcl_score_particles(
+    const double* particles, int32_t n_particles,
+    const double* r_sub, const double* a_sub, int32_t n_rays,
+    const double* probs, const double* field,
+    double origin_x, double origin_y, double resolution_m,
+    int32_t nx, int32_t ny,
+    double* out_log_like, double* out_mean_obs) {
+    rcsim::amcl_score_particles_batch(
+        particles, n_particles, r_sub, a_sub, n_rays, probs, field,
+        origin_x, origin_y, resolution_m, nx, ny, out_log_like, out_mean_obs);
+}
+
+RCSIM_API void* rcsim_amcl_create(const rcsim::AMCLConfigC* cfg) {
+    if (cfg == nullptr) return nullptr;
+    return new rcsim::AMCLocalizer(*cfg);
+}
+
+RCSIM_API void rcsim_amcl_destroy(void* handle) {
+    delete static_cast<rcsim::AMCLocalizer*>(handle);
+}
+
+RCSIM_API void rcsim_amcl_set_map(
+    void* handle, const double* probs, const double* field,
+    int32_t nx, int32_t ny, double origin_x, double origin_y, double resolution_m) {
+    if (handle == nullptr) return;
+    static_cast<rcsim::AMCLocalizer*>(handle)->set_map(probs, field, nx, ny, origin_x, origin_y, resolution_m);
+}
+
+RCSIM_API void rcsim_amcl_set_occ_grid_i8(
+    void* handle, const int8_t* occ_i8,
+    int32_t nx, int32_t ny, double origin_x, double origin_y, double resolution_m, double sigma_hit_m) {
+    if (handle == nullptr) return;
+    static_cast<rcsim::AMCLocalizer*>(handle)->set_occupancy_grid_i8(
+        occ_i8, nx, ny, origin_x, origin_y, resolution_m, sigma_hit_m);
+}
+
+RCSIM_API void rcsim_amcl_init_around(
+    void* handle, double x, double y, double theta, double std_xy, double std_theta) {
+    if (handle == nullptr) return;
+    static_cast<rcsim::AMCLocalizer*>(handle)->initialize_around(x, y, theta, std_xy, std_theta);
+}
+
+RCSIM_API void rcsim_amcl_predict(
+    void* handle, double v_mps, double yaw_rate_rps, double dt, double pos_noise_xy, double pos_noise_theta) {
+    if (handle == nullptr) return;
+    static_cast<rcsim::AMCLocalizer*>(handle)->predict(v_mps, yaw_rate_rps, dt, pos_noise_xy, pos_noise_theta);
+}
+
+RCSIM_API void rcsim_amcl_update(
+    void* handle, const double* ranges, const double* angles, int32_t n_rays,
+    double max_range_m, int32_t subsample, const uint8_t* ignore_mask) {
+    if (handle == nullptr) return;
+    static_cast<rcsim::AMCLocalizer*>(handle)->update(ranges, angles, n_rays, max_range_m, subsample, ignore_mask);
+}
+
+RCSIM_API rcsim::AMCLPoseC rcsim_amcl_estimate_pose(void* handle, double cluster_radius_m) {
+    if (handle == nullptr) return rcsim::AMCLPoseC{};
+    return static_cast<rcsim::AMCLocalizer*>(handle)->estimate_pose(cluster_radius_m);
+}
+
+// --- 2D PL-ICP C-ABI ---
+RCSIM_API rcsim::PLICPResultC rcsim_pl_icp_match(
+    const double* src_xy, int32_t n_src,
+    const double* dst_xy, int32_t n_dst,
+    const double* dst_normals, const uint8_t* dst_has_normal,
+    double init_x, double init_y, double init_theta,
+    const rcsim::PLICPConfigC* cfg,
+    double max_corr_override, int32_t enforce_gate) {
+    if (cfg == nullptr) return rcsim::PLICPResultC{};
+    return rcsim::pl_icp_match_2d(
+        src_xy, n_src, dst_xy, n_dst, dst_normals, dst_has_normal,
+        init_x, init_y, init_theta, *cfg, max_corr_override, enforce_gate);
 }

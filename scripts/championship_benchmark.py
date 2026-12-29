@@ -4,9 +4,9 @@ Championship Autonomous Racing Stack Benchmark (100% Pure-Sensor, Zero-Oracle).
 
 Evaluates:
 1. Controller Showdown (6.5 m/s standard budget on Spielberg & Monza):
-   Pure-Pursuit vs DARE LQR vs ForzaETH MAP (all on TUM QP + GGV + AMCL).
+   Pure-Pursuit vs DARE LQR vs MAP (all on Min-Curvature QP + GGV + AMCL).
 2. 4-Track Championship Time-Trial (11.5 m/s championship profile on
-   Spielberg, Monza, Austin, Budapest; pure-sensor SLAM + AMCL + TUM QP + GGV + LQR).
+   Spielberg, Monza, Austin, Budapest; pure-sensor SLAM + AMCL + Min-Curvature QP + GGV + LQR).
 3. 2-Rival Head-to-Head Overtaking (Spielberg & Monza with Predictive Spliner,
    oracle_rival=False).
 """

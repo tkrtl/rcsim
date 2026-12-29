@@ -23,9 +23,10 @@ from config import configure_windows_console_utf8, has_gui_display, load_config
 from control_modules import (
     CBFSafetyFilter,
     DynamicTireLookupTable,
-    ForzaETHMAPController,
+    MAPController,
     FrenetOvertakePlanner,
     FrenetRivalPredictor,
+    GameTheoreticH2HPlanner,
     MinimumTimeRacelineOptimizer,
     OnlineFrictionEstimator,
     RacelineLQRController,
@@ -576,6 +577,8 @@ def run_f1tenth_race(
     min_time_raceline: bool = False,
     use_ilc: bool = False,
     use_cbf: bool = False,
+    h2h_game: bool = False,
+    blocking_rivals: bool = False,
 ) -> Dict[str, Any]:
     """Resmi F1TENTH Gym ortamında yarış koşturur ve özet metrik sözlüğü döndürür."""
     ctrl_mode = str(controller).strip().lower()
@@ -732,7 +735,7 @@ def run_f1tenth_race(
     phase2_half_width_m = 1.15
     prev_steer_cmd = 0.0
     lqr_ctrl: Optional[RacelineLQRController] = None
-    map_ctrl: Optional[ForzaETHMAPController] = None
+    map_ctrl: Optional[MAPController] = None
     mpcc_ctrl: Optional[RacelineMPCCController] = None
     sqp_mpcc_ctrl: Optional[SQPMPCCController] = None
     sqp_mpcc_cpp_ctrl: Optional[CppDynamicSQPMPCC] = None
@@ -747,6 +750,12 @@ def run_f1tenth_race(
         if (slam_racing and use_ilc)
         else None
     )
+    h2h_game_planner: Optional[GameTheoreticH2HPlanner] = (
+        GameTheoreticH2HPlanner()
+        if (slam_racing and num_agents > 1 and h2h_game)
+        else None
+    )
+    rival_block_offsets = [0.0 for _ in range(num_agents)]
     cbf_ctrl: Any = None
     if slam_racing and use_cbf:
         cbf_kw = {
@@ -948,7 +957,7 @@ def run_f1tenth_race(
                 map_kwargs.setdefault("brake_preview_max_m", 2.85)
                 map_kwargs.setdefault("epsi_damp_gain", 0.05)
                 map_kwargs.setdefault("yaw_rate_damp_gain", 0.03)
-            map_ctrl = ForzaETHMAPController(tire_lut=tire_lut, **map_kwargs)
+            map_ctrl = MAPController(tire_lut=tire_lut, **map_kwargs)
         if frenet_overtake:
             if profile_mode == "championship":
                 frenet_planner = FrenetOvertakePlanner(
@@ -1208,6 +1217,28 @@ def run_f1tenth_race(
                         half_width_m=phase2_half_width_m,
                         dt=timestep,
                     )
+                    if h2h_game_planner is not None:
+                        d2_g = (opt_raceline[:, 0] - loc_x) ** 2 + (opt_raceline[:, 1] - loc_y) ** 2
+                        idx_g = int(np.argmin(d2_g))
+                        i_prev = (idx_g - 2) % len(opt_raceline)
+                        i_next = (idx_g + 4) % len(opt_raceline)
+                        v1_g = opt_raceline[idx_g] - opt_raceline[i_prev]
+                        v2_g = opt_raceline[i_next] - opt_raceline[idx_g]
+                        cross_g = float(v1_g[0] * v2_g[1] - v1_g[1] * v2_g[0])
+                        den_g = max(1e-4, float(np.linalg.norm(v1_g) * np.linalg.norm(v2_g) * max(0.1, np.linalg.norm(v1_g + v2_g))))
+                        kap_g = float(np.clip(2.0 * cross_g / den_g, -1.5, 1.5))
+                        g_off, g_vscale, _g_man, _g_dbg = h2h_game_planner.plan(
+                            ego_ey=0.0,
+                            ego_speed_mps=ego_speed,
+                            rivals_rel=rivals_rel_state,
+                            half_width_m=phase2_half_width_m,
+                            kappa_ahead=kap_g,
+                            dt=timestep,
+                        )
+                        # Blend strategic game offset smoothly when rival is ahead (Frenet stays active safety guard)
+                        if _g_man != "HOLD_LINE" and _g_dbg.get("min_ell", 99.0) >= 0.95:
+                            rival_lat_offset = float(np.clip(0.55 * rival_lat_offset + 0.45 * g_off, -max(0.0, phase2_half_width_m - 0.36), max(0.0, phase2_half_width_m - 0.36)))
+                            overtake_speed_scale = min(overtake_speed_scale, g_vscale)
                     min_pred_r = float(frenet_dbg.get("min_rival_dist", float("inf")))
                     for rx, ry, vxr, _vyr in rivals_rel_state:
                         dist_r = math.hypot(rx, ry)
@@ -1365,7 +1396,7 @@ def run_f1tenth_race(
                     min_front_ramp_span = 0.40
                     min_any_slow = 0.38
                     min_front_slow = 0.82
-                    a_brake_safe = float(ctrl_params.get("a_brake_safe", 7.8))
+                    a_brake_safe = float(ctrl_params.get("a_brake_safe", 8.2 if ctrl_mode == "sqp_mpcc_cpp" else 7.8))
                     d_stop_margin = 0.38
                 else:
                     min_any_override = 0.34
@@ -1550,6 +1581,22 @@ def run_f1tenth_race(
             for r_idx in range(1, num_agents):
                 r_scan = np.asarray(scans[r_idx], dtype=np.float32)
                 r_lat_off = 0.0
+                if blocking_rivals:
+                    # Active defensive blocking AI: shifts smoothly toward approaching ego line
+                    dx_ego = float(ego_x - poses_x[r_idx])
+                    dy_ego = float(ego_y - poses_y[r_idx])
+                    r_th = float(poses_theta[r_idx])
+                    cos_rt, sin_rt = math.cos(r_th), math.sin(r_th)
+                    ego_lon = dx_ego * cos_rt + dy_ego * sin_rt
+                    ego_lat = -dx_ego * sin_rt + dy_ego * cos_rt
+                    tgt_blk = 0.0
+                    if -6.5 < ego_lon < -0.35 and abs(ego_lat) < 2.0:
+                        tgt_blk = float(np.clip(0.85 * ego_lat, -0.52, 0.52))
+                    cur_blk = rival_block_offsets[r_idx]
+                    step_blk = float(np.clip(tgt_blk - cur_blk, -0.65 * timestep, 0.65 * timestep))
+                    cur_blk = float(np.clip(cur_blk + step_blk, -0.52, 0.52))
+                    rival_block_offsets[r_idx] = cur_blk
+                    r_lat_off = cur_blk
                 r_lookahead = 1.05 + 0.15 * ((r_idx - 1) % 3)
                 r_scale_base = float(rival_speed_scale) if math.isfinite(rival_speed_scale) else 0.68
                 if r_scale_base > 0.75:
@@ -1643,15 +1690,26 @@ def run_f1tenth_race(
                                 else mu_env
                             )
                             grip_ratio = mu_plan / max(0.2, mu_env)
-                            opt_kwargs: Dict[str, Any] = {
-                                "half_width_m": half_width_m,
-                                "margin_m": float(ctrl_params.get("opt_margin_m", 0.48)),
-                                "mu_lat": float(ctrl_params.get("opt_mu_lat", min(0.90, 0.86 * mu_plan))),
-                                "a_brake": float(ctrl_params.get("opt_a_brake", min(7.4, 0.78 * a_max_env * grip_ratio))),
-                                "a_accel": float(ctrl_params.get("opt_a_accel", min(7.5, 0.79 * a_max_env))),
-                                "v_max": min(float(max_speed), v_max_env),
-                                "iters": 40,
-                            }
+                            if ctrl_mode == "sqp_mpcc_cpp":
+                                opt_kwargs: Dict[str, Any] = {
+                                    "half_width_m": half_width_m,
+                                    "margin_m": float(ctrl_params.get("opt_margin_m", 0.46)),
+                                    "mu_lat": float(ctrl_params.get("opt_mu_lat", min(0.92, 0.88 * mu_plan))),
+                                    "a_brake": float(ctrl_params.get("opt_a_brake", min(8.0, 0.84 * a_max_env * grip_ratio))),
+                                    "a_accel": float(ctrl_params.get("opt_a_accel", min(8.3, 0.87 * a_max_env))),
+                                    "v_max": min(float(max_speed), v_max_env),
+                                    "iters": 40,
+                                }
+                            else:
+                                opt_kwargs = {
+                                    "half_width_m": half_width_m,
+                                    "margin_m": float(ctrl_params.get("opt_margin_m", 0.48)),
+                                    "mu_lat": float(ctrl_params.get("opt_mu_lat", min(0.90, 0.86 * mu_plan))),
+                                    "a_brake": float(ctrl_params.get("opt_a_brake", min(7.4, 0.78 * a_max_env * grip_ratio))),
+                                    "a_accel": float(ctrl_params.get("opt_a_accel", min(7.5, 0.79 * a_max_env))),
+                                    "v_max": min(float(max_speed), v_max_env),
+                                    "iters": 40,
+                                }
                             pf_particles = 200
                             pf_std_xy, pf_std_theta = (0.30, 0.10) if pose_graph_slam is not None else (0.20, 0.06)
                         else:
@@ -1760,7 +1818,8 @@ def run_f1tenth_race(
                     f"Hiz: {ego_speed:.2f} m/s | Steer: {math.degrees(steer_cmd):+.1f}d | {status_str}"
                 )
 
-            if ego_laps >= int(target_laps) or bool(done) or bool(truncated):
+            stop_on_done = bool(done) and (int(target_laps) <= 2 or ego_collisions > 0)
+            if ego_laps >= int(target_laps) or stop_on_done or bool(truncated):
                 break
     finally:
         if recorder is not None:
@@ -1801,6 +1860,10 @@ def run_f1tenth_race(
         report["slam_info"] = slam_opt_info
     if ilc_adapter is not None:
         report["ilc"] = ilc_adapter.snapshot()
+    if h2h_game_planner is not None:
+        report["h2h_game"] = h2h_game_planner.snapshot()
+    if blocking_rivals:
+        report["blocking_rivals"] = True
     if friction_est is not None:
         report["adaptive_grip"] = friction_est.snapshot()
     if recorder is not None:
@@ -1834,7 +1897,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--race-profile",
         choices=("standard", "championship"),
         default="standard",
-        help="Yarış profili: standard (6.5 m/s, lqr) veya championship (11.5 m/s, ForzaETH MAP)",
+        help="Yarış profili: standard (6.5 m/s, lqr) veya championship (11.5 m/s, MAP)",
     )
     parser.add_argument(
         "--controller",
@@ -1845,6 +1908,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--min-time-raceline", action="store_true", help="Phase-2 GGV minimum-süre geç-apex çizgi optimizasyonunu etkinleştir")
     parser.add_argument("--ilc", action="store_true", help="Tur bazlı sektör Iterative Learning Control (ILC) hız adaptasyonunu etkinleştir")
     parser.add_argument("--cbf", action="store_true", help="2B QP Control Barrier Function (CBF) güvenlik filtresini etkinleştir")
+    parser.add_argument("--h2h-game", action="store_true", help="Oyun-teorik Stackelberg/IBR H2H sollama & savunma planlayıcısını etkinleştir")
+    parser.add_argument("--blocking-rivals", action="store_true", help="AI rakiplerde aktif savunma/bloklama davranışını etkinleştir")
     parser.add_argument(
         "--rival-speed-scale",
         type=float,
@@ -1898,6 +1963,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         min_time_raceline=args.min_time_raceline,
         use_ilc=args.ilc,
         use_cbf=args.cbf,
+        h2h_game=args.h2h_game,
+        blocking_rivals=args.blocking_rivals,
     )
     if args.json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))

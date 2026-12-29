@@ -22,7 +22,7 @@ import sys
 import threading
 import webbrowser
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
     import tkinter as tk
@@ -125,6 +125,16 @@ TOOLS_ACTIONS: Dict[str, Tuple[str, ...]] = {
     "unseen_tracks": ("orchestrator.py", "unseen-tracks", "--quick"),
     "sim_to_real": ("orchestrator.py", "sim-to-real"),
     "install_sims": ("scripts/install_official_sims.py", "--all"),
+    "tier_s_bench": ("scripts/tier_s_benchmark.py",),
+    "build_cpp": ("cpp_core/build_native.py",),
+    "tier_s_tests": (
+        "-m",
+        "pytest",
+        "tests/test_tier_s_stack.py",
+        "tests/test_cpp_core_parity.py",
+        "tests/test_all_arenas_isolation.py",
+        "-v",
+    ),
 }
 
 TOOLS_PRESETS: Tuple[Tuple[str, str, str], ...] = (
@@ -137,6 +147,9 @@ TOOLS_PRESETS: Tuple[Tuple[str, str, str], ...] = (
     ("unseen_tracks", "Görülmemiş Pist Testi", "Fourier pistlerde saf LiDAR (--quick)"),
     ("sim_to_real", "Sim-to-Real Stres Testi", "Gecikme, gürültü, servo & slip doğrulaması"),
     ("install_sims", "Simülatörleri Kur (install-sims)", "DonkeySimWin, AutoDRIVE & F1TENTH kurulumu"),
+    ("tier_s_bench", "Tier S Benchmark (C++17 + 6 Yarış)", "5 C++17 çekirdek hızlanma + 6 resmi F1TENTH yarışı"),
+    ("tier_s_tests", "Tier S & C++17 Parite Testleri", "C++17 parite, CBF, IMM, ILC & arena izolasyonu"),
+    ("build_cpp", "C++17 Çekirdek Derle (rcsim_core)", "5 sıcak çekirdeği -O3 ile yerelde derle"),
 )
 
 DONKEY_SCENES = (
@@ -146,8 +159,10 @@ DONKEY_SCENES = (
     "waveshare",
     "mini_monaco",
 )
+DONKEY_ARENAS = ("default", "donkey", "urban")
 DONKEY_STEERING_SIGNS = ("auto", "unity", "ackermann")
 AUTODRIVE_MODES = ("server", "client")
+AUTODRIVE_ARENAS = ("default", "urban", "open_track")
 AUTODRIVE_VARIANTS = ("practice", "compete")
 F1TENTH_MAPS = (
     "Spielberg",
@@ -160,9 +175,12 @@ F1TENTH_MAPS = (
     "Nuerburgring",
     "YasMarina",
 )
+F1TENTH_PROFILES = ("standard", "championship")
+F1TENTH_CONTROLLERS = ("auto", "sqp_mpcc_cpp", "sqp_mpcc", "mpcc", "map", "lqr", "pure_pursuit")
 GUI_PROFILES = ("bfmc_smart_city", "roboracer_f1tenth", "carolo_cup", "default")
 GUI_REALISMS = ("realistic", "ideal")
 ROS2_MODES = ("autodrive", "f1tenth")
+ROS2_ARENAS = ("default", "urban", "f1tenth", "open_track")
 ROS2_RACE_PHASES = ("qualification", "time_attack")
 ROS2_AUTODRIVE_NS = ("roboracer_1", "f1tenth_1")
 CONSOLE_MAX_RECORDS = 5000
@@ -391,8 +409,19 @@ def _find_autodrive_sim_exe(root: Path) -> Optional[Path]:
     return None
 
 
+def _find_cpp_core_lib(root: Path) -> Optional[Path]:
+    build_dir = root / "cpp_core" / "build"
+    if not build_dir.is_dir():
+        return None
+    for name in ("rcsim_core.dll", "librcsim_core.so", "librcsim_core.dylib"):
+        cand = build_dir / name
+        if cand.is_file():
+            return cand
+    return None
+
+
 def probe_environment(project_root: Path = PROJECT_ROOT) -> Dict[str, Any]:
-    """Probe local .venv, ONNX models, official simulators, F1TENTH Gym, and CUDA support."""
+    """Probe local .venv, ONNX models, official simulators, F1TENTH Gym, C++17 core, and CUDA support."""
     root = Path(project_root)
     venv_cand = _venv_python_candidate(root)
     venv_exists = venv_cand.is_file()
@@ -402,6 +431,7 @@ def probe_environment(project_root: Path = PROJECT_ROOT) -> Dict[str, Any]:
     classifier_path = root / "models" / "best_sign_cls.onnx"
     donkey_exe = _find_donkey_sim_exe(root)
     autodrive_exe = _find_autodrive_sim_exe(root)
+    cpp_lib = _find_cpp_core_lib(root)
 
     f1tenth_installed = False
     try:
@@ -428,6 +458,8 @@ def probe_environment(project_root: Path = PROJECT_ROOT) -> Dict[str, Any]:
         "detector_onnx_path": str(detector_path),
         "classifier_onnx": classifier_path.is_file(),
         "classifier_onnx_path": str(classifier_path),
+        "cpp_core_built": cpp_lib is not None,
+        "cpp_core_path": str(cpp_lib) if cpp_lib is not None else "",
         "donkey_sim_exe": donkey_exe is not None,
         "donkey_sim_exe_path": str(donkey_exe) if donkey_exe is not None else "",
         "autodrive_sim_exe": autodrive_exe is not None,
@@ -508,6 +540,9 @@ def build_launch_command(
             cmd.append("--no-viewer")
         if bool(cfg.get("remote_mode", False)):
             cmd.append("--no-auto-launch")
+        arena = _coerce_str(cfg.get("arena"), "")
+        if arena and arena != "default":
+            cmd.extend(["--arena", arena])
         record_telemetry = _coerce_str(cfg.get("record_telemetry"), "")
         if record_telemetry:
             cmd.extend(["--record-telemetry", record_telemetry])
@@ -541,6 +576,9 @@ def build_launch_command(
             cmd.append("--headless-sim")
         if mode == "server" and bool(cfg.get("no_graphics", False)):
             cmd.append("--no-graphics")
+        arena = _coerce_str(cfg.get("arena"), "")
+        if arena and arena != "default":
+            cmd.extend(["--arena", arena])
         record_telemetry = _coerce_str(cfg.get("record_telemetry"), "")
         if record_telemetry:
             cmd.extend(["--record-telemetry", record_telemetry])
@@ -569,6 +607,24 @@ def build_launch_command(
             cmd.append("--slam-racing")
         if bool(cfg.get("oracle_rival", False)):
             cmd.append("--oracle-rival")
+        race_profile = _coerce_str(cfg.get("race_profile"), "")
+        if race_profile:
+            cmd.extend(["--race-profile", race_profile])
+        controller = _coerce_str(cfg.get("controller"), "")
+        if controller and controller != "auto":
+            cmd.extend(["--controller", controller])
+        if bool(cfg.get("icp_slam", False)):
+            cmd.append("--icp-slam")
+        if bool(cfg.get("min_time_raceline", False)):
+            cmd.append("--min-time-raceline")
+        if bool(cfg.get("ilc", False)):
+            cmd.append("--ilc")
+        if bool(cfg.get("cbf", False)):
+            cmd.append("--cbf")
+        if bool(cfg.get("h2h_game", False)):
+            cmd.append("--h2h-game")
+        if bool(cfg.get("blocking_rivals", False)):
+            cmd.append("--blocking-rivals")
         record_telemetry = _coerce_str(cfg.get("record_telemetry"), "")
         if record_telemetry:
             cmd.extend(["--record-telemetry", record_telemetry])
@@ -595,6 +651,9 @@ def build_launch_command(
             cmd.append("--use-sim-time")
         if bool(cfg.get("self_test", False)):
             cmd.append("--self-test")
+        arena = _coerce_str(cfg.get("arena"), "")
+        if arena and arena != "default":
+            cmd.extend(["--arena", arena])
         record_telemetry = _coerce_str(cfg.get("record_telemetry"), "")
         if record_telemetry:
             cmd.extend(["--record-telemetry", record_telemetry])
@@ -815,9 +874,9 @@ class LauncherApp:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
     def _configure_window(self) -> None:
-        self.root.title("RC Otonom Yarış Simülatörü — Başlatıcı")
-        self.root.geometry("1140x760")
-        self.root.minsize(960, 640)
+        self.root.title("RC Otonom Yarış Simülatörü — Başlatıcı (v8.3.0)")
+        self.root.geometry("1160x800")
+        self.root.minsize(980, 680)
         self.root.configure(bg=BG_CANVAS)
 
     def _configure_ttk_styles(self) -> None:
@@ -884,6 +943,7 @@ class LauncherApp:
             "car_name": tk.StringVar(value=str(dk_s.get("car_name", "TR_Autonomous_YOLO11n"))),
             "max_speed": tk.StringVar(value=str(dk_s.get("max_speed", "6.5"))),
             "steering_sign": tk.StringVar(value=str(dk_s.get("steering_sign", "auto"))),
+            "arena": tk.StringVar(value=str(dk_s.get("arena", "default"))),
             "show_hud": tk.BooleanVar(value=bool(dk_s.get("show_hud", True))),
             "no_viewer": tk.BooleanVar(value=bool(dk_s.get("no_viewer", False))),
             "record_telemetry": tk.StringVar(value=str(dk_s.get("record_telemetry", ""))),
@@ -895,6 +955,7 @@ class LauncherApp:
             "host": tk.StringVar(value=str(ad_s.get("host", "127.0.0.1"))),
             "port": tk.StringVar(value=str(ad_s.get("port", "4567"))),
             "variant": tk.StringVar(value=str(ad_s.get("variant", "practice"))),
+            "arena": tk.StringVar(value=str(ad_s.get("arena", "default"))),
             "compute_hz": tk.StringVar(value=str(ad_s.get("compute_hz", "30.0"))),
             "launch_sim": tk.BooleanVar(value=bool(ad_s.get("launch_sim", True))),
             "show_hud": tk.BooleanVar(value=bool(ad_s.get("show_hud", True))),
@@ -908,9 +969,17 @@ class LauncherApp:
             "map": tk.StringVar(value=str(f1_s.get("map", "Spielberg"))),
             "rivals": tk.StringVar(value=str(f1_s.get("rivals", "1"))),
             "laps": tk.StringVar(value=str(f1_s.get("laps", "2"))),
-            "max_speed": tk.StringVar(value=str(f1_s.get("max_speed", "6.5"))),
+            "max_speed": tk.StringVar(value=str(f1_s.get("max_speed", "11.5"))),
+            "race_profile": tk.StringVar(value=str(f1_s.get("race_profile", "championship"))),
+            "controller": tk.StringVar(value=str(f1_s.get("controller", "sqp_mpcc_cpp"))),
             "headless": tk.BooleanVar(value=bool(f1_s.get("headless", False))),
-            "slam_racing": tk.BooleanVar(value=bool(f1_s.get("slam_racing", False))),
+            "slam_racing": tk.BooleanVar(value=bool(f1_s.get("slam_racing", True))),
+            "icp_slam": tk.BooleanVar(value=bool(f1_s.get("icp_slam", False))),
+            "min_time_raceline": tk.BooleanVar(value=bool(f1_s.get("min_time_raceline", True))),
+            "ilc": tk.BooleanVar(value=bool(f1_s.get("ilc", True))),
+            "cbf": tk.BooleanVar(value=bool(f1_s.get("cbf", True))),
+            "h2h_game": tk.BooleanVar(value=bool(f1_s.get("h2h_game", False))),
+            "blocking_rivals": tk.BooleanVar(value=bool(f1_s.get("blocking_rivals", False))),
             "oracle_rival": tk.BooleanVar(value=bool(f1_s.get("oracle_rival", False))),
             "record_telemetry": tk.StringVar(value=str(f1_s.get("record_telemetry", ""))),
         }
@@ -920,6 +989,7 @@ class LauncherApp:
             "mode": tk.StringVar(value=str(ros2_s.get("mode", "autodrive"))),
             "race_phase": tk.StringVar(value=str(ros2_s.get("race_phase", "qualification"))),
             "autodrive_ns": tk.StringVar(value=str(ros2_s.get("autodrive_ns", "roboracer_1"))),
+            "arena": tk.StringVar(value=str(ros2_s.get("arena", "default"))),
             "max_speed": tk.StringVar(value=str(ros2_s.get("max_speed", "6.5"))),
             "use_sim_time": tk.BooleanVar(value=bool(ros2_s.get("use_sim_time", False))),
             "self_test": tk.BooleanVar(value=bool(ros2_s.get("self_test", False))),
@@ -995,7 +1065,7 @@ class LauncherApp:
         ).pack(fill="x", pady=(8, 2))
         tk.Label(
             hdr,
-            text="1:10 Cascade YOLO11 + LiDAR",
+            text="v8.3.0 · C++17 + YOLO11 + LiDAR",
             bg=BG_CARD,
             fg=TEXT_SECONDARY,
             font=FONT_SMALL,
@@ -1078,6 +1148,7 @@ class LauncherApp:
         badge_specs = (
             ("venv", ".venv Python"),
             ("onnx", "ONNX Modeller"),
+            ("cpp_core", "C++17 Çekirdek"),
             ("cuda", "CUDA GPU"),
             ("donkey", "DonkeySimWin"),
             ("autodrive", "AutoDRIVE Unity"),
@@ -1437,13 +1508,13 @@ class LauncherApp:
         self._add_labeled_entry(frame, 2, 1, "Araç / Takım Adı", v["car_name"])
         self._add_labeled_entry(frame, 3, 0, "Azami Hız (m/s)", v["max_speed"])
         self._add_labeled_combo(frame, 3, 1, "Direksiyon Ekseni", v["steering_sign"], DONKEY_STEERING_SIGNS)
+        self._add_labeled_combo(frame, 4, 0, "Beyin Arenası (--arena)", v["arena"], DONKEY_ARENAS)
         self._add_file_picker_entry(
             frame,
             4,
-            0,
+            1,
             "Telemetri JSONL Kaydı (--record-telemetry, opsiyonel)",
             v["record_telemetry"],
-            colspan=2,
         )
 
         flags_row = tk.Frame(frame, bg=BG_CARD)
@@ -1463,16 +1534,18 @@ class LauncherApp:
         self._add_labeled_entry(frame, 1, 0, "Host / IP", v["host"])
         self._add_labeled_entry(frame, 1, 1, "Port (varsayılan: 4567)", v["port"])
         self._add_labeled_entry(frame, 2, 0, "Kontrol Döngü Frekansı (Hz)", v["compute_hz"])
+        self._add_labeled_combo(frame, 2, 1, "Beyin Arenası (--arena)", v["arena"], AUTODRIVE_ARENAS)
         self._add_file_picker_entry(
             frame,
-            2,
-            1,
+            3,
+            0,
             "Telemetri JSONL Kaydı (--record-telemetry, opsiyonel)",
             v["record_telemetry"],
+            colspan=2,
         )
 
         flags_row = tk.Frame(frame, bg=BG_CARD)
-        flags_row.grid(row=3, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 0))
+        flags_row.grid(row=4, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 0))
         self._autodrive_launch_chk = self._add_checkbutton(
             flags_row,
             "Unity'yi Otomatik Başlat (--launch-sim)",
@@ -1500,25 +1573,107 @@ class LauncherApp:
         self._configure_two_col_grid(frame)
         v = self._vars["f1tenth"]
 
-        self._add_labeled_combo(frame, 0, 0, "Resmi F1 Pisti", v["map"], F1TENTH_MAPS)
-        self._add_labeled_combo(frame, 0, 1, "AI Rakip Sayısı", v["rivals"], ("0", "1", "2"))
-        self._add_labeled_entry(frame, 1, 0, "Hedef Tur Sayısı", v["laps"])
-        self._add_labeled_entry(frame, 1, 1, "Azami Hız (m/s)", v["max_speed"])
+        preset_bar = tk.Frame(frame, bg=BG_INPUT, padx=10, pady=6, highlightthickness=1, highlightbackground=BORDER)
+        preset_bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=6, pady=(0, 6))
+        tk.Label(
+            preset_bar,
+            text="Hızlı Profil:",
+            bg=BG_INPUT,
+            fg=TEXT_SECONDARY,
+            font=FONT_SMALL,
+        ).pack(side="left", padx=(0, 10))
+        tk.Button(
+            preset_bar,
+            text="Tier S Preset (C++17 SQP-MPCC)",
+            bg="#0F2E28",
+            fg=ACCENT_GREEN,
+            activebackground=BORDER,
+            activeforeground=TEXT_PRIMARY,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=ACCENT_GREEN,
+            font=FONT_SMALL,
+            padx=10,
+            pady=3,
+            cursor="hand2",
+            command=lambda: self._apply_f1tenth_preset("tier_s"),
+        ).pack(side="left", padx=(0, 8))
+        tk.Button(
+            preset_bar,
+            text="Standart Preset (6.5 m/s LQR)",
+            bg=BG_CARD,
+            fg=TEXT_PRIMARY,
+            activebackground=BORDER,
+            activeforeground=TEXT_PRIMARY,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            font=FONT_SMALL,
+            padx=10,
+            pady=3,
+            cursor="hand2",
+            command=lambda: self._apply_f1tenth_preset("standard"),
+        ).pack(side="left")
+
+        self._add_labeled_combo(frame, 1, 0, "Resmi F1 Pisti", v["map"], F1TENTH_MAPS)
+        self._add_labeled_combo(frame, 1, 1, "AI Rakip Sayısı", v["rivals"], ("0", "1", "2"))
+        self._add_labeled_entry(frame, 2, 0, "Hedef Tur Sayısı", v["laps"])
+        self._add_labeled_entry(frame, 2, 1, "Azami Hız (m/s)", v["max_speed"])
+        self._add_labeled_combo(frame, 3, 0, "Yarış Profili (--race-profile)", v["race_profile"], F1TENTH_PROFILES)
+        self._add_labeled_combo(frame, 3, 1, "Kontrolcü (--controller)", v["controller"], F1TENTH_CONTROLLERS)
         self._add_file_picker_entry(
             frame,
-            2,
+            4,
             0,
             "Telemetri JSONL Kaydı (--record-telemetry, opsiyonel)",
             v["record_telemetry"],
             colspan=2,
         )
 
-        flags_row = tk.Frame(frame, bg=BG_CARD)
-        flags_row.grid(row=3, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 0))
-        self._add_checkbutton(flags_row, "Headless Mod (--headless)", v["headless"]).pack(side="left", padx=(0, 16))
-        self._add_checkbutton(flags_row, "2-Fazlı SLAM Yarışı (--slam-racing)", v["slam_racing"]).pack(side="left", padx=(0, 16))
-        self._add_checkbutton(flags_row, "Oracle Rakip (--oracle-rival)", v["oracle_rival"]).pack(side="left")
+        flags_row_a = tk.Frame(frame, bg=BG_CARD)
+        flags_row_a.grid(row=5, column=0, columnspan=2, sticky="w", padx=6, pady=(6, 0))
+        self._add_checkbutton(flags_row_a, "Headless (--headless)", v["headless"]).pack(side="left", padx=(0, 14))
+        self._add_checkbutton(flags_row_a, "2-Fazlı SLAM (--slam-racing)", v["slam_racing"]).pack(side="left", padx=(0, 14))
+        self._add_checkbutton(flags_row_a, "2B ICP SLAM (--icp-slam)", v["icp_slam"]).pack(side="left", padx=(0, 14))
+        self._add_checkbutton(flags_row_a, "Oracle Rakip (--oracle-rival)", v["oracle_rival"]).pack(side="left")
+
+        flags_row_b = tk.Frame(frame, bg=BG_CARD)
+        flags_row_b.grid(row=6, column=0, columnspan=2, sticky="w", padx=6, pady=(4, 0))
+        self._add_checkbutton(flags_row_b, "Min-Süre Geç-Apex (--min-time-raceline)", v["min_time_raceline"]).pack(side="left", padx=(0, 14))
+        self._add_checkbutton(flags_row_b, "12-Sektör ILC (--ilc)", v["ilc"]).pack(side="left", padx=(0, 12))
+        self._add_checkbutton(flags_row_b, "2B QP CBF (--cbf)", v["cbf"]).pack(side="left", padx=(0, 12))
+        self._add_checkbutton(flags_row_b, "Oyun-Teorik H2H (--h2h-game)", v["h2h_game"]).pack(side="left", padx=(0, 12))
+        self._add_checkbutton(flags_row_b, "Bloklayan Rakip", v["blocking_rivals"]).pack(side="left")
         return frame
+
+    def _apply_f1tenth_preset(self, preset: str) -> None:
+        v = self._vars["f1tenth"]
+        self._trace_suspended = True
+        try:
+            if preset == "tier_s":
+                v["race_profile"].set("championship")
+                v["controller"].set("sqp_mpcc_cpp")
+                v["max_speed"].set("11.5")
+                v["slam_racing"].set(True)
+                v["min_time_raceline"].set(True)
+                v["ilc"].set(True)
+                v["cbf"].set(True)
+                v["icp_slam"].set(False)
+                v["headless"].set(False)
+            else:
+                v["race_profile"].set("standard")
+                v["controller"].set("lqr")
+                v["max_speed"].set("6.5")
+                v["slam_racing"].set(False)
+                v["min_time_raceline"].set(False)
+                v["ilc"].set(False)
+                v["cbf"].set(False)
+                v["icp_slam"].set(False)
+        finally:
+            self._trace_suspended = False
+        self._update_command_preview()
 
     def _build_ros2_tab(self, parent: "tk.Frame") -> "tk.Frame":
         frame = tk.Frame(parent, bg=BG_CARD)
@@ -1537,13 +1692,13 @@ class LauncherApp:
             readonly=False,
         )
         self._add_labeled_entry(frame, 1, 1, "Azami Hız m/s (--max-speed)", v["max_speed"])
+        self._add_labeled_combo(frame, 2, 0, "İzole Arena (--arena)", v["arena"], ROS2_ARENAS)
         self._add_file_picker_entry(
             frame,
             2,
-            0,
+            1,
             "Telemetri JSONL Kaydı (--record-telemetry, opsiyonel)",
             v["record_telemetry"],
-            colspan=2,
         )
 
         flags_row = tk.Frame(frame, bg=BG_CARD)
@@ -1597,12 +1752,12 @@ class LauncherApp:
                 font=FONT_SMALL,
                 justify="left",
                 anchor="w",
-                padx=12,
-                pady=7,
+                padx=10,
+                pady=5,
                 cursor="hand2",
                 command=lambda act=action_id: self._on_tool_preset_click(act),
             )
-            btn.grid(row=row_idx, column=col_idx, sticky="ew", padx=6, pady=4)
+            btn.grid(row=row_idx, column=col_idx, sticky="ew", padx=5, pady=3)
             self._tool_preset_buttons[action_id] = btn
 
         self._sync_tool_preset_styles()
@@ -2048,6 +2203,7 @@ class LauncherApp:
         _set_badge("venv", bool(env.get("venv_python_exists")), "Hazır", "Sistem Py")
         onnx_ok = bool(env.get("detector_onnx")) and bool(env.get("classifier_onnx"))
         _set_badge("onnx", onnx_ok, "2/2 Hazır", "Eksik")
+        _set_badge("cpp_core", bool(env.get("cpp_core_built")), "Hazır", "Derlenmedi")
         _set_badge("cuda", bool(env.get("cuda_available")), "CUDA", "CPU")
         _set_badge("donkey", bool(env.get("donkey_sim_exe")), "Kurulu", "Yok")
         _set_badge("autodrive", bool(env.get("autodrive_sim_exe")), "Kurulu", "Yok")

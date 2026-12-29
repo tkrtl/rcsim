@@ -1,10 +1,8 @@
 """
 Pure-Python sensor fault detection and observation delay compensation.
 
-Informed by AMZ Driverless (Kabzan et al., arXiv:1905.05150, 2019):
-- Sec. 4.1.2, Eq. (4) & Table 2: two-stage Chi-square + variance drift isolator
-  and ZSMU recommendation.
-- Sec. 4.2, Fig. 22: odometry-integrated observation delay compensation.
+Includes a two-stage Chi-square + progressive variance drift isolator with
+ZSMU recommendation, and an odometry-integrated observation delay compensator.
 """
 
 from collections import deque
@@ -14,8 +12,7 @@ from typing import Any, Deque, Dict, Optional, Tuple
 
 class MultiSensorFaultDetector:
     """
-    Two-stage sensor fault detector inspired by AMZ Driverless (Kabzan et al.,
-    arXiv:1905.05150, Sec. 4.1.2, Eq. 4 & Table 2):
+    Two-stage variance-based sensor fault detector:
       1. Chi-square innovation gate rejects sudden spikes against predicted state.
       2. Variance-based drift isolation progressively drops the worst outlier when
          sum((z_i - mu_z)^2) exceeds ``variance_thresh``.
@@ -66,7 +63,7 @@ class MultiSensorFaultDetector:
                     continue
             valid[name] = val
 
-        # Stage 2: AMZ Eq. (4) progressive variance-based drift isolation
+        # Stage 2: progressive variance-based drift isolation
         while len(valid) >= 2:
             vals = list(valid.values())
             mean_v = sum(vals) / float(len(vals))
@@ -103,8 +100,7 @@ class MultiSensorFaultDetector:
 
 class ObservationDelayCompensator:
     """
-    Odometry-integrated observation delay compensator inspired by AMZ Driverless
-    (Kabzan et al., arXiv:1905.05150, Sec. 4.2, Fig. 22).
+    Odometry-integrated observation delay compensator.
 
     Maintains a timestamped ring buffer of ``(t_sec, vx_mps, yaw_rate_rad_s)``
     to propagate delayed lane/perception measurements forward into the current

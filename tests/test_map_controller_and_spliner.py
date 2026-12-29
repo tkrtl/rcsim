@@ -5,7 +5,7 @@ import pytest
 
 from control_modules import (
     DynamicTireLookupTable,
-    ForzaETHMAPController,
+    MAPController,
     FrenetOvertakePlanner,
 )
 
@@ -115,9 +115,9 @@ def test_dynamic_tire_lut_monotonicity_understeer_symmetry_and_low_speed_fallbac
     assert lut.lookup_steer(5.0, float("inf")) == 0.0
 
 
-def test_forzaeth_map_controller_10mps_circle_scurve_and_nan_safety():
+def test_map_controller_10mps_circle_scurve_and_nan_safety():
     lut = DynamicTireLookupTable()
-    ctrl = ForzaETHMAPController(tire_lut=lut)
+    ctrl = MAPController(tire_lut=lut)
     s_min, s_max = -0.4189, 0.4189
     wheelbase = lut.L
 
@@ -183,7 +183,7 @@ def test_forzaeth_map_controller_10mps_circle_scurve_and_nan_safety():
     assert math.isfinite(st_bad) and math.isfinite(tv_bad)
 
 
-def test_forzaeth_predictive_spliner_avoids_cutin_rival_and_rejoins_cleanly():
+def test_predictive_spliner_avoids_cutin_rival_and_rejoins_cleanly():
     planner = FrenetOvertakePlanner(num_candidates=7, s_horizon_m=5.5, max_offset_slew_m=1.0)
     angles = np.linspace(-math.radians(135.0), math.radians(135.0), 270, dtype=np.float64)
     scan_wide = np.full_like(angles, 8.0)

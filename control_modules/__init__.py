@@ -12,12 +12,13 @@ _LAZY_EXPORTS = {
     "SQPMPCCController": ("control_modules.sqp_mpcc_controller", "SQPMPCCController"),
     "FrenetOvertakePlanner": ("control_modules.frenet_overtake", "FrenetOvertakePlanner"),
     "FrenetRivalPredictor": ("control_modules.frenet_rival_predictor", "FrenetRivalPredictor"),
+    "GameTheoreticH2HPlanner": ("control_modules.h2h_game_planner", "GameTheoreticH2HPlanner"),
     "CBFSafetyFilter": ("control_modules.cbf_safety_filter", "CBFSafetyFilter"),
     "MinimumTimeRacelineOptimizer": ("control_modules.min_time_raceline", "MinimumTimeRacelineOptimizer"),
     "SectorILCSpeedAdapter": ("control_modules.min_time_raceline", "SectorILCSpeedAdapter"),
     "compute_ggv_speed_profile": ("control_modules.min_time_raceline", "compute_ggv_speed_profile"),
     "DynamicTireLookupTable": ("control_modules.map_controller", "DynamicTireLookupTable"),
-    "ForzaETHMAPController": ("control_modules.map_controller", "ForzaETHMAPController"),
+    "MAPController": ("control_modules.map_controller", "MAPController"),
 }
 
 

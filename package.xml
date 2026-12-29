@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>rc_autonomous_sim</name>
-  <version>8.1.0</version>
+  <version>8.3.0</version>
   <description>1:10 Autonomous RC Simulator, Sensor Fusion, BEV Lane Tracker, and ROS 2 Competition Node</description>
   <maintainer email="tkrtl@users.noreply.github.com">Taha Kiratli</maintainer>
   <license>GPL-3.0-only</license>

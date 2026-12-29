@@ -5,7 +5,7 @@ World-Reference 11-Axis Autonomous Stack Certification Suite (100% Pure-Sensor).
 Verifies all eleven engineering pillars without ground-truth oracle leaks
 (``oracle_rival=False``) or per-map tuning:
   1. Multi-seed stability across all installed F1TENTH circuits.
-  2. Active-damped ForzaETH MAP v2 4-track verification.
+  2. Active-damped MAP v2 4-track verification.
   3. Hidden low-grip adaptation (``mu=0.65`` physics override with ``adaptive_grip=True``).
   4. Sim-to-Real F1TENTH fault injection (LiDAR noise + ray dropout + actuation delay).
   5. Curved-raceline Frenet 2-rival Head-to-Head overtaking (``oracle_rival=False``).
@@ -36,7 +36,7 @@ if str(REPO_ROOT) not in sys.path:
 from config import configure_windows_console_utf8
 from control_modules import (
     DynamicTireLookupTable,
-    ForzaETHMAPController,
+    MAPController,
     FrenetOvertakePlanner,
     RacelineLQRController,
     RacelineMPCCController,
@@ -67,7 +67,7 @@ def _benchmark_cpu_latency(iters: int = 250) -> Dict[str, Any]:
 
     lqr = RacelineLQRController()
     tire_lut = DynamicTireLookupTable(tire_model="linear")
-    map_ctrl = ForzaETHMAPController(tire_lut=tire_lut, epsi_damp_gain=0.28, yaw_rate_damp_gain=0.04)
+    map_ctrl = MAPController(tire_lut=tire_lut, epsi_damp_gain=0.28, yaw_rate_damp_gain=0.04)
     mpcc_ctrl = RacelineMPCCController(horizon=10, dt_mpc=0.06, mu_nom=1.0489)
     frenet = FrenetOvertakePlanner(s_horizon_m=8.5)
     rivals = [(3.8, 0.15, -2.5, 0.0), (6.5, -0.30, -2.0, 0.0)]
@@ -319,7 +319,7 @@ def run_reference_certification(
         e["ok"] and int(e["collisions"]) == 0 for e in multi_seed_runs
     )
 
-    # Axis 2: ForzaETH MAP v2 4-track verification (11.5 m/s)
+    # Axis 2: MAP v2 4-track verification (11.5 m/s)
     map_v2_runs: List[Dict[str, Any]] = []
     for map_name in selected_maps:
         rep = run_f1tenth_race(

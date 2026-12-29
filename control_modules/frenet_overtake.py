@@ -12,7 +12,7 @@ import numpy as np
 
 class FrenetOvertakePlanner:
     """
-    ForzaETH Predictive Spliner: generates 5-9 smooth lateral-offset trajectories
+    Predictive Frenet Spliner: generates 5-9 smooth lateral-offset trajectories
     using a cubic Hermite blend ``3*u^2 - 2*u^3`` over ``s_horizon`` and scores
     each candidate against:
     - LiDAR ray corridor wall clearance along the candidate arc,

@@ -246,8 +246,8 @@ class SectorILCSpeedAdapter:
         self.reset_lap_stats()
 
     def reset_lap_stats(self) -> None:
-        self._peak_ey = np.zeros(self.num_sectors, dtype=np.float64)
-        self._peak_util = np.zeros(self.num_sectors, dtype=np.float64)
+        self._ey_samples: List[List[float]] = [[] for _ in range(self.num_sectors)]
+        self._util_samples: List[List[float]] = [[] for _ in range(self.num_sectors)]
         self._min_clr = np.full(self.num_sectors, 9.9, dtype=np.float64)
         self._counts = np.zeros(self.num_sectors, dtype=np.int64)
 
@@ -264,18 +264,20 @@ class SectorILCSpeedAdapter:
     ) -> None:
         k = self._sector_idx(s_frac)
         self._counts[k] += 1
-        self._peak_ey[k] = max(self._peak_ey[k], abs(float(lat_err_m)))
-        self._peak_util[k] = max(self._peak_util[k], max(0.0, float(friction_util)))
+        self._ey_samples[k].append(abs(float(lat_err_m)))
+        self._util_samples[k].append(max(0.0, float(friction_util)))
         self._min_clr[k] = min(self._min_clr[k], max(0.0, float(wall_clearance_m)))
 
     def end_lap(self, collisions: int = 0) -> np.ndarray:
-        """Update per-sector gains safely based on the completed lap's margins."""
+        """Update per-sector gains safely using robust 95th-percentile margins."""
         for k in range(self.num_sectors):
             if self._counts[k] == 0:
                 continue
-            if collisions > 0 or self._min_clr[k] < 0.28 or self._peak_ey[k] > 0.55 or self._peak_util[k] > 1.02:
+            p95_ey = float(np.percentile(self._ey_samples[k], 95))
+            p95_util = float(np.percentile(self._util_samples[k], 95))
+            if collisions > 0 or self._min_clr[k] < 0.25 or p95_ey > 0.60 or p95_util > 1.15:
                 self.gains[k] -= self.step_down
-            elif self._peak_ey[k] < 0.24 and self._peak_util[k] < 0.88 and self._min_clr[k] > 0.50:
+            elif p95_ey < 0.35 and p95_util < 0.98 and self._min_clr[k] > 0.38:
                 self.gains[k] += self.step_up
             self.gains[k] = float(np.clip(self.gains[k], self.min_gain, self.max_gain))
         self.laps_learned += 1

@@ -1,8 +1,8 @@
 """
 Single-Ackermann 4-State Online DARE-LQR Controller (1:10 RC adaptation).
 
-Adapted from zylyehuo/DARE-LQR (Sections 6-11) for FRONT-STEER Single-Ackermann
-1:10 autonomous RC cars:
+Online 4-state discrete-time algebraic Riccati (DARE-LQR) lateral controller
+for front-steer Single-Ackermann 1:10 autonomous RC cars:
   - State:   X = [e_y, e_y_dot, e_psi, e_psi_dot]^T
   - Input:   u = delta_feedback (rad), decoupled from curvature feedforward
   - Jacobian: g_delta = v_m / (L * max(0.5, cos^2(delta_ff)))

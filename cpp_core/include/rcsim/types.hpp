@@ -155,4 +155,49 @@ struct CBFResultC {
     int32_t num_constraints;
 };
 
+struct AMCLConfigC {
+    int32_t num_particles;
+    double alpha_slow;
+    double alpha_fast;
+    uint64_t seed;
+};
+
+struct AMCLPoseC {
+    double x;
+    double y;
+    double theta;
+    double w_slow;
+    double w_fast;
+    int32_t kidnap_recoveries;
+};
+
+struct PLICPConfigC {
+    int32_t max_iters;
+    double tol;
+    double max_corr_dist_m;
+    double fine_corr_dist_m;
+    double huber_delta_m;
+    int32_t min_inliers;
+    double prior_weight_xy;
+    double prior_weight_th;
+    double p2p_corner_weight;
+    double max_trans_corr_m;
+    double max_rot_corr_rad;
+};
+
+struct PLICPResultC {
+    double x;
+    double y;
+    double theta;
+    double raw_x;
+    double raw_y;
+    double raw_theta;
+    double rmse;
+    double inlier_ratio;
+    int32_t inliers;
+    int32_t iters;
+    int32_t converged;
+    int32_t fitness_ok;
+};
+
 }  // namespace rcsim

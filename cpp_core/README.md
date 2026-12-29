@@ -6,7 +6,7 @@ and wrapped in Python via `core/cpp_bridge.py`:
 
 | Module | Source | Role |
 |---|---|---|
-| `SixStateVehicleEKF` | `src/ekf_6state.cpp` | 6-state blended kinematic-dynamic bicycle EKF, exact 2×2 implicit `(vy, r)` Jacobian, Joseph-form covariance update, Chi-square + AMZ Eq. (4) fault isolation, ZSMU, midpoint SE(2) LiDAR deskew |
+| `SixStateVehicleEKF` | `src/ekf_6state.cpp` | 6-state blended kinematic-dynamic bicycle EKF, exact 2×2 implicit `(vy, r)` Jacobian, Joseph-form covariance update, Chi-square + progressive variance fault isolation, ZSMU, midpoint SE(2) LiDAR deskew |
 | `FourStateDARELQRController` | `src/dare_lqr_4state.cpp` | Single-Ackermann `v / (L * max(0.5, cos^2(delta_ff)))` 4-state online DARE-LQR with far-heading preview speed cap |
 | `LidarSafetyShield` | `src/safety_shield.cpp` | Pure-C++ median+MA filter, read-only disparity extender, FTG gap steering, curved-corridor TTC brake, friction-circle speed cap, recovery FSM |
 | C-ABI | `src/c_api.cpp` | Portable `extern "C"` bridge consumed by `ctypes` in `core/cpp_bridge.py` |

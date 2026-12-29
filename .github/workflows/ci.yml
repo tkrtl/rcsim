@@ -77,6 +77,7 @@ jobs:
             control_modules/min_time_raceline.py \
             control_modules/frenet_rival_predictor.py \
             control_modules/cbf_safety_filter.py \
+            control_modules/h2h_game_planner.py \
             hardware/esp32_serial.py \
             perception_modules/bev_lane_tracker.py \
             scripts/championship_benchmark.py \
@@ -123,6 +124,28 @@ jobs:
 
       - name: Run protocol benchmark smoke gate
         run: python run_sim_suite.py --sim benchmark --frames 20 --json
+
+  ros2-cpp-build:
+    name: Tier 1 - ROS 2 Humble C++17 Node (colcon build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    container:
+      image: ros:humble-ros-base
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install ackermann_msgs and colcon
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq ros-humble-ackermann-msgs python3-colcon-common-extensions
+      - name: Build pure-C++17 ROS 2 racing node
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          colcon build --paths cpp_core/ros2_f1tenth_cpp --cmake-args -DCMAKE_BUILD_TYPE=Release
+          test -x install/rcsim_f1tenth_cpp/lib/rcsim_f1tenth_cpp/f1tenth_race_node
 
   full-eval-nightly:
     name: Tier 2 - Full Verification & Unseen Track Endurance

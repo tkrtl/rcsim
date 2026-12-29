@@ -1,18 +1,18 @@
 {
   "iterations": 1000,
   "ekf_predict": {
-    "python_us": 122.58,
-    "cpp17_us": 1.79,
-    "speedup_x": 68.42
+    "python_us": 111.37,
+    "cpp17_us": 1.56,
+    "speedup_x": 71.22
   },
   "dare_lqr_4state": {
-    "python_us": 89.8,
-    "cpp17_us": 4.56,
-    "speedup_x": 19.68
+    "python_us": 86.8,
+    "cpp17_us": 4.63,
+    "speedup_x": 18.76
   },
   "safety_shield_270rays": {
-    "python_us": 624.24,
-    "cpp17_us": 12.05,
-    "speedup_x": 51.82
+    "python_us": 531.61,
+    "cpp17_us": 12.01,
+    "speedup_x": 44.26
   }
 }

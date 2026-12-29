@@ -161,8 +161,7 @@ def deskew_lidar_scan(
     max_range_m: float = 12.0,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
-    Vectorized midpoint-referenced SE(2) LiDAR scan motion deskewing (inspired
-    by AMZ Driverless, Kabzan et al., arXiv:1905.05150, Sec. 3.1.1).
+    Vectorized midpoint-referenced SE(2) LiDAR scan motion deskewing.
 
     Transforms each ray acquired at offset ``tau`` in ``[-T/2, +T/2]`` into the
     scan midpoint vehicle frame to remove straight-wall bending under rotation
@@ -838,7 +837,27 @@ class ParticleFilterLocalizer:
 
         probs, field = self._get_cached_probs_and_field()
 
-        if _HAS_NUMBA:
+        use_cpp_amcl = False
+        try:
+            from core.cpp_bridge import cpp_amcl_score_particles, is_cpp_core_available
+
+            use_cpp_amcl = is_cpp_core_available()
+        except Exception:
+            use_cpp_amcl = False
+
+        if use_cpp_amcl:
+            gm = self.grid_mapper
+            log_likelihood, mean_obs_like = cpp_amcl_score_particles(
+                self.particles,
+                r_sub,
+                a_sub,
+                probs,
+                field,
+                float(gm.origin_x),
+                float(gm.origin_y),
+                float(gm.resolution_m),
+            )
+        elif _HAS_NUMBA:
             gm = self.grid_mapper
             log_likelihood, mean_obs_like = _amcl_score_particles_numba(
                 self.particles,
@@ -1000,7 +1019,7 @@ def _signed_polygon_area(pts: np.ndarray) -> float:
     return 0.5 * float(np.sum(pts[:, 0] * nxt[:, 1] - nxt[:, 0] * pts[:, 1]))
 
 
-def _tum_curvature_obj_and_grad(
+def _min_curv_obj_and_grad(
     alpha: np.ndarray,
     centerline: np.ndarray,
     normals: np.ndarray,
@@ -1008,7 +1027,7 @@ def _tum_curvature_obj_and_grad(
     lam_center: float = 0.0,
 ) -> Tuple[float, np.ndarray]:
     """
-    Evaluate closed-loop TUM minimum-curvature energy and its exact analytical
+    Evaluate closed-loop minimum-curvature energy and its exact analytical
     gradient with respect to lateral offsets `alpha`:
         J(alpha) = sum_i kappa_i(alpha)^2 * ds_i + lam_smooth * sum_i (alpha_{i+1} - 2*alpha_i + alpha_{i-1})^2
                    + lam_center * sum_i alpha_i^2.
@@ -1051,7 +1070,7 @@ def _tum_curvature_obj_and_grad(
     return e_curv + e_smooth + e_center, grad_curv + grad_smooth + grad_center
 
 
-def _solve_tum_qp_offsets(
+def _solve_min_curv_qp_offsets(
     cl: np.ndarray,
     normals: np.ndarray,
     min_offsets: np.ndarray,
@@ -1061,7 +1080,7 @@ def _solve_tum_qp_offsets(
 ) -> np.ndarray:
     """
     Solve bounded closed-loop minimum-curvature offsets via coarse-to-fine
-    two-pass iterative L-BFGS-B optimization (TUM Heilmeier et al. formulation).
+    two-pass iterative L-BFGS-B optimization.
     """
     n = len(cl)
     alpha0 = np.zeros(n, dtype=np.float64)
@@ -1076,7 +1095,7 @@ def _solve_tum_qp_offsets(
             n_c = np.stack([-t_c[:, 1], t_c[:, 0]], axis=1)
             bounds_c = _ScipyBounds(min_offsets[idx_c], max_offsets[idx_c])
             res_c = _scipy_minimize(
-                _tum_curvature_obj_and_grad,
+                _min_curv_obj_and_grad,
                 np.zeros(len(idx_c), dtype=np.float64),
                 args=(cl_c, n_c, 0.04, 1e-4),
                 method="L-BFGS-B",
@@ -1093,7 +1112,7 @@ def _solve_tum_qp_offsets(
     maxiter_2 = min(200, max(100, int(iters) * 4))
 
     res1 = _scipy_minimize(
-        _tum_curvature_obj_and_grad,
+        _min_curv_obj_and_grad,
         alpha0,
         args=(cl, normals, 0.05, 0.0),
         method="L-BFGS-B",
@@ -1102,7 +1121,7 @@ def _solve_tum_qp_offsets(
         options={"maxiter": maxiter_1, "maxcor": 20, "ftol": 1e-9},
     )
     res2 = _scipy_minimize(
-        _tum_curvature_obj_and_grad,
+        _min_curv_obj_and_grad,
         np.clip(res1.x, min_offsets, max_offsets),
         args=(cl, normals, 0.008, 0.0),
         method="L-BFGS-B",
@@ -1112,12 +1131,12 @@ def _solve_tum_qp_offsets(
     )
 
     alpha_p2 = np.clip(res2.x, min_offsets, max_offsets)
-    e_orig, _ = _tum_curvature_obj_and_grad(np.zeros(n, dtype=np.float64), cl, normals, 0.0, 0.0)
-    e_p2, _ = _tum_curvature_obj_and_grad(alpha_p2, cl, normals, 0.0, 0.0)
+    e_orig, _ = _min_curv_obj_and_grad(np.zeros(n, dtype=np.float64), cl, normals, 0.0, 0.0)
+    e_p2, _ = _min_curv_obj_and_grad(alpha_p2, cl, normals, 0.0, 0.0)
     if e_p2 < e_orig:
         return alpha_p2
     alpha_p1 = np.clip(res1.x, min_offsets, max_offsets)
-    e_p1, _ = _tum_curvature_obj_and_grad(alpha_p1, cl, normals, 0.0, 0.0)
+    e_p1, _ = _min_curv_obj_and_grad(alpha_p1, cl, normals, 0.0, 0.0)
     return alpha_p1 if e_p1 < e_orig else np.zeros(n, dtype=np.float64)
 
 
@@ -1249,8 +1268,8 @@ def optimize_raceline_and_speed(
 ) -> Dict[str, Any]:
     """
     Optimize bounded (symmetric or per-waypoint asymmetric) lateral offsets along a
-    closed `(N, 2)` centerline to minimize curvature energy via TUM Heilmeier et al.
-    iterative L-BFGS-B (`solver="qp"`) or smoothed-gradient fallback (`solver="grad"`),
+    closed `(N, 2)` centerline to minimize curvature energy via iterative
+    L-BFGS-B (`solver="qp"`) or smoothed-gradient fallback (`solver="grad"`),
     and compute a Kamm friction-circle coupled closed-loop speed profile.
     """
     solver_norm = str(solver).strip().lower()
@@ -1310,7 +1329,7 @@ def optimize_raceline_and_speed(
     offsets = np.zeros(n, dtype=np.float64)
     if (np.any(max_offsets > 0.0) or np.any(min_offsets < 0.0)) and int(iters) > 0:
         if use_qp:
-            offsets = _solve_tum_qp_offsets(
+            offsets = _solve_min_curv_qp_offsets(
                 cl, normals, min_offsets, max_offsets, int(iters), orig_mean_curv=orig_mean_curv
             )
         else:

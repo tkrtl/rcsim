@@ -223,6 +223,7 @@ class ScanMatcher2D:
         dst_has_normal: Optional[np.ndarray] = None,
         max_corr_override: Optional[float] = None,
         enforce_gate: bool = True,
+        use_cpp: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Align local ``src_pts`` onto world ``dst_pts`` starting from ``init_pose``."""
         init_p: Pose2D = (float(init_pose[0]), float(init_pose[1]), _wrap_angle_scalar(float(init_pose[2])))
@@ -249,6 +250,36 @@ class ScanMatcher2D:
         dst = dst[dst_ok]
         if len(src) < self.min_inliers or len(dst) < self.min_inliers:
             return fail_out
+
+        # Fast compiled C++17 PL-ICP path (auto-enabled when native library is built)
+        allow_cpp = bool(getattr(self, "use_cpp", True)) if use_cpp is None else bool(use_cpp)
+        if allow_cpp:
+            try:
+                from core.cpp_bridge import cpp_pl_icp_match, is_cpp_core_available
+
+                if is_cpp_core_available():
+                    d_nrm_c = np.asarray(dst_normals, dtype=np.float64)[dst_ok] if (dst_normals is not None and dst_has_normal is not None and len(dst_normals) == len(dst_ok)) else None
+                    d_has_c = np.asarray(dst_has_normal, dtype=bool)[dst_ok] if (dst_normals is not None and dst_has_normal is not None and len(dst_normals) == len(dst_ok)) else None
+                    return cpp_pl_icp_match(
+                        src, dst, init_p,
+                        max_iters=self.max_iters,
+                        tol=self.tol,
+                        max_corr_dist_m=self.max_corr_dist_m,
+                        fine_corr_dist_m=self.fine_corr_dist_m,
+                        huber_delta_m=self.huber_delta_m,
+                        min_inliers=self.min_inliers,
+                        prior_weight_xy=self.prior_weight_xy,
+                        prior_weight_th=self.prior_weight_th,
+                        p2p_corner_weight=self.p2p_corner_weight,
+                        max_trans_corr_m=self.max_trans_corr_m,
+                        max_rot_corr_rad=self.max_rot_corr_rad,
+                        dst_normals=d_nrm_c,
+                        dst_has_normal=d_has_c,
+                        max_corr_override=max_corr_override,
+                        enforce_gate=enforce_gate,
+                    )
+            except Exception:
+                pass
 
         if dst_normals is not None and dst_has_normal is not None and len(dst_normals) == len(dst_ok):
             d_nrm = np.asarray(dst_normals, dtype=np.float64)[dst_ok]

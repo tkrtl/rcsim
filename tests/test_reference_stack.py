@@ -12,7 +12,7 @@ from control_modules import (
     AStarRoutePlanner,
     CityRoadGraph,
     DynamicTireLookupTable,
-    ForzaETHMAPController,
+    MAPController,
     FrenetOvertakePlanner,
     OnlineFrictionEstimator,
     RacelineLQRController,
@@ -154,8 +154,8 @@ def test_online_friction_estimator_dry_deadband_vs_low_grip():
 def test_map_v2_active_damping_and_curved_frenet_planning():
     pts, spds = _make_circular_raceline(radius_m=8.0, n_pts=240, speed_mps=9.0)
     lut = DynamicTireLookupTable(tire_model="linear")
-    map_undamped = ForzaETHMAPController(tire_lut=lut, epsi_damp_gain=0.0, yaw_rate_damp_gain=0.0)
-    map_damped = ForzaETHMAPController(tire_lut=lut, epsi_damp_gain=0.28, yaw_rate_damp_gain=0.04)
+    map_undamped = MAPController(tire_lut=lut, epsi_damp_gain=0.0, yaw_rate_damp_gain=0.0)
+    map_damped = MAPController(tire_lut=lut, epsi_damp_gain=0.28, yaw_rate_damp_gain=0.04)
 
     # Vehicle slightly angled inward (+heading error, high positive yaw rate)
     s0, _, _ = map_undamped.compute_control(8.0, 0.0, 0.5 * math.pi + 0.15, 8.5, pts, spds, 0.3302, -0.4189, 0.4189, yaw_rate_rad_s=1.2)

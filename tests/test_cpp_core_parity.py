@@ -81,7 +81,7 @@ def test_ekf_6state_parity_faults_zsmu_and_deskew() -> None:
         if k == 10:
             spd_meas["spike"] = 18.0  # Chi-square spike
         if k == 20:
-            spd_meas["drift"] = py_st.vx + 1.1  # AMZ Eq. 4 drift
+            spd_meas["drift"] = py_st.vx + 1.1  # Progressive variance drift
             spd_meas["alt"] = py_st.vx + 0.01
         py_ekf.update_sensors(spd_meas, yaw_meas, steer_rad=steer)
         cpp_ekf.update_sensors(spd_meas, yaw_meas, steer_rad=steer)

@@ -63,7 +63,7 @@ bool FaultFilterState::filter(
         valid.push_back(val);
     }
 
-    // Stage 2: AMZ Eq. (4) progressive variance-based drift isolation
+    // Stage 2: progressive variance-based drift isolation
     while (valid.size() >= 2) {
         double sum = 0.0;
         for (double v : valid) {

@@ -5,6 +5,81 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.3.0] - 2026-12-29 *(Software Freeze)*
+
+### Added
+- **Multi-Lap Continuous F1TENTH Racing (`f1tenth_gym_runner.py`)**: Enabled `target_laps > 2` continuation past `f1tenth_gym` v1.0.0's 2-lap `done` flag (stopping only on collision, truncation, or reaching `target_laps`), unlocking multi-lap `ILC` and 3-lap live blocking-rival H2H evaluation.
+- **Real Ubuntu ROS 2 Humble CI Build Job (`.github/workflows/ci.yml`, `cpp_core/ros2_f1tenth_cpp/CMakeLists.txt`)**: Added `ros2-cpp-build` running `colcon build --paths cpp_core/ros2_f1tenth_cpp --cmake-args -DCMAKE_BUILD_TYPE=Release` inside `ros:humble-ros-base` and switched `CMakeLists.txt` paths to `${CMAKE_CURRENT_SOURCE_DIR}`.
+- **Physical 1:10 Hardware Bring-Up Checklist ([`docs/HARDWARE_HANDOFF.md`](docs/HARDWARE_HANDOFF.md))**: Single-page Turkish guide covering Jetson Orin / ROS 2 Humble setup, wheels-off ESP32 CRC-16 test, `3.0–4.0 m/s` SysID telemetry capture, `scripts/sysid_calibrate.py` → `vehicle_params.yaml` calibration, and race-day pure-C++17 node execution.
+- **Freeze Verification Test (`tests/test_v82_championship.py`)**: Added `test_v83_freeze_benchmark_artifact_h2h_and_4lap_ilc` locking `8/8` `0`-collision artifact schema, live H2H maneuver counts (`> 0`), and `4/4` continuous ILC laps (`ilc_laps_learned >= 2`).
+
+### Changed
+- **Tuned C++17 Riccati Box-iLQR & Championship Margins (`cpp_core/src/sqp_mpcc_7state.cpp`, `core/cpp_bridge.py`, `f1tenth_gym_runner.py`)**:
+  - Updated lateral grip envelope (`0.84 -> 0.90 * mu * g`), longitudinal accel/brake envelopes (`a_brk = 0.88`, `a_acc = 0.95`), softer `ey0` damping (`> 0.40 m`), `2*dt` ESC-lag lookahead step, Python preview `a_brake_eff = 0.88 * mu * g`, and `sqp_mpcc_cpp` championship defaults (`opt_margin_m = 0.46`, `opt_mu_lat = min(0.92, 0.88 * mu_plan)`, `opt_a_brake = min(8.0, 0.84 * a_max)`, `opt_a_accel = min(8.3, 0.87 * a_max)`).
+  - Lowered `Spielberg_dry` `39.05 s -> 38.40 s`, `Monza_dry` `47.64 s -> 46.00 s` (`-0.56 s` faster than OSQP), `Austin_dry` `56.80 s -> 51.93 s` (`-4.87 s`, `-2.70 s` faster than OSQP, `-2.07 s` faster than LQR), and `Budapest_dry` `52.67 s -> 47.62 s` (`-5.05 s`, `-1.89 s` faster than LQR) with `0` collisions.
+- **Noise-Robust Sector ILC (`control_modules/min_time_raceline.py`)**: Replaced single-sample spike `_peak_ey`/`_peak_util` tracking with 95th-percentile sector statistics (`p95_ey`, `p95_util`) in `SectorILCSpeedAdapter`, stabilizing Lap 3–4 times on Spielberg (`[65.81, 38.40, 41.67, 41.79]`, `0` col).
+- **Neutral Engineering Version Bump**: Bumped `pyproject.toml`, `package.xml`, `cpp_core/ros2_f1tenth_cpp/package.xml`, `CITATION.cff`, `NOTICE`, `launcher_gui.py`, `README.md`, and `README.tr.md` to **`8.3.0`**.
+
+### Benchmarks (`benchmarks/tier_s_benchmark.json`)
+- **C++17 vs Python 1,000-iter microbenchmarks — all 7 kernels (`rcsim_core.dll` 590.0 KiB, `2.0.0-cpp17`):**
+  - `ekf_predict`: `115.59 -> 1.61 µs` (**`71.71×`**)
+  - `dare_lqr_4state`: `94.95 -> 4.75 µs` (**`20.00×`**)
+  - `safety_shield_270rays`: `542.61 -> 12.54 µs` (**`43.29×`**)
+  - `sqp_mpcc_7state` (Box-iLQR vs OSQP `p50`): `1548.35 -> 136.10 µs` (`p95 = 159.40 µs`, **`11.38×`**)
+  - `cbf_safety_filter`: `25.60 -> 2.37 µs` (**`10.81×`**)
+  - `amcl_200particles` (vs NumPy): `190.03 -> 120.84 µs` (**`1.57×`**)
+  - `pl_icp_scan_match` (vs Python): `692.70 -> 59.09 µs` (**`11.72×`**)
+- **Live Official F1TENTH Gym Championship Races (`8/8` `ok=True`, `0` collisions, `oracle_rival=false`):**
+  - `Spielberg_dry_2lap_ILC`: `38.40 s` (`avg 6.475 / max 11.490 m/s`, `μ̂ = 0.8370`)
+  - `Monza_dry_2lap`: `46.00 s` (`avg 6.708 / max 11.500 m/s`, `μ̂ = 1.0077`, `mt_delta = -0.0039 s`)
+  - `Austin_dry_2lap`: `51.93 s` (`avg 5.617 / max 11.499 m/s`, `μ̂ = 1.0368`)
+  - `Budapest_dry_2lap`: `47.62 s` (`avg 6.214 / max 10.822 m/s`, `μ̂ = 0.7962`, `mt_delta = -0.3688 s`)
+  - `Spielberg_wet_mu065`: `57.31 s` (`avg 5.525 / max 8.876 m/s`, `μ̂ = 0.6124`)
+  - `Spielberg_H2H_2rivals`: `46.50 s` (`avg 5.944 / max 10.764 m/s`, `μ̂ = 0.8021`)
+  - `Spielberg_H2H_BlockingRivals` (`3` laps, `rival_speed_scale=0.68`, `blocking_rivals=true`, `h2h_game=true`): best `39.02 s` (`[80.32, 39.02, 100.39]`, `overtake_attempts = 21`, `INSIDE_DIVE = 533`, `SWITCHBACK = 62`, `OUTSIDE_CARRY = 77`, `HOLD_LINE = 8079`, `0` col)
+  - `Spielberg_4lap_ILC_Proof` (`4` laps): `[65.81, 38.40, 41.67, 41.79]` (`ilc_laps_learned = 3`, `avg 7.213 / max 11.490 m/s`, `0` col)
+
+## [8.2.0] - 2026-12-29
+
+### Added
+- **Phase A — C++17 Stage-Wise Riccati Box-iLQR / Gauss-Newton SQP-MPCC (`cpp_core/include/rcsim/sqp_mpcc_7state.hpp`, `cpp_core/src/sqp_mpcc_7state.cpp`)**:
+  - Replaced 1st-order steepest descent with an exact 2nd-order **Stage-Wise Riccati Box-iLQR / Gauss-Newton SQP** solver (`kNx=7`, `kNu=2`, zero steady-state heap allocation) featuring an exact 4-active-set `solve_box_qp_2x2`, per-stage `A_k (7×7)` / `B_k (7×2)` linearization, Gauss-Newton Hessians (`e_y`, `e_psi`, `v_x`, progress, `β`, slip-angle hinges, soft walls, rival ellipses), closed-loop feedback rollout, and Levenberg-Marquardt damping while preserving the existing C-ABI.
+  - Lowered `Spielberg_dry` Lap 2 from `40.55 s -> 39.05 s` (**`-1.50 s`**), `Monza_dry` from `48.31 s -> 47.64 s` (**`-0.67 s`**), `Spielberg_wet_mu065` from `50.13 s -> 45.22 s` (**`-4.91 s`**), and `Spielberg_H2H_2rivals` from `46.72 s -> 46.40 s` (**`-0.32 s`**).
+- **Phase B — C++17 AMCL, C++17 2D PL-ICP & 100% Pure-C++17 ROS 2 Node (`cpp_core/src/amcl_localizer.cpp`, `cpp_core/src/pl_icp.cpp`, `cpp_core/ros2_f1tenth_cpp/`)**:
+  - Added `amcl_score_particles_batch` (`< 1e-4` numerical parity vs Python) and standalone `AMCLocalizer` (2-pass chamfer distance transform, `w_slow`/`w_fast` kidnap recovery, zero steady-state alloc).
+  - Added `pl_icp_match_2d` with `SpatialGrid2D` `O(1)` nearest-neighbor hash grid, Huber-weighted hybrid point-to-line/point-to-point Gauss-Newton 3×3 solver, odometry prior, and fitness gating (`< 5e-3 m` / `< 5e-3 rad` parity vs Python).
+  - Added `core/cpp_bridge.py` bindings (`cpp_amcl_score_particles`, `CppAMCLocalizer`, `cpp_pl_icp_match`), bumped `rcsim_version()` to `"2.0.0-cpp17"` (`rcsim_core.dll` `590.0 KiB`, `-O3 -std=c++17 -Wall -Wextra -Werror`, all 8 sources), and wired auto-dispatch into `slam_mapper.py` and `slam_graph.py`.
+  - Upgraded `cpp_core/ros2_f1tenth_cpp/src/f1tenth_race_node.cpp` to a **100% pure-C++17** 2-phase node (`AMCLocalizer` + `pl_icp_match_2d` fallback + `SixStateVehicleEKF` + `LidarSafetyShield` / Riccati Box-iLQR `DynamicSQPMPCC7State` + `CBFSafetyFilter`).
+- **Phase C — Game-Theoretic Stackelberg/IBR H2H Planner & Blocking Rival AI (`control_modules/h2h_game_planner.py`)**:
+  - Added pure Python/NumPy `GameTheoreticH2HPlanner` evaluating `HOLD_LINE`, `INSIDE_DIVE`, `SWITCHBACK`, `OUTSIDE_CARRY`, and `DEFENSIVE_BLOCK` over a `1.6 s` receding horizon against a reactive defensive rival best-response (zero `cv2`/`onnxruntime`/`city_router` imports), with lazy export in `control_modules/__init__.py`.
+  - Added `--h2h-game` and `--blocking-rivals` flags to `f1tenth_gym_runner.py` (with `h2h_game` and `blocking_rivals` report fields) and `launcher_gui.py`.
+- **Upgraded Dark Motorsport Launcher GUI (`launcher_gui.py`)**:
+  - Added Tier S championship preset, `--race-profile`, `--controller`, `--icp-slam`, `--min-time-raceline`, `--ilc`, `--cbf`, `--h2h-game`, `--blocking-rivals`, `--arena` combos (`donkey`/`autodrive`/`ros2`), 3 tools presets (`tier_s_bench`, `tier_s_tests`, `build_cpp`), and `cpp_core_built` status badge.
+- **Tests, Wiring & Citations**:
+  - Added `tests/test_v82_championship.py` covering Phases A, B, and C, wired `control_modules.h2h_game_planner` into `orchestrator.py` `CORE_MODULES` and `.github/workflows/ci.yml` `py_compile`.
+  - Added academic citations for Tassa et al. 2014 (Control-Limited DDP / Box-iLQR), Liniger & Lygeros 2020 (Noncooperative Game Theory for Autonomous Racing), and Thrun, Burgard & Fox 2005 (*Probabilistic Robotics*, Ch. 6 & Ch. 8) to `NOTICE`, `README.md`, and `README.tr.md`.
+
+### Changed
+- **Neutral Engineering Naming Refactor**: Renamed external team-prefixed identifiers and tests (`ForzaETHMAPController` → `MAPController`, `_tum_curvature_obj_and_grad` → `_min_curv_obj_and_grad`, `_solve_tum_qp_offsets` → `_solve_min_curv_qp_offsets`, `tests/test_forzaeth_map_and_spliner.py` → `tests/test_map_controller_and_spliner.py`, `tests/test_tum_qp_raceline.py` → `tests/test_min_curv_qp_raceline.py`) and removed third-party team/author names from source docstrings, comments, CLI help text, and README prose/tables while keeping all academic and LGPL-3.0 data attributions cleanly centralized in `NOTICE` and the bottom `Academic References` sections.
+
+### Benchmarks (`benchmarks/tier_s_benchmark.json`)
+- **C++17 vs Python 1,000-iter microbenchmarks — all 7 kernels (`rcsim_core.dll` 590.0 KiB, `2.0.0-cpp17`):**
+  - `ekf_predict`: `114.45 -> 1.69 µs` (**`67.88×`**)
+  - `dare_lqr_4state`: `89.41 -> 4.63 µs` (**`19.29×`**)
+  - `safety_shield_270rays`: `538.32 -> 12.90 µs` (**`41.74×`**)
+  - `sqp_mpcc_7state` (Riccati Box-iLQR vs Python OSQP): `1512.55 -> 128.05 µs` (`p95 = 282.13 µs`, **`11.81×`**)
+  - `cbf_safety_filter`: `24.27 -> 2.46 µs` (**`9.88×`**)
+  - `amcl_200particles` (vs vectorized NumPy): `199.42 -> 120.81 µs` (**`1.65×`**)
+  - `pl_icp_scan_match` (vs Python `use_cpp=False`): `705.81 -> 63.92 µs` (**`11.04×`**)
+- **Live Official F1TENTH Gym Championship Races (`7/7` `ok=True`, `0` collisions, `sqp_mpcc_cpp` Riccati Box-iLQR + `min_time_raceline` + `ILC` + `CBF` + `IMM`):**
+  - `Spielberg_dry_2lap_ILC`: `39.05 s` (`avg 6.436 m/s`, `max 11.273 m/s`, `μ̂ = 1.0146`, `-1.50 s` vs v8.1.0)
+  - `Monza_dry_2lap`: `47.64 s` (`avg 6.624 m/s`, `max 11.400 m/s`, `μ̂ = 1.0101`, `mt_delta = -0.0036 s`, `-0.67 s` vs v8.1.0)
+  - `Austin_dry_2lap`: `56.80 s` (`avg 5.431 m/s`, `max 11.366 m/s`, `μ̂ = 0.9215`)
+  - `Budapest_dry_2lap`: `52.67 s` (`avg 5.985 m/s`, `max 10.093 m/s`, `μ̂ = 0.8149`, `mt_delta = -0.2437 s`)
+  - `Spielberg_wet_mu065`: `45.22 s` (`avg 6.091 m/s`, `max 10.157 m/s`, `μ̂ = 0.7353`, `-4.91 s` vs v8.1.0)
+  - `Spielberg_H2H_2rivals`: `46.40 s` (`avg 5.952 m/s`, `max 11.033 m/s`, `μ̂ = 1.0380`, `-0.32 s` vs v8.1.0)
+  - `Spielberg_H2H_BlockingRivals` (`blocking_rivals=true`, `h2h_game=true`, `rival_speed_scale=0.82`): `42.67 s` (`avg 5.663 m/s`, `max 10.373 m/s`, `μ̂ = 0.9319`, `0` col; rivals remained outside the Phase-2 LiDAR trigger window in this seed)
+
 ## [8.1.0] - 2026-12-29
 
 ### Added

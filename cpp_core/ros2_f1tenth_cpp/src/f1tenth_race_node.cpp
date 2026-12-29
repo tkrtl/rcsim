@@ -8,13 +8,16 @@
 #include <vector>
 
 #include "ackermann_msgs/msg/ackermann_drive_stamped.hpp"
+#include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/imu.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
 
+#include "rcsim/amcl_localizer.hpp"
 #include "rcsim/cbf_safety_filter.hpp"
 #include "rcsim/ekf_6state.hpp"
+#include "rcsim/pl_icp.hpp"
 #include "rcsim/safety_shield.hpp"
 #include "rcsim/sqp_mpcc_7state.hpp"
 
@@ -129,12 +132,34 @@ public:
         cc.d_stop_buffer_m = 0.25;
         cbf_ = std::make_unique<rcsim::CBFSafetyFilter>(cc);
 
+        rcsim::AMCLConfigC ac{};
+        ac.num_particles = 200;
+        ac.alpha_slow = 0.015;
+        ac.alpha_fast = 0.18;
+        ac.seed = 42;
+        amcl_ = std::make_unique<rcsim::AMCLocalizer>(ac);
+
+        icp_cfg_.max_iters = 16;
+        icp_cfg_.tol = 1e-4;
+        icp_cfg_.max_corr_dist_m = 0.85;
+        icp_cfg_.fine_corr_dist_m = 0.45;
+        icp_cfg_.huber_delta_m = 0.12;
+        icp_cfg_.min_inliers = 18;
+        icp_cfg_.prior_weight_xy = 2.5;
+        icp_cfg_.prior_weight_th = 0.4;
+        icp_cfg_.p2p_corner_weight = 0.0;
+        icp_cfg_.max_trans_corr_m = 0.65;
+        icp_cfg_.max_rot_corr_rad = 0.35;
+
         const std::string csv_path = declare_parameter<std::string>("raceline_csv", "");
         if (!csv_path.empty()) {
             load_raceline_csv(csv_path);
         }
 
         drive_pub_ = create_publisher<ackermann_msgs::msg::AckermannDriveStamped>("/drive", 10);
+        auto map_qos = rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable();
+        map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+            "/map", map_qos, std::bind(&F1TenthRaceNodeCpp::on_map, this, std::placeholders::_1));
         auto sensor_qos = rclcpp::SensorDataQoS();
         odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
             "/odom", sensor_qos, std::bind(&F1TenthRaceNodeCpp::on_odom, this, std::placeholders::_1));
@@ -145,6 +170,21 @@ public:
     }
 
 private:
+    void on_map(const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
+        const auto& info = msg->info;
+        if (info.width == 0 || info.height == 0) return;
+        amcl_->set_occupancy_grid_i8(
+            msg->data.data(),
+            static_cast<int32_t>(info.width),
+            static_cast<int32_t>(info.height),
+            info.origin.position.x,
+            info.origin.position.y,
+            static_cast<double>(info.resolution),
+            0.20);
+        amcl_->initialize_around(pose_[0], pose_[1], pose_[2], 0.25, 0.08);
+        RCLCPP_INFO(get_logger(), "Loaded /map (%ux%u @ %.3fm) -> C++17 AMCL active",
+                    info.width, info.height, info.resolution);
+    }
     void load_raceline_csv(const std::string& path) {
         std::ifstream f(path);
         if (!f.is_open()) {
@@ -210,24 +250,67 @@ private:
 
     void on_scan(const sensor_msgs::msg::LaserScan::SharedPtr msg) {
         const double dt = 0.025;
-        ekf_->predict(dt, last_steer_, 0.0);
-        const double spds[1] = {speed_mps_};
-        const double yrs[1] = {yaw_rate_};
-        ekf_->update_sensors(spds, 1, yrs, 1, last_steer_, has_pose_ ? pose_ : nullptr);
-        ekf_->set_mu_est(mu_est_);
-        const auto st = ekf_->state();
-
-        // Extract left/right/front LiDAR clearances for CBF QP filter
-        double d_left = 4.0, d_right = 4.0, d_front = 10.0;
         const std::size_t n = msg->ranges.size();
+        scan_r_d_.resize(n);
+        scan_a_d_.resize(n);
+        scan_local_xy_.clear();
+        double d_left = 4.0, d_right = 4.0, d_front = 10.0;
+        const std::size_t icp_stride = std::max<std::size_t>(1, n / 180);
+
         for (std::size_t i = 0; i < n; ++i) {
             const float r = msg->ranges[i];
-            if (!std::isfinite(r) || r <= 0.05f) continue;
             const double ang = msg->angle_min + static_cast<double>(i) * msg->angle_increment;
+            scan_r_d_[i] = static_cast<double>(r);
+            scan_a_d_[i] = ang;
+            if (!std::isfinite(r) || r <= 0.05f) continue;
             if (ang > 0.35 && ang < 1.25) d_left = std::min(d_left, static_cast<double>(r));
             if (ang < -0.35 && ang > -1.25) d_right = std::min(d_right, static_cast<double>(r));
             if (std::abs(ang) < 0.22) d_front = std::min(d_front, static_cast<double>(r));
+            if ((i % icp_stride) == 0 && r < 14.8f) {
+                scan_local_xy_.push_back(static_cast<double>(r) * std::cos(ang));
+                scan_local_xy_.push_back(static_cast<double>(r) * std::sin(ang));
+            }
         }
+
+        // Pure-C++17 localization: AMCL when /map is loaded, else PL-ICP scan-to-scan refinement
+        double meas_pose[3]{pose_[0], pose_[1], pose_[2]};
+        bool use_meas_pose = has_pose_;
+        if (amcl_->has_map()) {
+            amcl_->predict(speed_mps_, yaw_rate_, dt, 0.015, 0.010);
+            amcl_->update(scan_r_d_.data(), scan_a_d_.data(), static_cast<int32_t>(n), 15.0, 18, nullptr);
+            const auto est = amcl_->estimate_pose(0.75);
+            meas_pose[0] = est.x;
+            meas_pose[1] = est.y;
+            meas_pose[2] = est.theta;
+            use_meas_pose = true;
+        } else if (!prev_world_xy_.empty() && scan_local_xy_.size() >= 36) {
+            const auto icp = rcsim::pl_icp_match_2d(
+                scan_local_xy_.data(), static_cast<int32_t>(scan_local_xy_.size() / 2),
+                prev_world_xy_.data(), static_cast<int32_t>(prev_world_xy_.size() / 2),
+                nullptr, nullptr, pose_[0], pose_[1], pose_[2], icp_cfg_, -1.0, 1);
+            if (icp.fitness_ok) {
+                meas_pose[0] = icp.x;
+                meas_pose[1] = icp.y;
+                meas_pose[2] = icp.theta;
+                use_meas_pose = true;
+            }
+        }
+        if (scan_local_xy_.size() >= 36) {
+            const double c = std::cos(meas_pose[2]);
+            const double s = std::sin(meas_pose[2]);
+            prev_world_xy_.resize(scan_local_xy_.size());
+            for (std::size_t k = 0; k + 1 < scan_local_xy_.size(); k += 2) {
+                prev_world_xy_[k] = meas_pose[0] + c * scan_local_xy_[k] - s * scan_local_xy_[k + 1];
+                prev_world_xy_[k + 1] = meas_pose[1] + s * scan_local_xy_[k] + c * scan_local_xy_[k + 1];
+            }
+        }
+
+        ekf_->predict(dt, last_steer_, 0.0);
+        const double spds[1] = {speed_mps_};
+        const double yrs[1] = {yaw_rate_};
+        ekf_->update_sensors(spds, 1, yrs, 1, last_steer_, use_meas_pose ? meas_pose : nullptr);
+        ekf_->set_mu_est(mu_est_);
+        const auto st = ekf_->state();
 
         double steer_nom = 0.0;
         double spd_nom = 0.0;
@@ -272,29 +355,40 @@ private:
             emergency = (out.emergency_brake != 0);
         }
 
-        const double accel_nom = (spd_nom - st.vx) / dt;
+        const double accel_nom = std::max(-9.5, std::min(9.0, (spd_nom - st.vx) / std::max(0.05, dt)));
         const auto safe = cbf_->filter(
             steer_nom, accel_nom, st.vx, -params_.max_steer_rad, params_.max_steer_rad,
             dt, mu_est_, d_left, d_right, d_front, 0.0, 0.0, 0.0, 0);
         last_steer_ = safe.steer_rad;
+        double spd_out = spd_nom;
+        if (safe.num_constraints > 0 && safe.accel_mps2 < accel_nom - 0.05) {
+            spd_out = std::min(spd_out, std::max(0.0, st.vx + safe.accel_mps2 * 0.08));
+        }
 
         ackermann_msgs::msg::AckermannDriveStamped cmd;
         cmd.header.stamp = now();
         cmd.header.frame_id = "base_link";
         cmd.drive.steering_angle = static_cast<float>(safe.steer_rad);
-        cmd.drive.speed = static_cast<float>(emergency ? 0.0 : safe.target_speed_mps);
+        cmd.drive.speed = static_cast<float>(emergency ? 0.0 : spd_out);
         drive_pub_->publish(cmd);
     }
 
     rcsim::VehicleParamsC params_{};
+    rcsim::PLICPConfigC icp_cfg_{};
     double mu_est_ = 1.0489;
     bool racing_mode_ = false;
     std::vector<RacelinePoint> raceline_;
+    std::vector<double> scan_r_d_;
+    std::vector<double> scan_a_d_;
+    std::vector<double> scan_local_xy_;
+    std::vector<double> prev_world_xy_;
+    std::unique_ptr<rcsim::AMCLocalizer> amcl_;
     std::unique_ptr<rcsim::SixStateVehicleEKF> ekf_;
     std::unique_ptr<rcsim::LidarSafetyShield> shield_;
     std::unique_ptr<rcsim::DynamicSQPMPCC7State> sqp_mpcc_;
     std::unique_ptr<rcsim::CBFSafetyFilter> cbf_;
     rclcpp::Publisher<ackermann_msgs::msg::AckermannDriveStamped>::SharedPtr drive_pub_;
+    rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
     rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
     rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_sub_;

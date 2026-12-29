@@ -26,7 +26,7 @@ from control_modules.cbf_safety_filter import CBFSafetyFilter
 from control_modules.frenet_overtake import FrenetOvertakePlanner
 from control_modules.frenet_rival_predictor import FrenetRivalPredictor
 from control_modules.lqr_mpc import RacelineLQRController
-from control_modules.map_controller import DynamicTireLookupTable, ForzaETHMAPController
+from control_modules.map_controller import DynamicTireLookupTable, MAPController
 from control_modules.mpcc_controller import RacelineMPCCController
 from control_modules.sqp_mpcc_controller import SQPMPCCController
 from core.cpp_bridge import (
@@ -137,7 +137,7 @@ class F1TenthBrain:
         self.mpcc_ctrl: Optional[RacelineMPCCController] = None
         self.sqp_mpcc_ctrl: Optional[SQPMPCCController] = None
         self.sqp_mpcc_cpp_ctrl: Optional[CppDynamicSQPMPCC] = None
-        self.map_ctrl: Optional[ForzaETHMAPController] = None
+        self.map_ctrl: Optional[MAPController] = None
         self.lqr_ctrl: Optional[RacelineLQRController] = None
         self.frenet_planner: Optional[FrenetOvertakePlanner] = None
         self._last_steer_rad: float = 0.0
@@ -240,7 +240,7 @@ class F1TenthBrain:
                 pacejka_c=self.params.pacejka_c,
                 tire_model=self.params.tire_model,
             )
-            self.map_ctrl = ForzaETHMAPController(tire_lut=tire_lut, **kw)
+            self.map_ctrl = MAPController(tire_lut=tire_lut, **kw)
         elif mode == "lqr":
             self.lqr_ctrl = RacelineLQRController(**kw)
         else:

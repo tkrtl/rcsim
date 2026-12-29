@@ -1,6 +1,6 @@
 """
-ForzaETH Model- and Acceleration-based Pursuit (MAP) controller with dynamic
-single-track steady-state tire lookup table (Becker et al., ETH Zurich).
+Model- and Acceleration-based Pursuit (MAP) controller with dynamic
+single-track steady-state tire lookup table.
 """
 
 import math
@@ -325,9 +325,9 @@ class DynamicTireLookupTable:
         return float(np.clip(steer, s_lo, s_hi))
 
 
-class ForzaETHMAPController:
+class MAPController:
     """
-    ForzaETH Model- and Acceleration-based Pursuit (MAP) controller:
+    Model- and Acceleration-based Pursuit (MAP) controller:
     - Velocity-scheduled ``L_1(v)`` lookahead along closed raceline (+ lateral offset),
     - Intercept lateral acceleration ``2 v^2 / L_1 * sin(eta)`` with gentle
       curvature feedforward blend for hairpin turn-in,

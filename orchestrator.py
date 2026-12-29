@@ -94,6 +94,7 @@ CORE_MODULES = (
     "control_modules.min_time_raceline",
     "control_modules.frenet_rival_predictor",
     "control_modules.cbf_safety_filter",
+    "control_modules.h2h_game_planner",
     "scripts.tier_s_benchmark",
     "core.types",
     "core.vehicle_params",

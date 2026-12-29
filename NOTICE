@@ -1,4 +1,4 @@
-rc_autonomous_sim (v8.1.0 — 2026-12-29)
+rc_autonomous_sim (v8.3.0 — 2026-12-29)
 Copyright (C) 2026 Taha Kıratlı (tkrtl) <https://github.com/tkrtl/rcsim>
 SPDX-License-Identifier: GPL-3.0-only
 
@@ -64,6 +64,13 @@ Academic & Algorithmic References (Independent Implementations):
   - Control Barrier Functions (CBF): A. D. Ames, S. Coogan, M. Egerstedt,
     G. Notomista, K. Sreenath, and P. Tabuada, "Control Barrier Functions:
     Theory and Applications," IEEE European Control Conference (ECC), 2019.
+  - Control-Limited DDP / Box-iLQR: Y. Tassa, N. Mansard, and E. Todorov,
+    "Control-Limited Differential Dynamic Programming," IEEE ICRA, 2014.
+  - Noncooperative Game Theory for Autonomous Racing: A. Liniger and
+    J. Lygeros, "A Noncooperative Game Approach to Autonomous Racing," IEEE
+    Transactions on Control Systems Technology, 28(3):884-897, 2020.
+  - Augmented-MCL / Likelihood-Field Localization: S. Thrun, W. Burgard, and
+    D. Fox, Probabilistic Robotics, MIT Press, 2005 (Ch. 6 & Ch. 8).
   - Interacting Multiple Model (IMM) Filter: H. A. P. Blom and Y. Bar-Shalom,
     "The interacting multiple model algorithm for systems with Markovian
     switching coefficients," IEEE Transactions on Automatic Control,

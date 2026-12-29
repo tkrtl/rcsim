@@ -91,7 +91,7 @@ def test_six_state_ekf_live_fault_rejection_zsmu_and_deskew():
     assert abs(st.vx - 4.0) < 0.25
     assert abs(st.yaw_rate - 0.40) < 0.15
 
-    # Low-speed single-sensor update triggers AMZ ZSMU kinematic vy update
+    # Low-speed single-sensor update triggers ZSMU kinematic vy update
     ekf.reset(vx=2.5, vy=0.5, yaw_rate=0.2)
     zres = ekf.update_sensors(
         speed_measurements={"enc_only": 2.5},

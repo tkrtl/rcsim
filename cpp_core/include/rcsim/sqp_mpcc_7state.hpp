@@ -40,6 +40,10 @@ public:
 private:
     using State = std::array<double, kNx>;
     using Input = std::array<double, kNu>;
+    using MatXX = std::array<std::array<double, kNx>, kNx>;
+    using MatXU = std::array<std::array<double, kNu>, kNx>;
+    using MatUX = std::array<std::array<double, kNx>, kNu>;
+    using MatUU = std::array<std::array<double, kNu>, kNu>;
 
     State step_dynamics(
         const State& x, const Input& u, double dt, double mu_eff,
@@ -50,6 +54,18 @@ private:
         double kappa, double v_ref, double wl, double wr,
         const double* riv_s, const double* riv_d, int32_t n_rivals,
         double* out_ey_viol, double* out_min_riv) const;
+
+    void stage_cost_derivatives(
+        int k, const State& x, const Input& u, double mu_eff,
+        double kappa, double v_ref, double wl, double wr,
+        const double* riv_s, const double* riv_d, int32_t n_rivals,
+        double scale_stage,
+        State& lx, Input& lu, MatXX& lxx, MatUU& luu) const;
+
+    void linearize_dynamics(
+        const State& x, const Input& u, double dt, double mu_eff,
+        double kappa, double s_min, double s_max,
+        MatXX& A, MatXU& B) const;
 
     double total_cost(
         const std::array<State, kMaxHorizon + 1>& xs,

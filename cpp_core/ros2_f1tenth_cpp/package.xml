@@ -1,8 +1,8 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>rcsim_f1tenth_cpp</name>
-  <version>8.1.0</version>
-  <description>Compiled C++17 2-phase F1TENTH ROS 2 racing node backed by rcsim_core (EKF + SafetyShield + 7-state Pacejka SQP-MPCC + QP CBF).</description>
+  <version>8.3.0</version>
+  <description>100% native C++17 2-phase F1TENTH ROS 2 racing node backed by rcsim_core (AMCL + PL-ICP + EKF + SafetyShield + Riccati Box-iLQR 7-state Pacejka SQP-MPCC + QP CBF).</description>
   <maintainer email="tkrtl@users.noreply.github.com">Taha Kiratli</maintainer>
   <license>GPL-3.0-only</license>
 

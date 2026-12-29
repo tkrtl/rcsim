@@ -1,6 +1,7 @@
 #include "rcsim/sqp_mpcc_7state.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 
@@ -25,6 +26,82 @@ inline double smooth_hinge_sq(double x, double scale = 1.0) {
     return scale * x * x;
 }
 
+// Solve exact 2x2 symmetric PD box-constrained QP:
+//   min_{du} 0.5 * du^T H du + g^T du   s.t.  lo <= du <= hi
+// Also outputs free-variable indices mask and inverse reduced Hessian for feedback gain K_fb.
+inline void solve_box_qp_2x2(
+    const std::array<std::array<double, 2>, 2>& H,
+    const std::array<double, 2>& g,
+    const std::array<double, 2>& lo,
+    const std::array<double, 2>& hi,
+    std::array<double, 2>& du,
+    std::array<bool, 2>& is_free,
+    std::array<std::array<double, 2>, 2>& Hff_inv) {
+    Hff_inv = {{{{0.0, 0.0}}, {{0.0, 0.0}}}};
+    const double h00 = std::max(1e-6, H[0][0]);
+    const double h11 = std::max(1e-6, H[1][1]);
+    const double h01 = H[0][1];
+
+    // Enumerate the 4 active-set combinations (exact global optimum for 2D strictly convex QP!)
+    double best_obj = 1e30;
+    std::array<double, 2> best_du{0.0, 0.0};
+    std::array<bool, 2> best_free{false, false};
+
+    auto eval_cand = [&](double d0, double d1, bool f0, bool f1) {
+        if (d0 < lo[0] - 1e-12 || d0 > hi[0] + 1e-12 || d1 < lo[1] - 1e-12 || d1 > hi[1] + 1e-12) {
+            return;
+        }
+        d0 = clamp_d(d0, lo[0], hi[0]);
+        d1 = clamp_d(d1, lo[1], hi[1]);
+        const double obj = 0.5 * (h00 * d0 * d0 + 2.0 * h01 * d0 * d1 + h11 * d1 * d1) + g[0] * d0 + g[1] * d1;
+        if (obj < best_obj) {
+            best_obj = obj;
+            best_du = {d0, d1};
+            best_free = {f0, f1};
+        }
+    };
+
+    // 1) Both free
+    const double det = h00 * h11 - h01 * h01;
+    if (det > 1e-10) {
+        const double d0 = -(h11 * g[0] - h01 * g[1]) / det;
+        const double d1 = -(-h01 * g[0] + h00 * g[1]) / det;
+        eval_cand(d0, d1, true, true);
+    }
+
+    // 2) u0 clamped, u1 free
+    for (double d0 : {lo[0], hi[0]}) {
+        const double d1 = -(g[1] + h01 * d0) / h11;
+        eval_cand(d0, d1, false, true);
+    }
+
+    // 3) u1 clamped, u0 free
+    for (double d1 : {lo[1], hi[1]}) {
+        const double d0 = -(g[0] + h01 * d1) / h00;
+        eval_cand(d0, d1, true, false);
+    }
+
+    // 4) Both clamped (corners)
+    for (double d0 : {lo[0], hi[0]}) {
+        for (double d1 : {lo[1], hi[1]}) {
+            eval_cand(d0, d1, false, false);
+        }
+    }
+
+    du = best_du;
+    is_free = best_free;
+    if (best_free[0] && best_free[1] && det > 1e-10) {
+        Hff_inv[0][0] = h11 / det;
+        Hff_inv[0][1] = -h01 / det;
+        Hff_inv[1][0] = -h01 / det;
+        Hff_inv[1][1] = h00 / det;
+    } else if (best_free[0]) {
+        Hff_inv[0][0] = 1.0 / h00;
+    } else if (best_free[1]) {
+        Hff_inv[1][1] = 1.0 / h11;
+    }
+}
+
 }  // namespace
 
 DynamicSQPMPCC7State::DynamicSQPMPCC7State(const SQPMPCCConfigC& cfg) : cfg_(cfg) {
@@ -42,7 +119,7 @@ DynamicSQPMPCC7State::DynamicSQPMPCC7State(const SQPMPCCConfigC& cfg) : cfg_(cfg
     cfg_.a_brake = std::max(1.5, cfg_.a_brake);
     cfg_.dt_mpc = clamp_d(cfg_.dt_mpc, 0.02, 0.12);
     N_ = std::max(4, std::min(kMaxHorizon, static_cast<int>(cfg_.horizon)));
-    if (cfg_.sqp_iters <= 0) cfg_.sqp_iters = 2;
+    if (cfg_.sqp_iters <= 0) cfg_.sqp_iters = 3;
     reset();
 }
 
@@ -97,7 +174,7 @@ DynamicSQPMPCC7State::State DynamicSQPMPCC7State::step_dynamics(
         const double alpha_f = clamp_d(delta - (vy + cfg_.lf_m * r) / vx_s, -0.55, 0.55);
         const double alpha_r = clamp_d(-(vy - cfg_.lr_m * r) / vx_s, -0.55, 0.55);
 
-        // Pacejka Magic Formula (B = C_S / C keeps small-slip slope equal to mu * C_S * Fz)
+        // Pacejka Magic Formula (B = C_S / C matches small-slip slope mu * C_S * Fz)
         const double C_p = cfg_.pacejka_c;
         const double B_f = cfg_.C_Sf / C_p;
         const double B_r = cfg_.C_Sr / C_p;
@@ -171,9 +248,8 @@ double DynamicSQPMPCC7State::stage_cost(
     const double r = x[5];
     const double delta = x[6];
 
-    // Live friction-circle cornering speed cap
     const double mu = clamp_d(mu_eff, 0.25, 1.8);
-    const double v_grip = std::sqrt(0.92 * mu * cfg_.gravity / std::max(0.03, std::abs(kappa)));
+    const double v_grip = std::sqrt(0.90 * mu * cfg_.gravity / std::max(0.02, std::abs(kappa)));
     const double v_tgt = std::min(v_ref, v_grip);
 
     double cost = 0.0;
@@ -182,9 +258,9 @@ double DynamicSQPMPCC7State::stage_cost(
     const double dv = vx - v_tgt;
     cost += cfg_.q_v * dv * dv;
 
-    // Sideslip (beta) & tire slip-angle barriers (AMZ Driverless style)
+    // Sideslip (beta) & tire slip-angle barriers
     const double vx_s = std::max(0.8, vx);
-    const double beta = std::atan2(vy, vx_s);
+    const double beta = vy / vx_s;
     cost += cfg_.q_beta * beta * beta;
     const double alpha_f = delta - (vy + cfg_.lf_m * r) / vx_s;
     const double alpha_r = -(vy - cfg_.lr_m * r) / vx_s;
@@ -217,7 +293,6 @@ double DynamicSQPMPCC7State::stage_cost(
             const double dd = ey - rd;
             const double dist = std::hypot(ds, dd);
             if (dist < min_riv) min_riv = dist;
-            // Longitudinal 1.15 m, lateral 0.58 m safety ellipse
             const double ell = std::sqrt((ds / 1.15) * (ds / 1.15) + (dd / 0.58) * (dd / 0.58));
             if (ell < 1.25) {
                 const double pen = 1.25 - ell;
@@ -227,11 +302,167 @@ double DynamicSQPMPCC7State::stage_cost(
     }
     if (out_min_riv != nullptr) *out_min_riv = min_riv;
 
-    // Control effort
     if (k < N_) {
         cost += cfg_.r_ddelta * u[0] * u[0] + cfg_.r_ax * u[1] * u[1];
     }
     return cost;
+}
+
+void DynamicSQPMPCC7State::stage_cost_derivatives(
+    int k, const State& x, const Input& u, double mu_eff,
+    double kappa, double v_ref, double wl, double wr,
+    const double* riv_s, const double* riv_d, int32_t n_rivals,
+    double scale_stage,
+    State& lx, Input& lu, MatXX& lxx, MatUU& luu) const {
+    lx.fill(0.0);
+    lu.fill(0.0);
+    for (int i = 0; i < kNx; ++i) lxx[i].fill(0.0);
+    for (int i = 0; i < kNu; ++i) luu[i].fill(0.0);
+
+    const double s = x[0];
+    const double ey = x[1];
+    const double epsi = x[2];
+    const double vx = x[3];
+    const double vy = x[4];
+    const double r = x[5];
+    const double delta = x[6];
+    const double sc = scale_stage;
+
+    const double mu = clamp_d(mu_eff, 0.25, 1.8);
+    const double v_grip = std::sqrt(0.90 * mu * cfg_.gravity / std::max(0.02, std::abs(kappa)));
+    const double v_tgt = std::min(v_ref, v_grip);
+
+    // Quadratic tracking residuals: ey, epsi, (vx - v_tgt)
+    lx[1] += sc * 2.0 * cfg_.q_ey * ey;
+    lxx[1][1] += sc * 2.0 * cfg_.q_ey;
+
+    lx[2] += sc * 2.0 * cfg_.q_epsi * epsi;
+    lxx[2][2] += sc * 2.0 * cfg_.q_epsi;
+
+    lx[3] += sc * 2.0 * cfg_.q_v * (vx - v_tgt);
+    lxx[3][3] += sc * 2.0 * cfg_.q_v;
+
+    // Progress reward
+    lx[0] -= sc * 0.45 * cfg_.dt_mpc;
+
+    // Sideslip beta = vy / vx_s (Gauss-Newton)
+    const double vx_s = std::max(0.8, vx);
+    const double inv_vx = 1.0 / vx_s;
+    const double beta = vy * inv_vx;
+    const double db_dvx = (vx > 0.8) ? (-vy * inv_vx * inv_vx) : 0.0;
+    const double db_dvy = inv_vx;
+    const double wb = sc * 2.0 * cfg_.q_beta;
+    lx[3] += wb * beta * db_dvx;
+    lx[4] += wb * beta * db_dvy;
+    lxx[3][3] += wb * db_dvx * db_dvx;
+    lxx[3][4] += wb * db_dvx * db_dvy;
+    lxx[4][3] += wb * db_dvy * db_dvx;
+    lxx[4][4] += wb * db_dvy * db_dvy;
+
+    // Tire slip-angle hinge barriers (Gauss-Newton outer product)
+    auto add_slip = [&](double alpha, double da_dvx, double da_dvy, double da_dr, double da_dd) {
+        const double abs_a = std::abs(alpha);
+        if (abs_a <= 0.30) return;
+        const double sgn = (alpha >= 0.0) ? 1.0 : -1.0;
+        const double pen = abs_a - 0.30;
+        const double wg = sc * 2.0 * 80.0;
+        std::array<double, kNx> ga{0.0, 0.0, 0.0, sgn * da_dvx, sgn * da_dvy, sgn * da_dr, sgn * da_dd};
+        for (int i = 0; i < kNx; ++i) {
+            if (ga[i] == 0.0) continue;
+            lx[i] += wg * pen * ga[i];
+            for (int j = 0; j < kNx; ++j) {
+                if (ga[j] != 0.0) lxx[i][j] += wg * ga[i] * ga[j];
+            }
+        }
+    };
+    const double af = delta - (vy + cfg_.lf_m * r) * inv_vx;
+    const double daf_dvx = (vx > 0.8) ? ((vy + cfg_.lf_m * r) * inv_vx * inv_vx) : 0.0;
+    add_slip(af, daf_dvx, -inv_vx, -cfg_.lf_m * inv_vx, 1.0);
+    const double ar = -(vy - cfg_.lr_m * r) * inv_vx;
+    const double dar_dvx = (vx > 0.8) ? ((vy - cfg_.lr_m * r) * inv_vx * inv_vx) : 0.0;
+    add_slip(ar, dar_dvx, -inv_vx, cfg_.lr_m * inv_vx, 0.0);
+
+    // Soft track boundary barriers
+    const double left_lim = std::max(0.15, wl - cfg_.margin_m);
+    const double right_lim = std::max(0.15, wr - cfg_.margin_m);
+    if (ey > left_lim) {
+        const double vl = ey - left_lim;
+        lx[1] += sc * cfg_.w_bound * (2.0 * vl + 0.15);
+        lxx[1][1] += sc * cfg_.w_bound * 2.0;
+    } else if (-ey > right_lim) {
+        const double vr = -ey - right_lim;
+        lx[1] -= sc * cfg_.w_bound * (2.0 * vr + 0.15);
+        lxx[1][1] += sc * cfg_.w_bound * 2.0;
+    }
+
+    // Time-varying H2H rival elliptical barriers (Gauss-Newton)
+    if (riv_s != nullptr && riv_d != nullptr && n_rivals > 0) {
+        const int stride = N_ + 1;
+        const double inv_a2 = 1.0 / (1.15 * 1.15);
+        const double inv_b2 = 1.0 / (0.58 * 0.58);
+        for (int ri = 0; ri < n_rivals; ++ri) {
+            const double rs = riv_s[ri * stride + k];
+            const double rd = riv_d[ri * stride + k];
+            if (!std::isfinite(rs) || !std::isfinite(rd)) continue;
+            const double ds = s - rs;
+            const double dd = ey - rd;
+            const double ell = std::sqrt(ds * ds * inv_a2 + dd * dd * inv_b2 + 1e-12);
+            if (ell < 1.25) {
+                const double pen = 1.25 - ell;
+                const double gs = -(ds * inv_a2) / ell;
+                const double gd = -(dd * inv_b2) / ell;
+                const double wr_k = sc * 2.0 * cfg_.w_rival;
+                lx[0] += wr_k * pen * gs;
+                lx[1] += wr_k * pen * gd;
+                lxx[0][0] += wr_k * gs * gs;
+                lxx[0][1] += wr_k * gs * gd;
+                lxx[1][0] += wr_k * gd * gs;
+                lxx[1][1] += wr_k * gd * gd;
+            }
+        }
+    }
+
+    // Small state regularization keeps Riccati well-conditioned
+    lxx[0][0] += 1e-4;
+    lxx[4][4] += 1e-3;
+    lxx[5][5] += 1e-3;
+    lxx[6][6] += 1e-3;
+
+    if (k < N_) {
+        lu[0] = 2.0 * cfg_.r_ddelta * u[0];
+        lu[1] = 2.0 * cfg_.r_ax * u[1];
+        luu[0][0] = 2.0 * cfg_.r_ddelta;
+        luu[1][1] = 2.0 * cfg_.r_ax;
+    }
+}
+
+void DynamicSQPMPCC7State::linearize_dynamics(
+    const State& x, const Input& u, double dt, double mu_eff,
+    double kappa, double s_min, double s_max,
+    MatXX& A, MatXU& B) const {
+    const State f0 = step_dynamics(x, u, dt, mu_eff, kappa, s_min, s_max);
+    constexpr std::array<double, kNx> eps_x{1e-3, 1e-3, 1e-3, 1e-2, 1e-2, 1e-2, 1e-3};
+    for (int j = 0; j < kNx; ++j) {
+        State xp = x;
+        xp[j] += eps_x[j];
+        const State fp = step_dynamics(xp, u, dt, mu_eff, kappa, s_min, s_max);
+        const double inv_e = 1.0 / eps_x[j];
+        for (int i = 0; i < kNx; ++i) {
+            const double diff = (i == 2) ? wrap_angle(fp[i] - f0[i]) : (fp[i] - f0[i]);
+            A[i][j] = diff * inv_e;
+        }
+    }
+    constexpr std::array<double, kNu> eps_u{1e-2, 5e-2};
+    for (int j = 0; j < kNu; ++j) {
+        Input up = u;
+        up[j] += eps_u[j];
+        const State fp = step_dynamics(x, up, dt, mu_eff, kappa, s_min, s_max);
+        const double inv_e = 1.0 / eps_u[j];
+        for (int i = 0; i < kNx; ++i) {
+            const double diff = (i == 2) ? wrap_angle(fp[i] - f0[i]) : (fp[i] - f0[i]);
+            B[i][j] = diff * inv_e;
+        }
+    }
 }
 
 double DynamicSQPMPCC7State::total_cost(
@@ -291,12 +522,12 @@ SQPMPCCResultC DynamicSQPMPCC7State::solve(
                    clamp_d(r0, -8.0, 8.0), delta_init};
 
     // Horizon friction-circle speed profile + exact 1-pass backward braking envelope
-    const double a_brk_eff = std::min(cfg_.a_brake, 0.80 * mu_eff * cfg_.gravity);
-    const double a_acc_eff = std::min(cfg_.a_max, 0.88 * mu_eff * cfg_.gravity);
+    const double a_brk_eff = std::min(cfg_.a_brake, 0.88 * mu_eff * cfg_.gravity);
+    const double a_acc_eff = std::min(cfg_.a_max, 0.95 * mu_eff * cfg_.gravity);
     const double grip_scale_in = std::sqrt(clamp_d(mu_eff / std::max(0.25, cfg_.mu_nom), 0.30, 1.0));
     std::array<double, kMaxHorizon + 1> v_tgt{};
     for (int k = 0; k <= N_; ++k) {
-        const double v_fric = std::sqrt(0.80 * mu_eff * cfg_.gravity / std::max(0.02, std::abs(ref_kappa[k])));
+        const double v_fric = std::sqrt(0.90 * mu_eff * cfg_.gravity / std::max(0.02, std::abs(ref_kappa[k])));
         v_tgt[k] = clamp_d(std::min(ref_v[k] * grip_scale_in, v_fric), 0.35, 22.0);
     }
     for (int k = N_ - 1; k >= 0; --k) {
@@ -305,14 +536,12 @@ SQPMPCCResultC DynamicSQPMPCC7State::solve(
         if (v_brk < v_tgt[k]) v_tgt[k] = v_brk;
     }
 
-    // Dynamic understeer gradient k_us for feedforward initialization
     const double f_zf = cfg_.mass_kg * cfg_.gravity * (cfg_.lr_m / L);
     const double f_zr = cfg_.mass_kg * cfg_.gravity * (cfg_.lf_m / L);
     const double cf_tot = std::max(1e-6, mu_eff * cfg_.C_Sf * f_zf);
     const double cr_tot = std::max(1e-6, mu_eff * cfg_.C_Sr * f_zr);
     const double k_us = clamp_d((cfg_.mass_kg / L) * (cfg_.lr_m / cf_tot - cfg_.lf_m / cr_tot), -0.02, 0.05);
 
-    // Decoupled longitudinal acceleration schedule along horizon
     std::array<Input, kMaxHorizon> u_nom{};
     double v_sim = x0[3];
     for (int k = 0; k < N_; ++k) {
@@ -320,11 +549,9 @@ SQPMPCCResultC DynamicSQPMPCC7State::solve(
         u_nom[k][1] = a_k;
         v_sim = clamp_d(v_sim + a_k * dt, 0.35, 22.0);
     }
-
-    // Warm-start steering rate or understeer-compensated curvature feedforward
     if (has_warm_) {
-        for (int k = 0; k < N_ - 1; ++k) u_nom[k][0] = u_warm_[k + 1][0];
-        u_nom[N_ - 1][0] = u_warm_[N_ - 1][0];
+        for (int k = 0; k < N_ - 1; ++k) u_nom[k][0] = clamp_d(u_warm_[k + 1][0], -cfg_.sv_max, cfg_.sv_max);
+        u_nom[N_ - 1][0] = clamp_d(u_warm_[N_ - 1][0], -cfg_.sv_max, cfg_.sv_max);
     } else {
         double d_cur = delta_init;
         double v_ff = x0[3];
@@ -348,81 +575,211 @@ SQPMPCCResultC DynamicSQPMPCC7State::solve(
     double cur_cost = total_cost(xs, u_nom, mu_eff, ref_kappa, v_tgt.data(), ref_wl, ref_wr,
                                  rival_s_pred, rival_d_pred, n_rivals, &max_viol, &min_riv);
 
-    // Steering-only SQP-RTI projected suffix-gradient pass with Armijo backtracking
-    // (longitudinal u[k][1] stays optimal along v_tgt while step_dynamics enforces
-    // coupled friction-ellipse a_long_lim). Zero heap allocation, fast & crisp!
-    constexpr double eps_u0 = 1e-2;
-    const double step_u0_init = 0.30;
-    const int n_sqp_iters = (cfg_.sqp_iters <= 2) ? 3 : cfg_.sqp_iters;
+    // Stage-Wise Riccati Box-iLQR / Gauss-Newton SQP (zero heap allocation, O(N))
+    const int n_iters = std::max(2, std::min(4, static_cast<int>(cfg_.sqp_iters)));
+    double reg = 1e-3;
     int iters_done = 0;
 
-    for (int sqp_it = 0; sqp_it < n_sqp_iters; ++sqp_it) {
-        std::array<double, kMaxHorizon> grad0{};
+    std::array<MatXX, kMaxHorizon> A_all{};
+    std::array<MatXU, kMaxHorizon> B_all{};
+    std::array<Input, kMaxHorizon> k_ff{};
+    std::array<MatUX, kMaxHorizon> K_fb{};
+    std::array<double, 4> alphas{1.0, 0.5, 0.25, 0.1};
+    const Input u_zero{0.0, 0.0};
+
+    for (int it = 0; it < n_iters; ++it) {
+        // 1. Forward linearization of 7-state Pacejka dynamics along nominal trajectory
         for (int k = 0; k < N_; ++k) {
-            Input u_p = u_nom[k];
-            u_p[0] = clamp_d(u_p[0] + eps_u0, -cfg_.sv_max, cfg_.sv_max);
-            if (std::abs(u_p[0] - u_nom[k][0]) < 1e-6) {
-                u_p[0] = clamp_d(u_nom[k][0] - eps_u0, -cfg_.sv_max, cfg_.sv_max);
-            }
-            const double h_step = u_p[0] - u_nom[k][0];
-            if (std::abs(h_step) < 1e-6) {
-                grad0[k] = 0.0;
-                continue;
-            }
-            double c_base = 0.0;
-            double c_pert = 0.0;
-            State xp = xs[k];
-            const Input u_zero{0.0, 0.0};
-            for (int t = k; t <= N_; ++t) {
-                const Input& ub = (t < N_) ? u_nom[t] : u_zero;
-                const Input& up = (t == k) ? u_p : ub;
-                double cb = stage_cost(t, xs[t], ub, mu_eff, ref_kappa[t], v_tgt[t], ref_wl[t], ref_wr[t],
-                                       rival_s_pred, rival_d_pred, n_rivals, nullptr, nullptr);
-                double cp = stage_cost(t, xp, up, mu_eff, ref_kappa[t], v_tgt[t], ref_wl[t], ref_wr[t],
-                                       rival_s_pred, rival_d_pred, n_rivals, nullptr, nullptr);
-                if (t == N_) { cb *= 1.6; cp *= 1.6; }
-                c_base += cb;
-                c_pert += cp;
-                if (t < N_) {
-                    xp = step_dynamics(xp, up, dt, mu_eff, ref_kappa[t], d_lo, d_hi);
-                }
-            }
-            grad0[k] = (c_pert - c_base) / h_step;
+            linearize_dynamics(xs[k], u_nom[k], dt, mu_eff, ref_kappa[k], d_lo, d_hi, A_all[k], B_all[k]);
         }
 
-        double g_max0 = 1.0;
-        for (int k = 0; k < N_; ++k) {
-            g_max0 = std::max(g_max0, std::abs(grad0[k]));
+        // 2. Terminal value function V_x, V_xx
+        State Vx{};
+        MatXX Vxx{};
+        Input lu_term{};
+        MatUU luu_term{};
+        stage_cost_derivatives(
+            N_, xs[N_], u_zero, mu_eff, ref_kappa[N_], v_tgt[N_], ref_wl[N_], ref_wr[N_],
+            rival_s_pred, rival_d_pred, n_rivals, 1.6, Vx, lu_term, Vxx, luu_term);
+
+        // 3. Exact Backward Riccati Recursion with 2x2 Box-QP active-set control projection
+        for (int k = N_ - 1; k >= 0; --k) {
+            State lx{};
+            Input lu{};
+            MatXX lxx{};
+            MatUU luu{};
+            stage_cost_derivatives(
+                k, xs[k], u_nom[k], mu_eff, ref_kappa[k], v_tgt[k], ref_wl[k], ref_wr[k],
+                rival_s_pred, rival_d_pred, n_rivals, 1.0, lx, lu, lxx, luu);
+
+            const MatXX& A = A_all[k];
+            const MatXU& B = B_all[k];
+
+            // Vxx_reg = Vxx + reg * I
+            MatXX Vxx_r = Vxx;
+            for (int i = 0; i < kNx; ++i) Vxx_r[i][i] += reg;
+
+            // Q_x = lx + A^T * Vx,  Q_u = lu + B^T * Vx
+            State Qx = lx;
+            Input Qu = lu;
+            for (int i = 0; i < kNx; ++i) {
+                double s_ax = 0.0;
+                for (int m = 0; m < kNx; ++m) s_ax += A[m][i] * Vx[m];
+                Qx[i] += s_ax;
+            }
+            for (int j = 0; j < kNu; ++j) {
+                double s_bu = 0.0;
+                for (int m = 0; m < kNx; ++m) s_bu += B[m][j] * Vx[m];
+                Qu[j] += s_bu;
+            }
+
+            // VxxA = Vxx_r * A,  VxxB = Vxx_r * B
+            MatXX VxxA{};
+            MatXU VxxB{};
+            for (int m = 0; m < kNx; ++m) {
+                for (int j = 0; j < kNx; ++j) {
+                    double acc = 0.0;
+                    for (int p = 0; p < kNx; ++p) acc += Vxx_r[m][p] * A[p][j];
+                    VxxA[m][j] = acc;
+                }
+                for (int j = 0; j < kNu; ++j) {
+                    double acc = 0.0;
+                    for (int p = 0; p < kNx; ++p) acc += Vxx_r[m][p] * B[p][j];
+                    VxxB[m][j] = acc;
+                }
+            }
+
+            // Q_xx = lxx + A^T * VxxA
+            MatXX Qxx = lxx;
+            for (int i = 0; i < kNx; ++i) {
+                for (int j = 0; j < kNx; ++j) {
+                    double acc = 0.0;
+                    for (int m = 0; m < kNx; ++m) acc += A[m][i] * VxxA[m][j];
+                    Qxx[i][j] += acc;
+                }
+            }
+            // Q_ux = B^T * VxxA
+            MatUX Qux{};
+            for (int i = 0; i < kNu; ++i) {
+                for (int j = 0; j < kNx; ++j) {
+                    double acc = 0.0;
+                    for (int m = 0; m < kNx; ++m) acc += B[m][i] * VxxA[m][j];
+                    Qux[i][j] = acc;
+                }
+            }
+            // Q_uu = luu + B^T * VxxB + reg * I
+            MatUU Quu = luu;
+            for (int i = 0; i < kNu; ++i) {
+                for (int j = 0; j < kNu; ++j) {
+                    double acc = 0.0;
+                    for (int m = 0; m < kNx; ++m) acc += B[m][i] * VxxB[m][j];
+                    Quu[i][j] += acc;
+                }
+                Quu[i][i] += reg;
+            }
+
+            // Box-constrained 2x2 QP for feedforward k_ff[k] and active-set feedback K_fb[k]
+            const Input du_lo{-cfg_.sv_max - u_nom[k][0], -a_brk_eff - u_nom[k][1]};
+            const Input du_hi{cfg_.sv_max - u_nom[k][0], a_acc_eff - u_nom[k][1]};
+            Input du_k{};
+            std::array<bool, 2> is_free{false, false};
+            MatUU Hff_inv{};
+            solve_box_qp_2x2(Quu, Qu, du_lo, du_hi, du_k, is_free, Hff_inv);
+            k_ff[k] = du_k;
+
+            for (int i = 0; i < kNu; ++i) {
+                if (!is_free[i]) {
+                    K_fb[k][i].fill(0.0);
+                    continue;
+                }
+                for (int j = 0; j < kNx; ++j) {
+                    double acc = 0.0;
+                    for (int m = 0; m < kNu; ++m) {
+                        if (is_free[m]) acc += Hff_inv[i][m] * Qux[m][j];
+                    }
+                    K_fb[k][i][j] = -acc;
+                }
+            }
+
+            // Update value function: Vx = Qx + K^T Quu k + K^T Qu + Qux^T k
+            const Input& kk = k_ff[k];
+            const MatUX& Kk = K_fb[k];
+            Input Quu_k{Quu[0][0] * kk[0] + Quu[0][1] * kk[1],
+                        Quu[1][0] * kk[0] + Quu[1][1] * kk[1]};
+            for (int i = 0; i < kNx; ++i) {
+                double vxi = Qx[i];
+                for (int m = 0; m < kNu; ++m) {
+                    vxi += Kk[m][i] * (Quu_k[m] + Qu[m]) + Qux[m][i] * kk[m];
+                }
+                Vx[i] = vxi;
+            }
+            for (int i = 0; i < kNx; ++i) {
+                for (int j = 0; j < kNx; ++j) {
+                    double vij = Qxx[i][j];
+                    for (int m = 0; m < kNu; ++m) {
+                        double quu_kj = Quu[m][0] * Kk[0][j] + Quu[m][1] * Kk[1][j];
+                        vij += Kk[m][i] * quu_kj + Kk[m][i] * Qux[m][j] + Qux[m][i] * Kk[m][j];
+                    }
+                    Vxx[i][j] = vij;
+                }
+            }
+            // Enforce exact symmetry + tiny diagonal safeguard
+            for (int i = 0; i < kNx; ++i) {
+                for (int j = i + 1; j < kNx; ++j) {
+                    const double sym = 0.5 * (Vxx[i][j] + Vxx[j][i]);
+                    Vxx[i][j] = sym;
+                    Vxx[j][i] = sym;
+                }
+                if (Vxx[i][i] < 0.0) Vxx[i][i] = 0.0;
+            }
         }
+
+        // 4. Closed-loop forward rollout with backtracking line search
         bool accepted = false;
-        double alpha = 1.0;
-        std::array<Input, kMaxHorizon> u_try = u_nom;
+        std::array<Input, kMaxHorizon> u_try{};
         std::array<State, kMaxHorizon + 1> xs_try{};
         xs_try[0] = x0;
-        for (int ls = 0; ls < 6; ++ls) {
+
+        for (double alpha : alphas) {
             for (int k = 0; k < N_; ++k) {
-                u_try[k][0] = clamp_d(u_nom[k][0] - alpha * step_u0_init * cfg_.sv_max * (grad0[k] / g_max0),
-                                      -cfg_.sv_max, cfg_.sv_max);
-            }
-            for (int k = 0; k < N_; ++k) {
+                State dx{};
+                for (int i = 0; i < kNx; ++i) {
+                    dx[i] = (i == 2) ? wrap_angle(xs_try[k][i] - xs[k][i]) : (xs_try[k][i] - xs[k][i]);
+                }
+                double du0 = alpha * k_ff[k][0];
+                double du1 = alpha * k_ff[k][1];
+                for (int i = 0; i < kNx; ++i) {
+                    du0 += K_fb[k][0][i] * dx[i];
+                    du1 += K_fb[k][1][i] * dx[i];
+                }
+                u_try[k][0] = clamp_d(u_nom[k][0] + du0, -cfg_.sv_max, cfg_.sv_max);
+                u_try[k][1] = clamp_d(u_nom[k][1] + du1, -a_brk_eff, a_acc_eff);
                 xs_try[k + 1] = step_dynamics(xs_try[k], u_try[k], dt, mu_eff, ref_kappa[k], d_lo, d_hi);
             }
             double mv = 0.0, mr = 99.0;
             const double c_try = total_cost(xs_try, u_try, mu_eff, ref_kappa, v_tgt.data(), ref_wl, ref_wr,
                                             rival_s_pred, rival_d_pred, n_rivals, &mv, &mr);
-            if (std::isfinite(c_try) && c_try < cur_cost) {
+            if (std::isfinite(c_try) && c_try < cur_cost - 1e-6) {
+                const double rel_imp = (cur_cost - c_try) / std::max(1.0, std::abs(cur_cost));
                 u_nom = u_try;
                 xs = xs_try;
                 cur_cost = c_try;
                 max_viol = mv;
                 min_riv = mr;
+                reg = std::max(1e-5, reg * 0.5);
                 accepted = true;
+                ++iters_done;
+                if (rel_imp < 1e-4) {
+                    it = n_iters;  // converged
+                }
                 break;
             }
-            alpha *= 0.45;
         }
-        ++iters_done;
-        if (!accepted) break;
+
+        if (!accepted) {
+            reg *= 6.0;
+            if (reg > 1e5) break;
+        }
     }
 
     u_warm_ = u_nom;
@@ -434,24 +791,22 @@ SQPMPCCResultC DynamicSQPMPCC7State::solve(
     const double steer_out = clamp_d(steer_raw, delta_init - max_d_step, delta_init + max_d_step);
     last_delta_ = steer_out;
 
-    // Speed command follows backward-enveloped horizon v_tgt (damped on wall/rival proximity)
-    // with traction-controlled acceleration ramp. grip_scale_in is applied inside v_tgt[k]
-    // before the ramp so there is zero outer fixed-point stall.
-    double a_out = clamp_d((v_tgt[1] - vx0) / dt, -a_brk_eff, a_acc_eff);
+    // Speed command follows optimal Box-iLQR longitudinal accel & backward-enveloped v_tgt
+    const double a_out = clamp_d(u_nom[0][1], -a_brk_eff, a_acc_eff);
     double v_cap_cmd = v_tgt[0];
     if (max_viol > 0.02) {
         const double damp = clamp_d(1.0 - 0.65 * max_viol, 0.55, 1.0);
         v_cap_cmd *= damp;
     }
-    if (std::abs(ey0) > 0.25) {
-        const double ey_damp = clamp_d(1.0 - 0.35 * (std::abs(ey0) - 0.25), 0.65, 1.0);
+    if (std::abs(ey0) > 0.40) {
+        const double ey_damp = clamp_d(1.0 - 0.22 * (std::abs(ey0) - 0.40), 0.78, 1.0);
         v_cap_cmd *= ey_damp;
     }
     if (min_riv < 1.25) {
         const double damp_r = clamp_d(min_riv / 1.25, 0.50, 1.0);
         v_cap_cmd *= damp_r;
     }
-    const double v_cmd = clamp_d(std::min(vx0 + a_out * std::max(dt_out, dt), v_cap_cmd), 0.35, 22.0);
+    const double v_cmd = clamp_d(std::min(vx0 + a_out * std::max(dt_out, 2.0 * dt), v_cap_cmd), 0.35, 22.0);
     const double blend_lam = clamp_d((vx0 - 2.0) / 1.5, 0.0, 1.0);
 
     const auto t_end = std::chrono::steady_clock::now();

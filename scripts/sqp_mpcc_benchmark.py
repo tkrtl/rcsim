@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Multi-map F1TENTH Gym benchmark comparing:
-  - ForzaETH MAP (``map``)
-  - Sampling-based 7-state AMZ/Liniger MPCC (``mpcc``)
+  - MAP (``map``)
+  - Sampling-based 7-state Dynamic Pacejka MPCC (``mpcc``)
   - Real C-core OSQP SQP-RTI MPCC (``sqp_mpcc``)
 
 Discovers locally installed F1TENTH Gym maps (Spielberg, Monza, Austin,

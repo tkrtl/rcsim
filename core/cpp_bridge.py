@@ -205,6 +205,59 @@ class _CBFResultC(ctypes.Structure):
     ]
 
 
+class _AMCLConfigC(ctypes.Structure):
+    _fields_ = [
+        ("num_particles", ctypes.c_int32),
+        ("alpha_slow", ctypes.c_double),
+        ("alpha_fast", ctypes.c_double),
+        ("seed", ctypes.c_uint64),
+    ]
+
+
+class _AMCLPoseC(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_double),
+        ("y", ctypes.c_double),
+        ("theta", ctypes.c_double),
+        ("w_slow", ctypes.c_double),
+        ("w_fast", ctypes.c_double),
+        ("kidnap_recoveries", ctypes.c_int32),
+    ]
+
+
+class _PLICPConfigC(ctypes.Structure):
+    _fields_ = [
+        ("max_iters", ctypes.c_int32),
+        ("tol", ctypes.c_double),
+        ("max_corr_dist_m", ctypes.c_double),
+        ("fine_corr_dist_m", ctypes.c_double),
+        ("huber_delta_m", ctypes.c_double),
+        ("min_inliers", ctypes.c_int32),
+        ("prior_weight_xy", ctypes.c_double),
+        ("prior_weight_th", ctypes.c_double),
+        ("p2p_corner_weight", ctypes.c_double),
+        ("max_trans_corr_m", ctypes.c_double),
+        ("max_rot_corr_rad", ctypes.c_double),
+    ]
+
+
+class _PLICPResultC(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_double),
+        ("y", ctypes.c_double),
+        ("theta", ctypes.c_double),
+        ("raw_x", ctypes.c_double),
+        ("raw_y", ctypes.c_double),
+        ("raw_theta", ctypes.c_double),
+        ("rmse", ctypes.c_double),
+        ("inlier_ratio", ctypes.c_double),
+        ("inliers", ctypes.c_int32),
+        ("iters", ctypes.c_int32),
+        ("converged", ctypes.c_int32),
+        ("fitness_ok", ctypes.c_int32),
+    ]
+
+
 _LIB_CACHE: Optional[ctypes.CDLL] = None
 
 
@@ -372,6 +425,87 @@ def _load_lib() -> ctypes.CDLL:
         ctypes.c_int32,
     ]
     lib.rcsim_cbf_filter.restype = _CBFResultC
+
+    lib.rcsim_amcl_score_particles.argtypes = [
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.rcsim_amcl_score_particles.restype = None
+
+    lib.rcsim_amcl_create.argtypes = [ctypes.POINTER(_AMCLConfigC)]
+    lib.rcsim_amcl_create.restype = ctypes.c_void_p
+    lib.rcsim_amcl_destroy.argtypes = [ctypes.c_void_p]
+    lib.rcsim_amcl_destroy.restype = None
+    lib.rcsim_amcl_set_map.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+    ]
+    lib.rcsim_amcl_set_map.restype = None
+    lib.rcsim_amcl_set_occ_grid_i8.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_int8),
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+    ]
+    lib.rcsim_amcl_set_occ_grid_i8.restype = None
+    lib.rcsim_amcl_init_around.argtypes = [
+        ctypes.c_void_p, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double,
+    ]
+    lib.rcsim_amcl_init_around.restype = None
+    lib.rcsim_amcl_predict.argtypes = [
+        ctypes.c_void_p, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double,
+    ]
+    lib.rcsim_amcl_predict.restype = None
+    lib.rcsim_amcl_update.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int32,
+        ctypes.c_double,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_uint8),
+    ]
+    lib.rcsim_amcl_update.restype = None
+    lib.rcsim_amcl_estimate_pose.argtypes = [ctypes.c_void_p, ctypes.c_double]
+    lib.rcsim_amcl_estimate_pose.restype = _AMCLPoseC
+
+    lib.rcsim_pl_icp_match.argtypes = [
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.POINTER(_PLICPConfigC),
+        ctypes.c_double,
+        ctypes.c_int32,
+    ]
+    lib.rcsim_pl_icp_match.restype = _PLICPResultC
 
     _LIB_CACHE = lib
     return lib
@@ -942,7 +1076,7 @@ class CppDynamicSQPMPCC:
         v_cmd = float(out.target_speed_mps)
         if not out.fallback:
             grip_scale_in = math.sqrt(max(0.30, min(1.0, mu_eff / max(0.25, float(self.params.mu_nom)))))
-            a_brake_eff = min(float(self.params.a_brake_mps2), 0.78 * max(0.25, mu_eff) * float(self.params.gravity))
+            a_brake_eff = min(float(self.params.a_brake_mps2), 0.88 * max(0.25, mu_eff) * float(self.params.gravity))
             spd_wrap = np.append(spds, spds[0])
             for extra_d in (1.5, 3.0, 4.5, 6.5, 8.5, 10.5):
                 v_ahead = float(np.interp((s0 + extra_d) % total_len, s_wrap, spd_wrap)) * grip_scale_in
@@ -1044,3 +1178,218 @@ class CppCBFSafetyFilter:
             "intervened": bool(out.intervened),
             "num_constraints": int(out.num_constraints),
         }
+
+
+def cpp_amcl_score_particles(
+    particles: np.ndarray,
+    r_sub: np.ndarray,
+    a_sub: np.ndarray,
+    probs: np.ndarray,
+    field: np.ndarray,
+    origin_x: float,
+    origin_y: float,
+    resolution_m: float,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """C++17 batch likelihood-field scorer matching ``_amcl_score_particles_numba``."""
+    lib = _load_lib()
+    p_arr = np.ascontiguousarray(particles, dtype=np.float64)
+    r_arr = np.ascontiguousarray(r_sub, dtype=np.float64)
+    a_arr = np.ascontiguousarray(a_sub, dtype=np.float64)
+    pr_arr = np.ascontiguousarray(probs, dtype=np.float64)
+    fl_arr = np.ascontiguousarray(field, dtype=np.float64)
+    n_p = int(p_arr.shape[0])
+    n_r = int(r_arr.shape[0])
+    ny, nx = int(pr_arr.shape[0]), int(pr_arr.shape[1])
+    out_ll = np.empty(n_p, dtype=np.float64)
+    out_mo = np.empty(n_p, dtype=np.float64)
+    lib.rcsim_amcl_score_particles(
+        p_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        n_p,
+        r_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        a_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        n_r,
+        pr_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        fl_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        float(origin_x),
+        float(origin_y),
+        float(resolution_m),
+        nx,
+        ny,
+        out_ll.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        out_mo.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    return out_ll, out_mo
+
+
+class CppAMCLocalizer:
+    """Compiled C++17 Likelihood-Field Augmented-MCL localizer."""
+
+    def __init__(
+        self,
+        num_particles: int = 200,
+        alpha_slow: float = 0.015,
+        alpha_fast: float = 0.18,
+        seed: int = 42,
+    ) -> None:
+        self._lib = _load_lib()
+        cfg_c = _AMCLConfigC(
+            num_particles=int(num_particles),
+            alpha_slow=float(alpha_slow),
+            alpha_fast=float(alpha_fast),
+            seed=int(seed),
+        )
+        self._handle = self._lib.rcsim_amcl_create(ctypes.byref(cfg_c))
+
+    def __del__(self) -> None:
+        handle = getattr(self, "_handle", None)
+        lib = getattr(self, "_lib", None)
+        if handle and lib is not None:
+            lib.rcsim_amcl_destroy(handle)
+            self._handle = None
+
+    def set_map(
+        self,
+        probs: np.ndarray,
+        field: np.ndarray,
+        origin_x: float,
+        origin_y: float,
+        resolution_m: float,
+    ) -> None:
+        pr = np.ascontiguousarray(probs, dtype=np.float64)
+        fl = np.ascontiguousarray(field, dtype=np.float64)
+        ny, nx = int(pr.shape[0]), int(pr.shape[1])
+        self._lib.rcsim_amcl_set_map(
+            self._handle,
+            pr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            fl.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            nx, ny, float(origin_x), float(origin_y), float(resolution_m),
+        )
+
+    def set_occupancy_grid_i8(
+        self,
+        occ_i8: np.ndarray,
+        origin_x: float,
+        origin_y: float,
+        resolution_m: float,
+        sigma_hit_m: float = 0.20,
+    ) -> None:
+        arr = np.ascontiguousarray(occ_i8, dtype=np.int8)
+        ny, nx = int(arr.shape[0]), int(arr.shape[1])
+        self._lib.rcsim_amcl_set_occ_grid_i8(
+            self._handle,
+            arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int8)),
+            nx, ny, float(origin_x), float(origin_y), float(resolution_m), float(sigma_hit_m),
+        )
+
+    def initialize_around(
+        self, x: float, y: float, theta: float, std_xy: float = 0.25, std_theta: float = 0.08
+    ) -> None:
+        self._lib.rcsim_amcl_init_around(
+            self._handle, float(x), float(y), float(theta), float(std_xy), float(std_theta)
+        )
+
+    def predict(
+        self, v_mps: float, yaw_rate_rps: float, dt: float,
+        pos_noise_xy: float = 0.015, pos_noise_theta: float = 0.010,
+    ) -> None:
+        self._lib.rcsim_amcl_predict(
+            self._handle, float(v_mps), float(yaw_rate_rps), float(dt),
+            float(pos_noise_xy), float(pos_noise_theta),
+        )
+
+    def update(
+        self,
+        ranges: np.ndarray,
+        angles: np.ndarray,
+        max_range_m: float = 12.0,
+        subsample: int = 18,
+        ignore_mask: Optional[np.ndarray] = None,
+    ) -> None:
+        r_arr = np.ascontiguousarray(ranges, dtype=np.float64).ravel()
+        a_arr = np.ascontiguousarray(angles, dtype=np.float64).ravel()
+        n = int(r_arr.size)
+        ign_ptr = None
+        if ignore_mask is not None:
+            ign_arr = np.ascontiguousarray(ignore_mask, dtype=np.uint8).ravel()
+            if ign_arr.size == n:
+                ign_ptr = ign_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+        self._lib.rcsim_amcl_update(
+            self._handle,
+            r_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            a_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            n, float(max_range_m), int(subsample), ign_ptr,
+        )
+
+    def estimate_pose(self, cluster_radius_m: float = 0.75) -> Tuple[float, float, float]:
+        out = self._lib.rcsim_amcl_estimate_pose(self._handle, float(cluster_radius_m))
+        return (float(out.x), float(out.y), float(out.theta))
+
+
+def cpp_pl_icp_match(
+    src_pts: np.ndarray,
+    dst_pts: np.ndarray,
+    init_pose: Tuple[float, float, float],
+    max_iters: int = 20,
+    tol: float = 1e-4,
+    max_corr_dist_m: float = 0.85,
+    fine_corr_dist_m: float = 0.45,
+    huber_delta_m: float = 0.12,
+    min_inliers: int = 18,
+    prior_weight_xy: float = 2.5,
+    prior_weight_th: float = 0.4,
+    p2p_corner_weight: float = 0.0,
+    max_trans_corr_m: float = 0.65,
+    max_rot_corr_rad: float = 0.35,
+    dst_normals: Optional[np.ndarray] = None,
+    dst_has_normal: Optional[np.ndarray] = None,
+    max_corr_override: Optional[float] = None,
+    enforce_gate: bool = True,
+) -> Dict[str, Any]:
+    """Compiled C++17 2D hybrid PL-ICP scan matcher matching ``ScanMatcher2D.match``."""
+    lib = _load_lib()
+    s_arr = np.ascontiguousarray(src_pts, dtype=np.float64)
+    d_arr = np.ascontiguousarray(dst_pts, dtype=np.float64)
+    n_ptr = None
+    hn_ptr = None
+    if dst_normals is not None and dst_has_normal is not None and len(dst_normals) == len(d_arr):
+        n_arr = np.ascontiguousarray(dst_normals, dtype=np.float64)
+        hn_arr = np.ascontiguousarray(dst_has_normal, dtype=np.uint8)
+        n_ptr = n_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        hn_ptr = hn_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+    cfg_c = _PLICPConfigC(
+        max_iters=int(max_iters),
+        tol=float(tol),
+        max_corr_dist_m=float(max_corr_dist_m),
+        fine_corr_dist_m=float(fine_corr_dist_m),
+        huber_delta_m=float(huber_delta_m),
+        min_inliers=int(min_inliers),
+        prior_weight_xy=float(prior_weight_xy),
+        prior_weight_th=float(prior_weight_th),
+        p2p_corner_weight=float(p2p_corner_weight),
+        max_trans_corr_m=float(max_trans_corr_m),
+        max_rot_corr_rad=float(max_rot_corr_rad),
+    )
+    out = lib.rcsim_pl_icp_match(
+        s_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        int(s_arr.shape[0]),
+        d_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        int(d_arr.shape[0]),
+        n_ptr,
+        hn_ptr,
+        float(init_pose[0]),
+        float(init_pose[1]),
+        float(init_pose[2]),
+        ctypes.byref(cfg_c),
+        -1.0 if max_corr_override is None else float(max_corr_override),
+        1 if enforce_gate else 0,
+    )
+    return {
+        "pose": (float(out.x), float(out.y), float(out.theta)),
+        "raw_pose": (float(out.raw_x), float(out.raw_y), float(out.raw_theta)),
+        "rmse": float(out.rmse) if out.rmse < 1e8 else float("inf"),
+        "inlier_ratio": float(out.inlier_ratio),
+        "inliers": int(out.inliers),
+        "iters": int(out.iters),
+        "converged": bool(out.converged),
+        "fitness_ok": bool(out.fitness_ok),
+    }

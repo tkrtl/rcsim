@@ -11,6 +11,8 @@ add_library(rcsim_core SHARED
     src/safety_shield.cpp
     src/sqp_mpcc_7state.cpp
     src/cbf_safety_filter.cpp
+    src/amcl_localizer.cpp
+    src/pl_icp.cpp
     src/c_api.cpp
 )
 

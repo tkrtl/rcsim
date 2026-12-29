@@ -9,7 +9,7 @@ import pytest
 
 from control_modules import (
     DynamicTireLookupTable,
-    ForzaETHMAPController,
+    MAPController,
     FrenetOvertakePlanner,
     OnlineFrictionEstimator,
     RacelineLQRController,
@@ -142,7 +142,7 @@ def test_mpcc_controller_tracking_constraints_rival_nan_and_latency():
 def test_map_and_lqr_live_mu_est_adaptation():
     pts, spds = _make_circular_raceline(radius_m=8.0, n_pts=240, speed_mps=10.0)
     lut = DynamicTireLookupTable(mu=1.0489, tire_model="linear")
-    map_ctrl = ForzaETHMAPController(tire_lut=lut)
+    map_ctrl = MAPController(tire_lut=lut)
     lqr_ctrl = RacelineLQRController(mu_lat=1.0489)
 
     s_map_dry, v_map_dry, d_map_dry = map_ctrl.compute_control(
@@ -236,7 +236,7 @@ def test_f1tenth_runner_cli_accepts_mpcc_and_rival_speed_scale(monkeypatch):
     assert captured["rival_speed_scale"] == pytest.approx(0.85)
 
 
-def test_mpcc_amz_blended_model_beta_cost_tire_constraints_and_variable_widths():
+def test_mpcc_blended_model_beta_cost_tire_constraints_and_variable_widths():
     pts, spds = _make_circular_raceline(radius_m=8.0, n_pts=240, speed_mps=9.5)
     mpcc = RacelineMPCCController(horizon=10, dt_mpc=0.06, mu_nom=1.0489, horizon_dt_growth=1.08)
     assert mpcc.horizon_sec > 0.80  # geometrically stretched lookahead vs flat 0.60 s

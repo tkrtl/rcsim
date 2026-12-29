@@ -5,7 +5,7 @@ State vector: ``X = [x, y, psi, vx, vy, r]^T``
 - Blended kinematic-dynamic bicycle prediction with exact 2x2 coupled implicit
   Jacobian integration on ``(vy, r)`` for unconditional stability.
 - Integrated two-stage ``MultiSensorFaultDetector`` (Chi-square spike gate +
-  AMZ Eq. 4 variance drift isolator + low-speed ZSMU update).
+  progressive variance-based drift isolator + low-speed ZSMU update).
 - Pure-NumPy vectorized midpoint-referenced SE(2) LiDAR scan deskewing (zero
   ``cv2`` or ``onnxruntime`` dependencies).
 """

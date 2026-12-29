@@ -13,10 +13,6 @@ Solves a sparse linearized Frenet dynamic-understeer bicycle Quadratic Program
 - Runtime vehicle physics parameters (SysID-ready; zero hardcoded magic tires).
 - Graceful fallback to pure-NumPy ``RacelineMPCCController`` if ``osqp`` is
   unavailable or returns a non-optimal status.
-
-Formulation informed by Liniger, Domahidi & Morari (OCAM 2015, arXiv:1711.07300)
-and AMZ Driverless (Kabzan et al., arXiv:1905.05150, 2019). Independent
-implementation (zero third-party source code copied).
 """
 
 import math

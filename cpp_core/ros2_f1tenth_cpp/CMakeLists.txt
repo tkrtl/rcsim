@@ -11,13 +11,15 @@ find_package(nav_msgs REQUIRED)
 find_package(ackermann_msgs REQUIRED)
 
 add_executable(f1tenth_race_node
-    src/f1tenth_race_node.cpp
-    ../src/ekf_6state.cpp
-    ../src/safety_shield.cpp
-    ../src/sqp_mpcc_7state.cpp
-    ../src/cbf_safety_filter.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/f1tenth_race_node.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/ekf_6state.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/safety_shield.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/sqp_mpcc_7state.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/cbf_safety_filter.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/amcl_localizer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/pl_icp.cpp
 )
-target_include_directories(f1tenth_race_node PRIVATE ../include)
+target_include_directories(f1tenth_race_node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include)
 target_compile_options(f1tenth_race_node PRIVATE -O3 -Wall -Wextra)
 ament_target_dependencies(f1tenth_race_node rclcpp sensor_msgs nav_msgs ackermann_msgs)
 

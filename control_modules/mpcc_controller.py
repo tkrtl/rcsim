@@ -2,20 +2,10 @@
 Constrained receding-horizon pure-NumPy Model Predictive Contouring Controller
 (MPCC) for closed F1TENTH racelines.
 
-Independent pure-NumPy implementation (no third-party source code copied).
-Formulation informed by:
-- A. Liniger, A. Domahidi, and M. Morari, "Optimization-Based Autonomous Racing
-  of 1:43 Scale RC Cars," Optimal Control Applications and Methods,
-  36(5):628-647, 2015 (arXiv:1711.07300; reference repo:
-  https://github.com/alexliniger/MPCC, Apache-2.0).
-- J. Kabzan, M. I. Valls, V. J. F. Reijgwart, et al. (incl. A. Liniger,
-  J. Lygeros, and R. Siegwart), "AMZ Driverless: The Full Autonomous Racing
-  System," arXiv:1905.05150, 2019.
-
 Parameterizes control trajectories over a receding horizon with a 5-DOF spline
 basis ``(d_steer_0, d_steer_mid, d_steer_end, v_scale_near, v_scale_far)`` and
-evaluates vectorized nonlinear dynamic-understeer bicycle rollouts with explicit
-penalties for:
+evaluates vectorized nonlinear blended kinematic-dynamic Pacejka rollouts with
+explicit penalties for:
 - contouring error, lag error, heading error, and arc-length progress,
 - track boundary margins (``half_width_m - car_margin_m``),
 - coupled lateral/longitudinal friction circle saturation,
@@ -120,7 +110,7 @@ class RacelineMPCCController:
         self.gravity = max(1.0, float(gravity))
         self.v_min_ctrl = max(0.2, float(v_min_ctrl))
 
-        # AMZ blended kinematic-dynamic single-track Pacejka parameters
+        # Blended kinematic-dynamic single-track Pacejka parameters
         self.lf = max(0.02, float(lf))
         self.lr = max(0.02, float(lr))
         self.mass = max(0.2, float(mass))
@@ -415,7 +405,7 @@ class RacelineMPCCController:
         v_max_eff: float,
         rivals_w: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Vectorized AMZ blended kinematic-dynamic Pacejka rollout & MPCC cost over ``B`` candidates."""
+        """Vectorized blended kinematic-dynamic Pacejka rollout & MPCC cost over ``B`` candidates."""
         b = len(u_batch)
         h = self.horizon
 
@@ -489,16 +479,16 @@ class RacelineMPCCController:
             vx_mid = 0.5 * (vx + vx_next)
             vx_dyn = np.maximum(vx_mid, 1.0)
 
-            # AMZ Eq. (11): linear kinematic <-> dynamic blend weight
+            # Linear kinematic <-> dynamic blend weight
             lam = np.clip((vx_mid - self.vx_blend_min) / blend_span, 0.0, 1.0)
             tan_d = np.tan(d_next)
             cos_d = np.cos(d_next)
 
-            # Kinematic reference states (AMZ Eq. 10)
+            # Kinematic reference states
             vy_kin = lr_over_wb * vx_next * tan_d
             r_kin = vx_next * tan_d / wb
 
-            # Dynamic single-track model (AMZ Eq. 5-6) with exact 2x2 coupled implicit Jacobian solve
+            # Dynamic single-track model with exact 2x2 coupled implicit Jacobian solve
             alpha_f = d_next - np.arctan2(vy + self.lf * r, vx_dyn)
             alpha_r = -np.arctan2(vy - self.lr * r, vx_dyn)
             if use_linear_tire:
@@ -568,7 +558,7 @@ class RacelineMPCCController:
                 + self.r_accel * ((a_long / a_lon_scale) ** 2)
             )
 
-            # AMZ Sec. 5.3 sideslip regularization: q_beta * (beta_kin - beta_dyn)^2
+            # Sideslip regularization: q_beta * (beta_kin - beta_dyn)^2
             beta_dyn = np.arctan2(vy_next, vx_dyn)
             beta_kin = np.arctan(tan_d * lr_over_wb)
             if self.q_beta > 0.0:
@@ -577,7 +567,7 @@ class RacelineMPCCController:
             max_beta_dyn = np.maximum(max_beta_dyn, np.abs(beta_dyn))
             max_alpha_f = np.maximum(max_alpha_f, np.abs(alpha_f))
 
-            # Curvature-tightened convex inner track boundary (AMZ Eq. 15)
+            # Curvature-tightened convex inner track boundary
             sagitta_k = 0.5 * abs(float(ref_kappa[k])) * np.minimum(e_l * e_l, 0.8)
             r_eff_k = np.maximum(0.30, float(hw_steps[k]) - self.car_margin_m - sagitta_k)
             bdry_viol = np.maximum(0.0, np.abs(e_c_raw) - r_eff_k)
@@ -590,7 +580,7 @@ class RacelineMPCCController:
             if self.w_alpha > 0.0:
                 total_cost += self.w_alpha * (0.15 * alpha_viol + alpha_viol * alpha_viol)
 
-            # Coupled per-axle friction ellipse constraints (AMZ Eq. 12)
+            # Coupled per-axle friction ellipse constraints
             f_ax = 0.5 * self.mass * a_long
             u_rear = np.sqrt((f_ry / d_r) ** 2 + ((self.p_long * f_ax) / d_r) ** 2)
             u_front = np.sqrt((f_fy / d_f) ** 2 + ((self.p_long * f_ax) / d_f) ** 2)
@@ -729,7 +719,7 @@ class RacelineMPCCController:
         ref_kappa = np.interp(s_grid, cum_s, geom["kappa_wrap"])
         ref_v_raw = np.interp(s_grid, cum_s, spd_wrap) * self.speed_scale
 
-        # Variable per-waypoint track half-width support (AMZ Eq. 15)
+        # Variable per-waypoint track half-width support
         if half_widths is not None:
             hw_arr = np.asarray(half_widths, dtype=np.float64).ravel()
             if len(hw_arr) == n and bool(np.all(np.isfinite(hw_arr))):

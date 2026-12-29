@@ -310,6 +310,20 @@ def test_launcher_app_batched_console_and_nonblocking_close(tmp_path):
         app._toggle_auto_scroll()
         assert app._auto_scroll is True
 
+        app._apply_f1tenth_preset("tier_s")
+        assert app._vars["f1tenth"]["race_profile"].get() == "championship"
+        assert app._vars["f1tenth"]["controller"].get() == "sqp_mpcc_cpp"
+        assert app._vars["f1tenth"]["max_speed"].get() == "11.5"
+        assert app._vars["f1tenth"]["min_time_raceline"].get() is True
+        assert app._vars["f1tenth"]["ilc"].get() is True
+        assert app._vars["f1tenth"]["cbf"].get() is True
+
+        app._apply_f1tenth_preset("standard")
+        assert app._vars["f1tenth"]["race_profile"].get() == "standard"
+        assert app._vars["f1tenth"]["controller"].get() == "lqr"
+        assert app._vars["f1tenth"]["max_speed"].get() == "6.5"
+        assert app._vars["f1tenth"]["cbf"].get() is False
+
         # Non-blocking close even if a dummy running process takes time
         class SlowDummyProc:
             pid = 999999
@@ -490,3 +504,83 @@ def test_windows_wrappers_new_commands_and_bat_verbatim_forwarding(tmp_path):
         "--frames",
         "25",
     ]
+
+
+def test_tier_s_f1tenth_and_arena_launch_commands(tmp_path):
+    py = str(tmp_path / "python.exe")
+
+    cmd_tier_s = launcher_gui.build_launch_command(
+        "f1tenth",
+        {
+            "map": "Spielberg",
+            "rivals": 2,
+            "laps": 2,
+            "max_speed": 11.5,
+            "slam_racing": True,
+            "race_profile": "championship",
+            "controller": "sqp_mpcc_cpp",
+            "icp_slam": True,
+            "min_time_raceline": True,
+            "ilc": True,
+            "cbf": True,
+        },
+        python_exe=py,
+        project_root=tmp_path,
+    )
+    assert cmd_tier_s == [
+        py,
+        str(tmp_path / "f1tenth_gym_runner.py"),
+        "--map",
+        "Spielberg",
+        "--rivals",
+        "2",
+        "--laps",
+        "2",
+        "--max-speed",
+        "11.5",
+        "--slam-racing",
+        "--race-profile",
+        "championship",
+        "--controller",
+        "sqp_mpcc_cpp",
+        "--icp-slam",
+        "--min-time-raceline",
+        "--ilc",
+        "--cbf",
+    ]
+
+    # Arena flags omitted on "default", emitted on explicit isolated arenas
+    for tab_id, arena in (("donkey", "donkey"), ("autodrive", "open_track"), ("ros2", "f1tenth")):
+        cmd_def = launcher_gui.build_launch_command(tab_id, {"arena": "default"}, python_exe=py, project_root=tmp_path)
+        assert "--arena" not in cmd_def
+        cmd_ar = launcher_gui.build_launch_command(tab_id, {"arena": arena}, python_exe=py, project_root=tmp_path)
+        assert cmd_ar[-2:] == ["--arena", arena]
+
+    # New Tier S tools presets
+    assert launcher_gui.build_launch_command("tools", {"action": "tier_s_bench"}, python_exe=py, project_root=tmp_path) == [
+        py,
+        str(tmp_path / "scripts" / "tier_s_benchmark.py"),
+    ]
+    assert launcher_gui.build_launch_command("tools", {"action": "build_cpp"}, python_exe=py, project_root=tmp_path) == [
+        py,
+        str(tmp_path / "cpp_core" / "build_native.py"),
+    ]
+    assert launcher_gui.build_launch_command("tools", {"action": "tier_s_tests"}, python_exe=py, project_root=tmp_path) == [
+        py,
+        "-m",
+        "pytest",
+        "tests/test_tier_s_stack.py",
+        "tests/test_cpp_core_parity.py",
+        "tests/test_all_arenas_isolation.py",
+        "-v",
+    ]
+
+    # probe_environment exposes cpp_core_built cleanly
+    env_empty = launcher_gui.probe_environment(tmp_path)
+    assert env_empty["cpp_core_built"] is False
+    cpp_dll = tmp_path / "cpp_core" / "build" / "rcsim_core.dll"
+    cpp_dll.parent.mkdir(parents=True)
+    cpp_dll.write_bytes(b"")
+    env_built = launcher_gui.probe_environment(tmp_path)
+    assert env_built["cpp_core_built"] is True
+    assert env_built["cpp_core_path"] == str(cpp_dll)

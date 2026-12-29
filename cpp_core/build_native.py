@@ -25,6 +25,8 @@ SOURCES = [
     CPP_DIR / "src" / "safety_shield.cpp",
     CPP_DIR / "src" / "sqp_mpcc_7state.cpp",
     CPP_DIR / "src" / "cbf_safety_filter.cpp",
+    CPP_DIR / "src" / "amcl_localizer.cpp",
+    CPP_DIR / "src" / "pl_icp.cpp",
     CPP_DIR / "src" / "c_api.cpp",
 ]
 
