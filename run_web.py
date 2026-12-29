@@ -65,13 +65,38 @@ class WebF1TenthBridge:
         self._lock = threading.Lock()
         self._cpp_available = is_cpp_core_available()
         self.brain = F1TenthBrain(
-            v_max_mps=9.5,
+            v_max_mps=8.0,
             max_steer_rad=math.radians(32.0),
-            max_lidar_range_m=15.0,
+            max_lidar_range_m=12.0,
             wheelbase_m=0.32,
             use_cpp="auto",
             use_cbf=True,
         )
+        web_steer_rate = math.radians(240.0)
+        self.brain.params.max_steer_rate_rad_s = web_steer_rate
+        self.brain.params.v_max_mps = 8.0
+        self.brain.params.max_steer_rad = math.radians(32.0)
+        self.brain.params.car_width_m = 0.28
+        self.brain.params.car_length_m = 0.46
+        from core.safety_shield import LidarSafetyShield
+        shield_kw = {
+            "params": self.brain.params,
+            "v_min_mps": 1.2,
+            "v_max_mps": 8.0,
+            "max_steer_rad": math.radians(32.0),
+            "max_lidar_range_m": 12.0,
+            "safety_margin_m": 0.12,
+            "disparity_thresh_m": 0.30,
+            "ttc_brake_sec": 0.30,
+            "max_steer_rate_rad_s": web_steer_rate,
+            "car_width_m": 0.28,
+            "car_length_m": 0.46,
+        }
+        self.brain.safety_shield = LidarSafetyShield(**shield_kw)
+        if self.brain.cpp_backend_active:
+            from core.cpp_bridge import CppLidarSafetyShield
+
+            self.brain.cpp_shield = CppLidarSafetyShield(**shield_kw)
         self.rival_tracker = LidarRivalTracker(max_fov_deg=135.0, max_range_m=12.0)
         self.h2h_planner = GameTheoreticH2HPlanner()
         self.track_rev: int = -1
@@ -238,7 +263,7 @@ class WebF1TenthBridge:
                     )
                     phase = self.brain.race_phase
                     controller = self.brain.active_controller_name
-                    if out.emergency_brake and abs(speed) < 0.35:
+                    if out.emergency_brake or (out.min_front_dist_m < 0.75 and abs(speed) < 0.55):
                         out = self.brain.compute_lidar_camera_control(
                             ranges=ranges,
                             angle_min=angle_min,
@@ -270,6 +295,7 @@ class WebF1TenthBridge:
                 "throttle_norm": float(out.throttle_norm),
                 "brake_norm": float(out.brake_norm),
                 "emergency_brake": bool(out.emergency_brake),
+                "in_recovery": bool(out.in_recovery),
                 "ttc_sec": float(out.ttc_sec),
                 "min_front_dist_m": float(out.min_front_dist_m),
                 "status_text": str(out.status_text),

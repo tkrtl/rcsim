@@ -456,6 +456,12 @@
                                 <span id="lbl-heatmap-count">0 / 4000</span>
                             </div>
                         </div>
+
+                        <!-- 10. 3B ETİKET GÖRÜNÜRLÜĞÜ -->
+                        <div class="pit-card p-2.5 flex items-center justify-between gap-2">
+                            <label for="chk-floating-labels" class="text-[11px] font-medium text-slate-200 cursor-pointer">3B Nesne Etiketleri [V]</label>
+                            <input id="chk-floating-labels" type="checkbox" class="accent-cyan-400 w-3.5 h-3.5 cursor-pointer">
+                        </div>
                     </div>
 
                     <!-- SEKME 3: KAYIT & ARAÇ (GHOST, TELEMETRİ/REPLAY, YOLO OTO-ETİKETLEYİCİ) -->
@@ -706,6 +712,7 @@
             trackRev: 1,
             syncedTrackRev: -1,
             lastDispatchTs: 0,
+            lastStepSentTs: 0,
             failCount: 0,
         };
 
@@ -3222,8 +3229,8 @@ let COMPETITION_PROFILES = {
             { id: 301, cls: 0, x: 24.0, y: 2.8, radius: 0.24, isDyn: true, wpIdx: 15, speed: 4.0, heading: 0.0 },
             { id: 302, cls: 0, x: 16.0, y: 25.0, radius: 0.24, isDyn: true, wpIdx: 92, speed: 3.6, heading: Math.PI },
             { id: 303, cls: 2, x: 18.0, y: 2.3, radius: 0.14, isDyn: false },
-            { id: 304, cls: 2, x: 27.0, y: 17.5, radius: 0.14, isDyn: false },
-            { id: 305, cls: 2, x: 27.0, y: 18.5, radius: 0.14, isDyn: false },
+            { id: 304, cls: 2, x: 28.8, y: 18.0, radius: 0.14, isDyn: false },
+            { id: 305, cls: 2, x: 25.0, y: 17.7, radius: 0.14, isDyn: false },
             { id: 306, cls: 2, x: 35.0, y: 14.8, radius: 0.14, isDyn: false }
         ]
     }
@@ -3500,8 +3507,8 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             throw new Error('THREE is undefined (CDN unavailable)');
         }
         const scene = new THREE.Scene();
-        scene.background = new THREE.Color(0x07090e);
-        scene.fog = new THREE.FogExp2(0x07090e, 0.022);
+        scene.background = new THREE.Color(0x0d1526);
+        scene.fog = new THREE.FogExp2(0x0d1526, 0.011);
 
         // Ana 3B Renderer
         const renderer = new THREE.WebGLRenderer({ canvas: threeCanvas, antialias: true, powerPreference: 'high-performance' });
@@ -3542,6 +3549,8 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
         // Işıklandırma
         const ambLight = new THREE.AmbientLight(0xffffff, 0.55);
         scene.add(ambLight);
+        const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.65);
+        scene.add(hemiLight);
 
         const sunLight = new THREE.DirectionalLight(0xfffaed, 1.4);
         sunLight.position.set(20, 45, 20);
@@ -3556,13 +3565,13 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
 
         // Zemin
         const floorGeo = new THREE.PlaneGeometry(110, 75);
-        const floorMat = new THREE.MeshStandardMaterial({ color: 0x0f131c, roughness: 0.9, metalness: 0.1 });
+        const floorMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.9, metalness: 0.1 });
         const floorMesh = new THREE.Mesh(floorGeo, floorMat);
         floorMesh.rotation.x = -Math.PI / 2;
         floorMesh.receiveShadow = true;
         scene.add(floorMesh);
 
-        const gridHelper = new THREE.GridHelper(110, 55, 0x1e293b, 0x111827);
+        const gridHelper = new THREE.GridHelper(110, 55, 0x243247, 0x151f2e);
         gridHelper.position.y = 0.002;
         scene.add(gridHelper);
 
@@ -4087,7 +4096,7 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
         const lidarLineGeo = new THREE.BufferGeometry();
         lidarLineGeo.setAttribute('position', new THREE.BufferAttribute(lidarLinePositions, 3));
         lidarLineGeo.setDrawRange(0, 0);
-        const lidarLineMesh = new THREE.LineSegments(lidarLineGeo, new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.35 }));
+        const lidarLineMesh = new THREE.LineSegments(lidarLineGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.18 }));
         lidarLineMesh.frustumCulled = false;
         scene.add(lidarLineMesh);
 
@@ -4095,7 +4104,7 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
         const hitPointsGeo = new THREE.BufferGeometry();
         hitPointsGeo.setAttribute('position', new THREE.BufferAttribute(hitPointsPositions, 3));
         hitPointsGeo.setDrawRange(0, 0);
-        const hitPointsMesh = new THREE.Points(hitPointsGeo, new THREE.PointsMaterial({ color: 0xff3b30, size: 0.09 }));
+        const hitPointsMesh = new THREE.Points(hitPointsGeo, new THREE.PointsMaterial({ color: 0xf43f5e, size: 0.042, transparent: true, opacity: 0.85 }));
         hitPointsMesh.frustumCulled = false;
         scene.add(hitPointsMesh);
 
@@ -4200,6 +4209,18 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             return new THREE.CanvasTexture(canvas);
         }
 
+        let showFloatingLabels = false;
+        function setFloatingLabelsVisible(visible) {
+            showFloatingLabels = !!visible;
+            scene.traverse((obj) => {
+                if (obj.userData && obj.userData.isFloatingBadge) {
+                    obj.visible = showFloatingLabels;
+                }
+            });
+            const chk = document.getElementById('chk-floating-labels');
+            if (chk) chk.checked = showFloatingLabels;
+        }
+
         function createFloatingBadge(text, colorHex, icon = "") {
             const canvas = document.createElement('canvas');
             canvas.width = 300;
@@ -4223,7 +4244,9 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             const texture = new THREE.CanvasTexture(canvas);
             const spriteMat = new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false });
             const sprite = new THREE.Sprite(spriteMat);
-            sprite.scale.set(0.95, 0.22, 1);
+            sprite.scale.set(0.46, 0.105, 1);
+            sprite.userData.isFloatingBadge = true;
+            sprite.visible = showFloatingLabels;
             return sprite;
         }
 
@@ -4937,11 +4960,15 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                 currentLapTrace = [];
                 ghostPlayTime = 0.0;
                 totalSimTimeSec = 0.0;
+                if (typeof resetChaseCamera === 'function') resetChaseCamera();
                 if (typeof resetRefereeState === 'function') resetRefereeState();
+                if (typeof resetF1TenthCppBridge === 'function') resetF1TenthCppBridge();
             } else if (k === 'l') {
                 showLidar = !showLidar;
                 lidarLineMesh.visible = showLidar;
                 hitPointsMesh.visible = showLidar;
+            } else if (k === 'v') {
+                setFloatingLabelsVisible(!showFloatingLabels);
             } else if (k === 'c') {
                 cycle3DCamera();
             } else if (k === 't') {
@@ -5095,6 +5122,7 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                 scene.background = new THREE.Color(0x02040a);
                 scene.fog = new THREE.FogExp2(0x02040a, 0.025);
                 ambLight.intensity = 0.12;
+                hemiLight.intensity = 0.12;
                 sunLight.intensity = 0.18;
                 headL.intensity = 9.5;
                 headL.distance = 22;
@@ -5107,6 +5135,7 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                 scene.background = new THREE.Color(0x64748b);
                 scene.fog = new THREE.FogExp2(0x64748b, 0.075);
                 ambLight.intensity = 0.45;
+                hemiLight.intensity = 0.45;
                 sunLight.intensity = 0.55;
                 headL.intensity = 5.5;
                 headR.intensity = 5.5;
@@ -5114,9 +5143,10 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                 btn.className = 'px-2 py-1 rounded-md font-medium bg-slate-700 hover:bg-slate-600 text-slate-100 border border-slate-500/60 transition';
             } else {
                 weatherMode = 'day';
-                scene.background = new THREE.Color(0x0b0f17);
-                scene.fog = new THREE.FogExp2(0x0b0f17, 0.012);
+                scene.background = new THREE.Color(0x0d1526);
+                scene.fog = new THREE.FogExp2(0x0d1526, 0.011);
                 ambLight.intensity = 0.55;
+                hemiLight.intensity = 0.65;
                 sunLight.intensity = 1.4;
                 headL.intensity = 3.0;
                 headL.distance = 14;
@@ -5403,7 +5433,7 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
         }
 
         document.getElementById('btn-snap-one').onclick = () => {
-            bumperRenderer.render(scene, bumperCam);
+            renderCleanBumperCamera();
             const lidarNow = scanLiDAR(car.x, car.y, car.heading, BOUNDARIES.wallSegments, OBSTACLES);
             const detsNow = computeVisualDetections(car, lidarNow);
             captureAndSaveYOLOFrame(detsNow);
@@ -5746,8 +5776,19 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                 raceLine.geometry = new THREE.BufferGeometry().setFromPoints(newRacePts);
             }
 
-            if (resetScore) resetRefereeState();
-            else renderRefereeHUD();
+            if (resetScore) {
+                if (typeof car !== 'undefined' && car) {
+                    car.reset(9.5, 2.8, 0.0);
+                    filteredSteer = 0.0;
+                    smoothedFtgBlend = 0.0;
+                    currentLapTime = 0;
+                    currentLapTrace = [];
+                    if (typeof resetChaseCamera === 'function') resetChaseCamera();
+                }
+                resetRefereeState();
+            } else {
+                renderRefereeHUD();
+            }
             if (typeof f1tenthCppState !== 'undefined' && f1tenthCppState) {
                 f1tenthCppState.trackRev += 1;
                 if (activeCompetitionProfileId === 'roboracer_f1tenth' && typeof resetF1TenthCppBridge === 'function') {
@@ -6013,6 +6054,14 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
         loadCompetitionProfiles();
 
         // Heatmap UI Bağlantıları
+        const chkFloatingLabelsEl = document.getElementById('chk-floating-labels');
+        if (chkFloatingLabelsEl) {
+            chkFloatingLabelsEl.checked = showFloatingLabels;
+            chkFloatingLabelsEl.addEventListener('change', (e) => {
+                setFloatingLabelsVisible(!!e.target.checked);
+                e.target.blur();
+            });
+        }
         const chkHeatmapEl = document.getElementById('chk-heatmap');
         if (chkHeatmapEl) {
             chkHeatmapEl.addEventListener('change', (e) => {
@@ -6715,11 +6764,49 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             return el ? !!el.checked : true;
         }
 
+        const chaseCamSmoothPos = new THREE.Vector3();
+        const chaseCamSmoothLook = new THREE.Vector3();
+        let chaseCamInitialized = false;
+        function resetChaseCamera() {
+            chaseCamInitialized = false;
+        }
+
+        function renderCleanBumperCamera() {
+            const prevLidar = lidarLineMesh.visible;
+            const prevHits = hitPointsMesh.visible;
+            const prevTarget = targetRingMesh.visible;
+            const prevRace = raceLine.visible;
+            const prevHeat = heatmapGroup.visible;
+            const hiddenBadges = [];
+            lidarLineMesh.visible = false;
+            hitPointsMesh.visible = false;
+            targetRingMesh.visible = false;
+            raceLine.visible = false;
+            heatmapGroup.visible = false;
+            scene.traverse((obj) => {
+                if (obj.userData && obj.userData.isFloatingBadge && obj.visible) {
+                    obj.visible = false;
+                    hiddenBadges.push(obj);
+                }
+            });
+            try {
+                bumperRenderer.render(scene, bumperCam);
+            } finally {
+                lidarLineMesh.visible = prevLidar;
+                hitPointsMesh.visible = prevHits;
+                targetRingMesh.visible = prevTarget;
+                raceLine.visible = prevRace;
+                heatmapGroup.visible = prevHeat;
+                for (const b of hiddenBadges) b.visible = true;
+            }
+        }
+
         function resetF1TenthCppBridge() {
             f1tenthCppState.lastReply = null;
             f1tenthCppState.lastReplyTs = 0;
             f1tenthCppState.syncedTrackRev = -1;
             f1tenthCppState.lastDispatchTs = 0;
+            f1tenthCppState.lastStepSentTs = 0;
             if (typeof fetch !== 'function') return;
             const body = (typeof car !== 'undefined' && car)
                 ? { pose: [Number(car.x) || 0, Number(car.y) || 0, Number(car.heading) || 0] }
@@ -6736,14 +6823,18 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                 return;
             }
             const nowMs = performance.now();
-            if (f1tenthCppState.inflight || (nowMs - f1tenthCppState.lastDispatchTs) < 25) {
+            if (f1tenthCppState.inflight || (nowMs - f1tenthCppState.lastDispatchTs) < 16) {
                 return;
             }
             if (!lidarData || !lidarData.ranges || lidarData.ranges.length < 16) {
                 return;
             }
+            const stepDt = f1tenthCppState.lastStepSentTs > 0
+                ? Math.max(0.01, Math.min(0.08, (nowMs - f1tenthCppState.lastStepSentTs) / 1000.0))
+                : Math.max(0.01, Math.min(0.08, Number(dtSec) || 0.02));
             f1tenthCppState.inflight = true;
             f1tenthCppState.lastDispatchTs = nowMs;
+            f1tenthCppState.lastStepSentTs = nowMs;
             try {
                 const nRays = lidarData.ranges.length;
                 const rangesArr = new Array(nRays);
@@ -6756,8 +6847,8 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                     angle_max: Number(lidarData.relAngles[nRays - 1]),
                     speed: Number(carObj.speed) || 0,
                     yaw_rate: ((Number(carObj.speed) || 0) / Math.max(0.1, Number(carObj.L) || 0.32)) * Math.tan(Number(carObj.steer) || 0),
-                    dt: Math.max(0.005, Math.min(0.15, Number(dtSec) || 0.02)),
-                    max_speed: Number(TUNING.maxSpeedLimit) || 9.5,
+                    dt: stepDt,
+                    max_speed: Math.min(Number(TUNING.maxSpeedLimit) || 8.0, 8.0),
                     tire_grip: Number(TUNING.tireGrip) || 1.0,
                     pure_sensor: !!pureSensorFlag,
                 };
@@ -6767,7 +6858,7 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                     if (f1tenthCppState.syncedTrackRev !== f1tenthCppState.trackRev && Array.isArray(RACING_LINE) && RACING_LINE.length >= 8) {
                         payload.raceline = RACING_LINE.map(p => [Math.round(p[0] * 1000) / 1000, Math.round(p[1] * 1000) / 1000]);
                         payload.speeds = Array.from(OPT_SPEEDS, v => Math.round(Number(v) * 1000) / 1000);
-                        payload.half_width_m = (Number(ROAD_WIDTH_M) || 2.5) * 0.5;
+                        payload.half_width_m = (Number(ROAD_WIDTH_M) || 2.0) * 0.5;
                     }
                 }
                 const reqRev = payload.track_rev;
@@ -6835,12 +6926,12 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                 frPivot.rotation.y = car.steer;
                 const rFwdX = Math.cos(car.heading);
                 const rFwdZ = -Math.sin(car.heading);
-                bumperCam.position.set(carPosReplay.x + rFwdX * 0.24, 0.15, carPosReplay.z + rFwdZ * 0.24);
-                bumperCam.lookAt(carPosReplay.x + rFwdX * 6.0, 0.08, carPosReplay.z + rFwdZ * 6.0);
-                if (layoutMode === 'split') bumperRenderer.render(scene, bumperCam);
+                bumperCam.position.set(carPosReplay.x + rFwdX * 0.24, 0.18, carPosReplay.z + rFwdZ * 0.24);
+                bumperCam.lookAt(carPosReplay.x + rFwdX * 6.0, 0.14, carPosReplay.z + rFwdZ * 6.0);
+                if (layoutMode === 'split') renderCleanBumperCamera();
                 if (active3DCam === 'chase') {
-                    chaseCam.position.set(carPosReplay.x - rFwdX * 1.8, 0.85, carPosReplay.z - rFwdZ * 1.8);
-                    chaseCam.lookAt(carPosReplay.x + rFwdX * 1.5, 0.25, carPosReplay.z + rFwdZ * 1.5);
+                    chaseCam.position.set(carPosReplay.x - rFwdX * 2.15, 1.05, carPosReplay.z - rFwdZ * 2.15);
+                    chaseCam.lookAt(carPosReplay.x + rFwdX * 2.6, 0.24, carPosReplay.z + rFwdZ * 2.6);
                     renderer.render(scene, chaseCam);
                 } else if (active3DCam === 'orbit') {
                     controls.update();
@@ -6949,8 +7040,8 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             let carPosThreePre = worldToThree(car.x, car.y);
             let fwdX = Math.cos(car.heading);
             let fwdZ = -Math.sin(car.heading);
-            bumperCam.position.set(carPosThreePre.x + fwdX * 0.24, 0.15, carPosThreePre.z + fwdZ * 0.24);
-            bumperCam.lookAt(carPosThreePre.x + fwdX * 6.0, 0.08, carPosThreePre.z + fwdZ * 6.0);
+            bumperCam.position.set(carPosThreePre.x + fwdX * 0.24, 0.18, carPosThreePre.z + fwdZ * 0.24);
+            bumperCam.lookAt(carPosThreePre.x + fwdX * 6.0, 0.14, carPosThreePre.z + fwdZ * 6.0);
             const pureSensor = isPureSensorMode();
             const nowMs = performance.now();
             const hasFreshGpuDets = latestGpuDetectionsTime > 0 && (nowMs - latestGpuDetectionsTime) < 650;
@@ -6973,15 +7064,22 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             if (useF1TenthCpp) {
                 dispatchF1TenthCppStep(car, lidarData, dt, pureSensor);
                 const rep = f1tenthCppState.lastReply;
-                if (rep && (nowMs - f1tenthCppState.lastReplyTs) < 350) {
+                if (rep && (nowMs - f1tenthCppState.lastReplyTs) < 450) {
                     const stCpp = Math.max(-car.maxSteer, Math.min(car.maxSteer, Number(rep.steer_rad) || 0));
-                    const spdCpp = Math.max(0.0, Math.min(TUNING.maxSpeedLimit, Number(rep.target_speed_mps) || 0));
+                    const spdCpp = Math.max(-2.0, Math.min(TUNING.maxSpeedLimit, Number(rep.target_speed_mps) || 0));
                     telemetry.targetSteer = stCpp;
                     telemetry.targetSpeed = spdCpp;
-                    telemetry.throttleCmd = Number(rep.throttle_norm) || 0;
-                    telemetry.brakeCmd = Number(rep.brake_norm) || 0;
-                    telemetry.emergencyBrake = !!rep.emergency_brake;
-                    telemetry.corridorStatus = rep.status_text || telemetry.corridorStatus;
+                    if (rep.in_recovery) {
+                        telemetry.emergencyBrake = false;
+                        telemetry.brakeCmd = 0.0;
+                        telemetry.throttleCmd = 0.0;
+                        telemetry.corridorStatus = 'C++17 KURTARMA (GERİ)';
+                    } else {
+                        telemetry.throttleCmd = Number(rep.throttle_norm) || 0;
+                        telemetry.brakeCmd = Number(rep.brake_norm) || 0;
+                        telemetry.emergencyBrake = !!rep.emergency_brake;
+                        telemetry.corridorStatus = rep.status_text || telemetry.corridorStatus;
+                    }
                     if (cppBadgeEl) {
                         cppBadgeEl.classList.remove('hidden');
                         const solveUs = Math.round(Number(rep.solve_us) || 0);
@@ -7141,12 +7239,12 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
             }
 
             // 9. BUMPER KAMERAYI POZİSYONLA VE 640x640 OLARAK RENDER ET (SOL PANEL)
-            bumperCam.position.set(carPosThree.x + fwdX * 0.24, 0.15, carPosThree.z + fwdZ * 0.24);
-            bumperCam.lookAt(carPosThree.x + fwdX * 6.0, 0.08, carPosThree.z + fwdZ * 6.0);
+            bumperCam.position.set(carPosThree.x + fwdX * 0.24, 0.18, carPosThree.z + fwdZ * 0.24);
+            bumperCam.lookAt(carPosThree.x + fwdX * 6.0, 0.14, carPosThree.z + fwdZ * 6.0);
 
             const nowSec = nowMs / 1000.0;
             if (layoutMode === 'split') {
-                bumperRenderer.render(scene, bumperCam);
+                renderCleanBumperCamera();
                 if (pureSensor) {
                     renderYOLOBoundingBoxes(freshGpuDets, 'GPU ONNX');
                 } else {
@@ -7168,17 +7266,26 @@ function computeGhostDeltaMetrics(egoX, egoY, egoSpeedMps, egoTSec, frames) {
                     captureAndSaveYOLOFrame(detections);
                 }
             } else if (pureSensor && !gpuInferBusy && (nowSec - lastGpuInferTime) >= 0.033) {
-                bumperRenderer.render(scene, bumperCam);
+                renderCleanBumperCamera();
                 lastGpuInferTime = nowSec;
                 dispatchRTXGPUInference([]);
             }
 
-            // 9.5 SAĞ PANEL: SEÇİLİ 3D KAMERA İLE RENDER ET
+            // 9.5 SAĞ PANEL: SEÇİLİ 3D KAMERA İLE RENDER ET (YAYLI TAKİP KAMERASI)
             if (active3DCam === 'chase') {
-                let bX = -Math.cos(car.heading);
-                let bZ = Math.sin(car.heading);
-                chaseCam.position.set(carPosThree.x + bX * 1.8, 0.85, carPosThree.z + bZ * 1.8);
-                chaseCam.lookAt(carPosThree.x - bX * 1.5, 0.25, carPosThree.z - bZ * 1.5);
+                const desiredPos = new THREE.Vector3(carPosThree.x - fwdX * 2.15, 1.05, carPosThree.z - fwdZ * 2.15);
+                const desiredLook = new THREE.Vector3(carPosThree.x + fwdX * 2.6, 0.24, carPosThree.z + fwdZ * 2.6);
+                if (!chaseCamInitialized) {
+                    chaseCamSmoothPos.copy(desiredPos);
+                    chaseCamSmoothLook.copy(desiredLook);
+                    chaseCamInitialized = true;
+                } else {
+                    const camAlpha = 1.0 - Math.exp(-7.5 * dt);
+                    chaseCamSmoothPos.lerp(desiredPos, camAlpha);
+                    chaseCamSmoothLook.lerp(desiredLook, camAlpha);
+                }
+                chaseCam.position.copy(chaseCamSmoothPos);
+                chaseCam.lookAt(chaseCamSmoothLook);
                 renderer.render(scene, chaseCam);
             } else if (active3DCam === 'orbit') {
                 controls.update();
