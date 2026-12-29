@@ -65,8 +65,8 @@
 <table>
 <tr>
   <td width="50%" align="center">
-    <img src="docs/media/demo_web3d.gif" alt="Three.js 3D Web Simulator live AI rival race demo" width="100%">
-    <br/><sub><b>Three.js 3D Web Simulator (<code>roboracer_f1tenth</code>)</b> — Live pure-sensor chase with 270° LiDAR fan, AI rival RC #7 &amp; ESP32 UART HUD</sub>
+    <img src="docs/media/demo_web3d.gif" alt="v8.3.3 Pit-Wall Web 3D Simulator with live C++17 Box-iLQR and 2 C++17 rivals" width="100%">
+    <br/><sub><b>Pit-Wall Web 3D (<code>roboracer_f1tenth</code>)</b> — 3-column cockpit with clean RealSense camera, docked 2D radar, live <b>C++17 Box-iLQR</b> (<code>35 µs</code>) &amp; <b>2 C++17 rivals</b> (<code>173 µs</code>)</sub>
   </td>
   <td width="50%" align="center">
     <img src="docs/media/demo_donkeycar.gif" alt="DonkeyCar Unity live autonomous driving demo" width="100%">
@@ -79,8 +79,8 @@
     <br/><sub><b>AutoDRIVE 2026-IROS (Port 4567)</b> — Live WebSocket bridge at <b>92+ FPS</b> &amp; <b>5.8 ms</b> YOLO11 inference with OpenCV HUD</sub>
   </td>
   <td width="50%" align="center">
-    <img src="docs/media/screenshot_launcher.png" alt="Dark Motorsport Launcher GUI" width="100%">
-    <br/><sub><b>Dark Motorsport Launcher GUI</b> — One-click launch for all simulators, ROS 2, telemetry logging &amp; diagnostics</sub>
+    <img src="docs/media/screenshot_launcher.png" alt="v8.3.3 Dark Motorsport Launcher GUI" width="100%">
+    <br/><sub><b>Dark Motorsport Launcher (<code>v8.3.3</code>)</b> — One-click Pit-Wall Web 3D presets, C++17 core status, ROS 2, telemetry logging &amp; tests</sub>
   </td>
 </tr>
 <tr>
@@ -115,7 +115,7 @@ All numbers below are generated directly from [`benchmarks/championship_results.
 </p>
 
 <p align="center">
-  <img src="docs/media/chart_cpu_latency.png" alt="Real-Time CPU Latency Budget" width="100%">
+  <img src="docs/media/chart_cpu_latency.png" alt="7-Kernel C++17 Hot-Core Latency & Speedup (1,000 Iterations)" width="100%">
 </p>
 
 ### 11-Axis World-Reference Certification (`25/25` Races · `0` Collisions)

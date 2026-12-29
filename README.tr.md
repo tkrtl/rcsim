@@ -65,8 +65,8 @@
 <table>
 <tr>
   <td width="50%" align="center">
-    <img src="docs/media/demo_web3d.gif" alt="Three.js 3B Web Simülatörü canlı AI rakip yarışı" width="100%">
-    <br/><sub><b>Three.js 3B Web Simülatörü (<code>roboracer_f1tenth</code>)</b> — 270° LiDAR yelpazesi, AI rakip RC #7 ve ESP32 UART HUD ile saf-sensör yarış</sub>
+    <img src="docs/media/demo_web3d.gif" alt="v8.3.3 Pit-Wall Web 3B Simülatörü canlı C++17 Box-iLQR ve 2 C++17 rakip yarışı" width="100%">
+    <br/><sub><b>Pit-Wall Web 3B (<code>roboracer_f1tenth</code>)</b> — Temiz RealSense kamera, sabit 2B radar, canlı <b>C++17 Box-iLQR</b> (<code>35 µs</code>) ve <b>2 C++17 rakip</b> (<code>173 µs</code>)</sub>
   </td>
   <td width="50%" align="center">
     <img src="docs/media/demo_donkeycar.gif" alt="DonkeyCar Unity canlı otonom sürüş demosu" width="100%">
@@ -79,8 +79,8 @@
     <br/><sub><b>AutoDRIVE 2026-IROS (Port 4567)</b> — <b>92+ FPS</b> ve <b>5.8 ms</b> YOLO11 ile canlı WebSocket köprüsü ve OpenCV HUD</sub>
   </td>
   <td width="50%" align="center">
-    <img src="docs/media/screenshot_launcher.png" alt="Dark Motorsport Başlatıcı Arayüzü" width="100%">
-    <br/><sub><b>Dark Motorsport Başlatıcı (GUI)</b> — Tüm simülatörler, ROS 2, telemetri kaydı ve testler için tek tık yönetim</sub>
+    <img src="docs/media/screenshot_launcher.png" alt="v8.3.3 Dark Motorsport Başlatıcı Arayüzü" width="100%">
+    <br/><sub><b>Dark Motorsport Başlatıcı (<code>v8.3.3</code>)</b> — Tek tık Pit-Wall Web 3B presetleri, C++17 çekirdek durumu, ROS 2, telemetri kaydı ve testler</sub>
   </td>
 </tr>
 <tr>
@@ -115,7 +115,7 @@ Aşağıdaki tüm metrikler doğrudan [`benchmarks/championship_results.json`](b
 </p>
 
 <p align="center">
-  <img src="docs/media/chart_cpu_latency.png" alt="Gerçek-Zamanlı CPU Gecikme Bütçesi" width="100%">
+  <img src="docs/media/chart_cpu_latency.png" alt="7 Çekirdekli C++17 Sıcak Çekirdek Gecikme ve Hızlanma (1.000 İterasyon)" width="100%">
 </p>
 
 ### 11 Eksenli Dünya Referansı Sertifikasyonu (`25/25` Yarış · `0` Çarpışma)
