@@ -35,8 +35,12 @@ def _ws_send_masked_text(sock: socket.socket, text: str) -> None:
     sock.sendall(bytes(header) + masked)
 
 
-def _ws_recv_exact(sock: socket.socket, count: int) -> bytes:
+def _ws_recv_exact(sock: socket.socket, count: int, rx_buf: bytearray | None = None) -> bytes:
     buf = bytearray()
+    if rx_buf is not None and len(rx_buf) > 0:
+        take = min(count, len(rx_buf))
+        buf.extend(rx_buf[:take])
+        del rx_buf[:take]
     while len(buf) < count:
         chunk = sock.recv(count - len(buf))
         if not chunk:
@@ -45,16 +49,16 @@ def _ws_recv_exact(sock: socket.socket, count: int) -> bytes:
     return bytes(buf)
 
 
-def _ws_recv_text(sock: socket.socket) -> str:
-    b1, b2 = _ws_recv_exact(sock, 2)
+def _ws_recv_text(sock: socket.socket, rx_buf: bytearray | None = None) -> str:
+    b1, b2 = _ws_recv_exact(sock, 2, rx_buf)
     masked = (b2 & 0x80) != 0
     length = b2 & 0x7F
     if length == 126:
-        length = struct.unpack("!H", _ws_recv_exact(sock, 2))[0]
+        length = struct.unpack("!H", _ws_recv_exact(sock, 2, rx_buf))[0]
     elif length == 127:
-        length = struct.unpack("!Q", _ws_recv_exact(sock, 8))[0]
-    mask_key = _ws_recv_exact(sock, 4) if masked else b""
-    payload = _ws_recv_exact(sock, length)
+        length = struct.unpack("!Q", _ws_recv_exact(sock, 8, rx_buf))[0]
+    mask_key = _ws_recv_exact(sock, 4, rx_buf) if masked else b""
+    payload = _ws_recv_exact(sock, length, rx_buf)
     if masked:
         payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
     return payload.decode("utf-8")
@@ -105,7 +109,7 @@ def test_nuerburgring_gp_exported_artifacts_valid():
 
 def test_unity6_strict_blind_autodrive_websocket_roundtrip():
     """Verify exact payload emitted by AutoDriveSensorBridge.cs works over EIO=3 WS."""
-    server = AutoDriveUnityBridgeServer(host="127.0.0.1", port=0, show_hud=False)
+    server = AutoDriveUnityBridgeServer(host="127.0.0.1", port=0, show_hud=False, arena="open_track")
     port = server.start_background(max_frames=3)
     sock = None
     try:
@@ -123,12 +127,14 @@ def test_unity6_strict_blind_autodrive_websocket_roundtrip():
         resp = b""
         while b"\r\n\r\n" not in resp:
             resp += sock.recv(1024)
-        assert b"101 Switching Protocols" in resp
+        sep = resp.index(b"\r\n\r\n")
+        assert b"101 Switching Protocols" in resp[:sep]
+        rx_buf = bytearray(resp[sep + 4 :])
 
         # Engine.IO open + Socket.IO connect
-        msg_open = _ws_recv_text(sock)
+        msg_open = _ws_recv_text(sock, rx_buf)
         assert msg_open.startswith("0{")
-        msg_conn = _ws_recv_text(sock)
+        msg_conn = _ws_recv_text(sock, rx_buf)
         assert msg_conn.startswith("40")
 
         # Build exact C# strictBlindMode payload
@@ -158,7 +164,7 @@ def test_unity6_strict_blind_autodrive_websocket_roundtrip():
             "V1 Collisions": "0",
         }
         _ws_send_masked_text(sock, "42" + json.dumps(["Bridge", payload], separators=(",", ":")))
-        reply_raw = _ws_recv_text(sock)
+        reply_raw = _ws_recv_text(sock, rx_buf)
         assert reply_raw.startswith("42")
         evt_name, cmd = json.loads(reply_raw[2:])
         assert evt_name == "Bridge"

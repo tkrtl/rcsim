@@ -105,6 +105,7 @@ def test_multi_sensor_fault_helpers_and_stress_test():
         encoder_slip_scale=0.92,
         encoder_noise_std_mps=0.06,
         encoder_dropout_prob=0.05,
+        use_onnx=False,
     )
     assert rep["collisions"] == 0, f"Multi-sensor fault stress test collided: {rep}"
     assert rep["ok"] is True

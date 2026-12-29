@@ -321,6 +321,26 @@ def corrupt_wheel_encoder_speed(
     return float(val)
 
 
+class _NoOpDetector:
+    """Lightweight stub detector for non-ONNX stress tests."""
+
+    active_provider: str = "NONE"
+    last_infer_ms: float = 0.0
+    has_stage2_cls: bool = False
+
+    def infer(self, frame_bgr: Any) -> list:
+        _ = frame_bgr
+        return []
+
+    def detect(self, frame_bgr: Any) -> list:
+        return self.infer(frame_bgr)
+
+    @staticmethod
+    def get_intrinsics(img_w: int, img_h: int) -> Tuple[float, float]:
+        fx = (float(img_w) / 2.0) / math.tan(math.radians(87.0 / 2.0))
+        return fx, float(img_w) / 2.0
+
+
 def run_sim_to_real_stress_test(
     delay_sec: float = 0.05,
     dropout_prob: float = 0.05,
@@ -338,6 +358,7 @@ def run_sim_to_real_stress_test(
     encoder_slip_scale: float = 1.0,
     encoder_noise_std_mps: float = 0.0,
     encoder_dropout_prob: float = 0.0,
+    use_onnx: bool = True,
 ) -> Dict[str, Any]:
     """
     Execute a closed-loop Sim-to-Real stress test under sensor latency, LiDAR
@@ -358,7 +379,12 @@ def run_sim_to_real_stress_test(
 
     vehicle = AckermannVehicle(x=3.5, y=2.2, heading=0.0, cfg=cfg, realism=realism_cfg)
     lidar = LiDAR2D(cfg=cfg, realism=RealismConfig(mode="ideal"))
-    brain = CoreRacingBrain(cfg=cfg, strict_sensor_only=True, async_inference=False)
+    brain = CoreRacingBrain(
+        cfg=cfg,
+        strict_sensor_only=True,
+        async_inference=False,
+        detector=None if use_onnx else _NoOpDetector(),
+    )
     brain.reset_launch_grace(2.2)
 
     obstacles = []
